@@ -47,6 +47,8 @@ class CompetitionFormatTest {
         assertEquals(s("сб_12.12 · 4_участника · не всё сдали 2"), CompetitionFormat.listLine(cup, listOf(lev, mira, eva, sofia), today))
         assertEquals(s("сб_12.12 · 1_участник · всё сдали"), CompetitionFormat.listLine(cup, listOf(mira), today))
         assertEquals(s("сб_12.12 · участников пока нет"), CompetitionFormat.listLine(cup, emptyList(), today))
+        // В день соревнования — «сегодня» (шаг 5.41а).
+        assertEquals("сегодня · участников пока нет", CompetitionFormat.listLine(cup.copy(date = today), emptyList(), today))
         assertEquals(s("сб_12.12.2026 · 5_участников"), CompetitionFormat.listLine(cup.copy(items = emptyList()), List(5) { mira }, LocalDate(2025, 12, 1)))
         assertEquals("Мальчики 2010–2015 · Девочки 2008–2013", CompetitionFormat.rules(cup.rules))
         assertEquals("Все 2012", CompetitionFormat.rule(EntryRule(null, 2012, 2012)))

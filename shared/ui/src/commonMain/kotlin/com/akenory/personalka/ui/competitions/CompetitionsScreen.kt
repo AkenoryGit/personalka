@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -127,6 +128,7 @@ const val COMPETITION_RULE_ADD_TAG = "competition-rule-add"
 const val COMPETITION_DELETE_TAG = "competition-delete"
 const val COMPETITION_DELETE_CONFIRM_TAG = "competition-delete-confirm"
 fun competitionRowTag(name: String) = "competition-row-$name"
+fun competitionPastTag(name: String) = "competition-past-$name"
 fun ruleFromTag(index: Int) = "competition-rule-from-$index"
 fun ruleToTag(index: Int) = "competition-rule-to-$index"
 fun ruleSexTag(index: Int, sex: Sex?) = "competition-rule-$index-${sex?.name ?: "ANY"}"
@@ -201,7 +203,10 @@ fun CompetitionsScreen(
     }
 }
 
-/** Список (5.21): «Впереди» — от ближайших, «Прошли» — от новых; строка — «сб 12.12 · 12 участников · не всё сдали 4». */
+/**
+ * Список (5.21): «Впереди» — от ближайших, «Прошли» — от новых; строка — «сб 12.12 · 12 участников · не всё сдали 4».
+ * Прошедшее (день соревнования позади) — с зелёной галочкой справа (шаг 5.41а).
+ */
 @Composable
 private fun CompetitionList(rows: List<CompetitionRow>, today: LocalDate, onOpen: (String) -> Unit, onNew: () -> Unit, onBack: (() -> Unit)?) {
     Column(Modifier.fillMaxSize()) {
@@ -240,6 +245,18 @@ private fun CompetitionList(rows: List<CompetitionRow>, today: LocalDate, onOpen
                             onClick = { onOpen(c.id) },
                             modifier = Modifier.testTag(competitionRowTag(c.name)),
                             avatar = { PlaceBadge(null, icon = PIcons.Trophy) },
+                            trailing = if (c.date < today) {
+                                {
+                                    Icon(
+                                        PIcons.CheckCircle,
+                                        contentDescription = CompetitionFormat.PAST_MARK,
+                                        tint = PersonalkaTheme.colors.done,
+                                        modifier = Modifier.size(22.dp).testTag(competitionPastTag(c.name)),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
                         )
                     }
                 }

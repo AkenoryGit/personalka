@@ -13,6 +13,7 @@ import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -226,6 +227,25 @@ class CompetitionsUiTest {
         onNodeWithTag(COMPETITION_SHARE_TAG).performClick()
         onNodeWithTag(SHARE_ENTRY_TAG).performClick()
         assertTrue(shared!!.contains("Петров Лев, 2014 — 38,12"), shared)
+    }
+
+    @Test
+    fun pastCompetitionIsMarkedWithCheck() = runComposeUiTest {
+        // Шаг 5.41а: день соревнования позади — галочка в списке и метка «Прошли» в карточке.
+        cup()
+        runBlocking { repo.create(CompetitionDraft("Осенний старт", LocalDate(2026, 10, 10), 25)) }
+        openCompetitions()
+        awaitNode(hasTestTag(competitionRowTag("Осенний старт")))
+        onNodeWithText("Впереди").assertIsDisplayed()
+        onNodeWithText("Прошли").assertIsDisplayed()
+        onNodeWithTag(competitionPastTag("Осенний старт"), useUnmergedTree = true).assertExists()
+        onNodeWithTag(competitionPastTag("Кубок города"), useUnmergedTree = true).assertDoesNotExist()
+        onNodeWithTag(competitionRowTag("Кубок города")).performClick()
+        awaitNode(hasTestTag(COMPETITION_PICK_TAG))
+        onNodeWithTag(COMPETITION_PAST_TAG).assertDoesNotExist()
+        onNodeWithContentDescription("Назад").performClick()
+        onNodeWithTag(competitionRowTag("Осенний старт")).performClick()
+        awaitNode(hasTestTag(COMPETITION_PAST_TAG))
     }
 
     private companion object {

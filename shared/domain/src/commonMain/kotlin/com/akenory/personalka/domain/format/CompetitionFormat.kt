@@ -21,21 +21,25 @@ import kotlinx.datetime.LocalDate
 object CompetitionFormat {
     private const val DOT = " · "
 
-    /** «сб 14.12.2026». */
+    /** «сб 12.12.2026». */
     fun dateLong(date: LocalDate): String = DateFormat.weekdayShort(date.dayOfWeek) + NBSP + DateFormat.full(date)
 
     /** «Бассейн 50 м» в шапке — строчными: «бассейн 50 м». */
     fun pool(poolM: Int): String = "бассейн ${ResultFormat.meters(poolM)}"
 
-    /** Шапка карточки: «сб 14.12.2026 · бассейн 50 м · Бассейн «Олимп»». */
+    /** Шапка карточки: «сб 12.12.2026 · бассейн 50 м · Бассейн «Олимп»». */
     fun header(c: Competition): String = listOfNotNull(dateLong(c.date), pool(c.poolM), c.place).joinToString(DOT)
 
     /**
-     * Строка списка: «сб 14.12 · 12 участников · не всё сдали 4» (другой год — «сб 14.12.2026»; всё сдано — «всё сдали»;
-     * пунктов нет — без этой части; участников нет — «участников пока нет»).
+     * Строка списка: «сб 12.12 · 12 участников · не всё сдали 4» (другой год — «сб 12.12.2026»; в день соревнования —
+     * «сегодня»; всё сдано — «всё сдали»; пунктов нет — без этой части; участников нет — «участников пока нет»).
      */
     fun listLine(c: Competition, participants: List<Participant>, today: LocalDate): String {
-        val date = if (c.date.year == today.year) DateFormat.short(c.date) else dateLong(c.date)
+        val date = when {
+            c.date == today -> TODAY
+            c.date.year == today.year -> DateFormat.short(c.date)
+            else -> dateLong(c.date)
+        }
         if (participants.isEmpty()) return date + DOT + NO_PARTICIPANTS_SHORT
         val owing = CompetitionRules.owing(c.items, participants)
         return listOfNotNull(
@@ -173,7 +177,7 @@ object CompetitionFormat {
         return ResultFormat.event(r.event) + " — " + if (parts.isEmpty()) NO_RESULT else parts.joinToString(", ")
     }
 
-    /** «Итоги»: «Итоги · Кубок города · 14.12.2026», по участникам — имя и строки стартов. */
+    /** «Итоги»: «Итоги · Кубок города · 12.12.2026», по участникам — имя и строки стартов. */
     fun resultsText(c: Competition, rows: List<Pair<Participant, List<StartResult>>>): String = buildString {
         append("Итоги").append(DOT).append(c.name).append(DOT).append(DateFormat.full(c.date))
         val withStarts = rows.filter { it.second.isNotEmpty() }
@@ -195,6 +199,9 @@ object CompetitionFormat {
     const val ADD = "Соревнование"
     const val UPCOMING = "Впереди"
     const val PAST = "Прошли"
+    /** Пометка прошедшего соревнования: галочка в списке и метка в карточке (шаг 5.41а). */
+    const val PAST_MARK = "Прошли"
+    const val TODAY = "сегодня"
     const val NEW_TITLE = "Новое соревнование"
     const val EDIT_TITLE = "Изменить"
     const val NAME = "Название"

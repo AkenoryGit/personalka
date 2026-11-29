@@ -60,6 +60,8 @@ import com.akenory.personalka.ui.components.PrimaryButton
 import com.akenory.personalka.ui.components.RowDivider
 import com.akenory.personalka.ui.components.SecondaryButton
 import com.akenory.personalka.ui.components.SectionLabel
+import com.akenory.personalka.ui.components.StatusLabel
+import com.akenory.personalka.ui.components.doneTone
 import com.akenory.personalka.ui.groups.FormLabelSpaced
 import com.akenory.personalka.ui.icons.PIcons
 import com.akenory.personalka.ui.results.TimeTransformation
@@ -75,6 +77,7 @@ const val COMPETITION_PICK_TAG = "competition-pick"
 const val COMPETITION_EDIT_TAG = "competition-edit"
 const val COMPETITION_SHARE_TAG = "competition-share"
 const val COMPETITION_COLLECTED_TAG = "competition-collected"
+const val COMPETITION_PAST_TAG = "competition-past"
 const val SHARE_ENTRY_TAG = "competition-share-entry"
 const val SHARE_DEBT_TAG = "competition-share-debt"
 const val SHARE_RESULTS_TAG = "competition-share-results"
@@ -147,6 +150,10 @@ internal fun CompetitionCard(
             }
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Dimens.space4)) {
                 Text(c.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall, color = colors.text)
+                if (c.date < today) {
+                    // Шаг 5.41а: день соревнования позади — метка «Прошли».
+                    StatusLabel(CompetitionFormat.PAST_MARK, colors.doneTone(), Modifier.padding(top = Dimens.space1).testTag(COMPETITION_PAST_TAG))
+                }
                 Spacer(Modifier.height(Dimens.space1))
                 Text(CompetitionFormat.header(c), style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
                 CompetitionFormat.rules(c.rules)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.textMuted) }
