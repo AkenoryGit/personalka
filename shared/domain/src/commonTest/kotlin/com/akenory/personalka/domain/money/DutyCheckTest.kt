@@ -105,6 +105,15 @@ class DutyCheckTest {
         assertEquals(180, c.donePaidMinutes)
         assertEquals("Проведено 2${n}ч · к оплате 3${n}ч · ${MoneyFormat.rub(60_000)}", ReconcileFormat.doneTotal(c))
         assertEquals("Проведено 2${n}ч · ${MoneyFormat.rub(40_000)}", ReconcileFormat.doneTotal(DutyCheckRules.build(plain, plainPay, today, null)))
+        // «Поделиться» (шаг 5.44а): часы к оплате, как платит клуб, а не по графику.
+        assertEquals(
+            "Дежурства за октябрь 2026\nвт${n}06.10, 08:00–09:15, ДБ — 2${n}ч\nср${n}07.10, 08:00–08:45, ДБ — 1${n}ч (за кого: Александра)\nИтого к оплате: 3${n}ч",
+            ReconcileFormat.shareText(october, c) { "ДБ" },
+        )
+        assertEquals(
+            "Дежурства за октябрь 2026\nвт${n}06.10, 08:00–09:15, ДБ — 1${n}ч 15${n}мин\nср${n}07.10, 08:00–08:45, ДБ — 45${n}мин (за кого: Александра)\nИтого: 2${n}ч",
+            ReconcileFormat.shareText(october, DutyCheckRules.build(plain, plainPay, today, null)) { "ДБ" },
+        )
     }
 
     @Test

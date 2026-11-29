@@ -45,6 +45,7 @@ data class ReportItem(
     val inSalary: Boolean,
     val children: Int = 0,
     val countsPt: Boolean = false,
+    val paidMin: Int = durationMin,
 )
 
 /** Числа строки (или итога): проведено, со списанием, отменено и сколько из них «Зарплата» считает оплаченными. */
@@ -56,8 +57,9 @@ data class ReportCounts(val done: Int = 0, val charged: Int = 0, val cancelled: 
 
 /**
  * Строка отчёта. У оплаты «за клиента» — [children] оплаченных клиентов на тренировках «в зарплату» и [doneChildren]
- * на проведённых (для «в среднем»); у дежурств — часы [doneMinutes] и [cancelledMinutes]; у СПТ — [sptClosed]: закрыто
- * покупкой в периоде (4.9). [trainingIds] — тренировки строки по времени: нажатие открывает их список.
+ * на проведённых (для «в среднем»); у дежурств — часы [doneMinutes] и [cancelledMinutes] по графику и [paidMinutes]
+ * проведённых к оплате (с «Неполный час — как полный», шаг 5.44а, — до целого часа вверх); у СПТ — [sptClosed]:
+ * закрыто покупкой в периоде (4.9). [trainingIds] — тренировки строки по времени: нажатие открывает их список.
  */
 data class ReportRow(
     val key: ReportKey,
@@ -68,6 +70,7 @@ data class ReportRow(
     val doneChildren: Int = 0,
     val doneMinutes: Int = 0,
     val cancelledMinutes: Int = 0,
+    val paidMinutes: Int = 0,
     val sptClosed: Int = 0,
     val trainingIds: List<String> = emptyList(),
 ) {
@@ -80,8 +83,8 @@ data class ReportRow(
     /** Детей в среднем на проведённую, в десятых (95 — «9,5»); проведённых нет — `null`. */
     val averageTenths: Int? get() = if (!perClient || counts.done == 0) null else ((doneChildren * 20L + counts.done) / (counts.done * 2L)).toInt()
 
-    /** Минуты «в зарплату» у почасовой строки: проведённые. */
-    val salaryMinutes: Int get() = doneMinutes
+    /** Минуты «в зарплату» у почасовой строки: проведённые к оплате — как в «Зарплате» и «Сверках». */
+    val salaryMinutes: Int get() = paidMinutes
 }
 
 /**
@@ -173,6 +176,7 @@ object ReportRules {
                 inSalary = inSalary,
                 children = if (perClient && inSalary) ownChildren else 0,
                 countsPt = t.typeId in ptIds && paid > 0,
+                paidMin = PayRules.paidMinutes(t.durationMin, type?.roundUpHours == true),
             )
         }
     }
@@ -231,6 +235,7 @@ object ReportRules {
                 doneChildren = row.doneChildren + if (item.status == ReportStatus.DONE) item.children else 0,
                 doneMinutes = row.doneMinutes + if (item.status == ReportStatus.DONE) item.durationMin else 0,
                 cancelledMinutes = row.cancelledMinutes + if (item.status == ReportStatus.CANCELLED) item.durationMin else 0,
+                paidMinutes = row.paidMinutes + if (item.status == ReportStatus.DONE) item.paidMin else 0,
                 trainingIds = row.trainingIds + item.trainingId,
             )
         }

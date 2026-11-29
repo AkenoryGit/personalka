@@ -167,7 +167,7 @@ class ReportsTest {
         assertEquals(pay.ptCount, table.ptCount)
         // Дети и часы дежурств — те же, что в «Зарплате».
         assertEquals(pay.groupChildren, table.rows.filter { it.kind == TrainingKind.GROUP && it.key.groupCase != GroupCase.MINE_REPLACED }.sumOf { it.children })
-        assertEquals(pay.dutyMinutes, table.row(ReportKey("duty", "bb"))!!.doneMinutes)
+        assertEquals(pay.dutyMinutes, table.row(ReportKey("duty", "bb"))!!.salaryMinutes)
         assertTrue(breakdown.none { it.section == BreakdownSection.GROUPS && it.groupCase == null })
     }
 
@@ -215,6 +215,31 @@ class ReportsTest {
         assertTrue("pt · bb – проведено 3, со списанием 1, отменено 1, в зарплату 4" in text, text)
         assertTrue("duty · bb – проведено 7${NBSP}ч, отменено 4${NBSP}ч" in text, text)
         assertTrue(text.endsWith("в счёт ступени ${table.ptCount}"), text)
+    }
+
+    /** «Неполный час дежурства — как полный» (шаг 5.44а): «в зарплату» — часы к оплате, как в «Зарплате». */
+    @Test
+    fun dutyRoundUpInSalary() {
+        val round = listOf(pt, split, spt, group, duty.copy(roundUpHours = true))
+        val trainings = listOf(
+            t("duty", "bb", 6, DONE, emptyList(), minutes = 225),
+            t("duty", "bb", 7, DONE, emptyList(), minutes = 180),
+            t("duty", "bb", 8, CANCELLED, emptyList(), minutes = 240),
+        )
+        val inp = MonthInput(october, trainings, round, rates, tiers)
+        val pay = inp.pay()
+        val table = ReportRules.month(listOf(inp to pay), october, now)
+        val row = table.row(ReportKey("duty", "bb"))!!
+        assertEquals(405, row.doneMinutes, "Проведено по графику: 3 ч 45 мин + 3 ч")
+        assertEquals(420, row.salaryMinutes, "К оплате: 4 ч + 3 ч")
+        assertEquals(pay.dutyMinutes, row.salaryMinutes)
+        assertEquals("7${NBSP}ч", ReportFormat.salaryValue(row))
+        val text = ReportFormat.shareText("Октябрь 2026", table) { ReportFormat.rowTitle(it, it.typeId, it.locationId) }
+        assertTrue("duty · bb – проведено 6${NBSP}ч 45${NBSP}мин, отменено 4${NBSP}ч, в зарплату 7${NBSP}ч" in text, text)
+        // Выключено — «в зарплату» совпадает с проведённым и в тексте не повторяется.
+        val plain = MonthInput(october, trainings, types, rates, tiers)
+        val plainRow = ReportRules.month(listOf(plain to plain.pay()), october, now).row(ReportKey("duty", "bb"))!!
+        assertEquals(405, plainRow.salaryMinutes)
     }
 
     @Test

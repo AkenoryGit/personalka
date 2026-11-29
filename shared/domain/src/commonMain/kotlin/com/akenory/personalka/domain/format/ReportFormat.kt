@@ -161,6 +161,8 @@ object ReportFormat {
             append(names(row.key)).append(" ${RuText.DASH} ")
             val parts = rowNote(row).split(DOT).filter { it.isNotBlank() }.toMutableList()
             if (!row.perHour) parts += "в зарплату ${row.counts.inSalary}"
+            // Дежурства: «в зарплату» — только когда часы к оплате больше проведённых (шаг 5.44а).
+            if (row.perHour && row.salaryMinutes != row.doneMinutes) parts += "в зарплату ${SalaryFormat.hours(row.salaryMinutes)}"
             children(row)?.let { parts += it.split(DOT) }
             append(parts.joinToString(", ")).append('\n')
         }

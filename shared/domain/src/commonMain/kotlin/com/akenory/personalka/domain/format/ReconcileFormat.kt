@@ -71,18 +71,20 @@ object ReconcileFormat {
 
     /**
      * Текст для администратора или коллеги: месяц, проведённые дежурства по строке, итог часов. Денег нет — у клуба
-     * своя ставка, а сверяются часы.
+     * своя ставка, а сверяются часы. Часы — к оплате, как платит клуб: с «Неполный час — как полный» (шаг 5.44)
+     * 08:00–11:45 — «4 ч», а итог — «Итого к оплате: 24 ч» (шаг 5.44а).
      */
     fun shareText(month: YearMonth, check: DutyCheck, place: (String) -> String?): String = buildString {
         appendLine("Дежурства за ${DateFormat.month(month.firstDay)} ${month.year}")
         check.rows.filter { it.done }.forEach { row ->
             append("${DateFormat.short(row.start.date)}, ${DateFormat.timeRange(row.start, end(row))}")
             place(row.locationId)?.let { append(", $it") }
-            append(" — ${SalaryFormat.hours(row.durationMin)}")
+            append(" — ${SalaryFormat.hours(row.paidMin)}")
             row.coverFor?.let { append(" (${coverFor(it)})") }
             appendLine()
         }
-        append("Итого: ${SalaryFormat.hours(check.doneMinutes)}")
+        val total = if (check.donePaidMinutes != check.doneMinutes) "Итого к оплате" else "Итого"
+        append("$total: ${SalaryFormat.hours(check.donePaidMinutes)}")
     }
 
     // --- Отчёт 1С (ТЗ 8, шаг 4.2) ---
