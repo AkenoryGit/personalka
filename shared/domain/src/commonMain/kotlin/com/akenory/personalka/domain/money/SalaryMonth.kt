@@ -313,7 +313,7 @@ object SalaryMonthRules {
                     if (t.status != TrainingStatus.DONE) return@forEach
                     val unit = unitRate(t, type, pay.tier, input.rates)
                     // Часы к оплате (шаг 5.44): «24 ч × 200 ₽» сходится с суммой и при «Неполный час — как полный».
-                    val minutes = PayRules.paidMinutes(t.durationMin, type?.roundUpHours == true)
+                    val minutes = PayRules.paidMinutes(t.durationMin, type.roundUpHours)
                     if (t.coverFor != null) {
                         single += BreakdownLine(
                             BreakdownSection.DUTY, t.typeId, t.locationId, 1, unit, p.amount, minutes = minutes,
