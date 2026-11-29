@@ -29,6 +29,12 @@ data class PayType(
      * в «будет» только проведённые и отмеченные; подсказки плана и ступени считаются по полному прогнозу.
      */
     val inForecast: Boolean = true,
+    /**
+     * Неполный час дежурства оплачивается как полный (шаг 5.44, просьба Дмитрия 29.11.2026: клуб платит за каждый
+     * начатый час — 45 минут как час, 1 ч 15 мин как 2 часа). Выключено — по минутам. Только у дежурств: выключатель
+     * один на тренера, «Профиль → Зарплата».
+     */
+    val roundUpHours: Boolean = false,
 )
 
 /** Версия ставки тренера (ТЗ 3.3). [locationId] пусто — для любого места; [sptCloseBonus] — только у СПТ. */
@@ -147,7 +153,8 @@ data class ExpectedKids(val total: Int, val colleague: Int = 0)
  * Деньги месяца по 4.6: счётчик и ступень по проведённым и прогнозные, заработок по текущей ступени, прогноз — по
  * прогнозной. [accrued] — начислено клубом (группы коллег — 0, мои группы — целиком, 4.8), [settlements] — итог
  * взаиморасчёта по каждому коллеге: больше нуля — коллега должен мне. [groupChildren] — оплаченные дети в группах,
- * которые я вёл (один или вместе; у «Каждый своих» — только мои), [dutyMinutes] — проведённые дежурства. [sptBonus] — доплаты за СПТ, закрытые
+ * которые я вёл (один или вместе; у «Каждый своих» — только мои), [dutyMinutes] — часы проведённых дежурств к оплате
+ * (с «Неполный час — как полный» — каждое до целого часа вверх, шаг 5.44), [dutyEarned] — заработано на них. [sptBonus] — доплаты за СПТ, закрытые
  * покупкой в этом месяце (4.9): входят в заработано, начислено и прогноз. [adjustments] — доплаты и удержания месяца
  * (4.10): все — в заработано и прогноз, с `in_club_accrual` — ещё и в начислено. [forecastTrainings],
  * [forecastAccrued] и [forecastSettlements] — то же по прогнозной ступени, будто все запланированные состоялись:
@@ -171,6 +178,7 @@ data class MonthPay(
     val settlements: Map<String, Long> = emptyMap(),
     val groupChildren: Int = 0,
     val dutyMinutes: Int = 0,
+    val dutyEarned: Long = 0,
     val sptBonus: Long = 0,
     val adjustments: Long = 0,
     val forecastTrainings: List<TrainingPay> = trainings,
@@ -328,7 +336,7 @@ object PayRules {
             TrainingKind.GROUP -> if (p == 0) result(0) else amountOf(type)?.let {
                 share(result(p * it), training, owners, paidColleague(training, forecast, expected?.colleague))
             } ?: missing
-            TrainingKind.DUTY -> if (!happened) result(0) else amountOf(type)?.let { result(perHour(it, training.durationMin)) } ?: missing
+            TrainingKind.DUTY -> if (!happened) result(0) else amountOf(type)?.let { result(perHour(it, paidMinutes(training.durationMin, type.roundUpHours))) } ?: missing
             TrainingKind.OTHER -> {
                 val due = if (training.clients.isEmpty()) happened else p > 0
                 if (!due) return result(0)
@@ -481,15 +489,17 @@ object PayRules {
         val groupChildren = ofMonth.zip(pays)
             .filter { (t, _) -> kindOf(t) == TrainingKind.GROUP && t.conductedBy != ConductedBy.COLLEAGUE }
             .sumOf { (_, pay) -> pay.paidClients - pay.colleagueClients }
-        val dutyMinutes = ofMonth
-            .filter { kindOf(it) == TrainingKind.DUTY && it.status == TrainingStatus.DONE }
-            .sumOf { it.durationMin }
+        // Часы дежурств — к оплате (шаг 5.44): с «Неполный час — как полный» каждое дежурство до целого часа вверх.
+        val duties = ofMonth.zip(pays).filter { (t, _) -> kindOf(t) == TrainingKind.DUTY && t.status == TrainingStatus.DONE }
+        val dutyMinutes = duties.sumOf { (t, _) -> paidMinutes(t.durationMin, byId[t.typeId]?.roundUpHours == true) }
+        val dutyEarned = duties.sumOf { (_, pay) -> pay.earned }
         return MonthPay(
             month, n, tier, nForecast, forecastTier, pays.sumOf { it.earned } + sptBonus + adjusted, likely, pays,
             accrued = pays.sumOf { it.accrued } + sptBonus + adjustedInClub,
             settlements = settlementsOf(pays),
             groupChildren = groupChildren,
             dutyMinutes = dutyMinutes,
+            dutyEarned = dutyEarned,
             sptBonus = sptBonus,
             adjustments = adjusted,
             forecastTrainings = forecastPays,
@@ -516,6 +526,15 @@ object PayRules {
 
     /** Оплата по часам: минуты / 60 × ставка за час, до копейки, половина вверх. */
     fun perHour(ratePerHour: Long, minutes: Int): Long = roundDiv(ratePerHour * minutes, 60)
+
+    /**
+     * Минуты дежурства к оплате (шаг 5.44): с [roundUp] — до целого часа вверх (45 мин → 60, 75 → 120, 60 → 60),
+     * без — как есть.
+     */
+    fun paidMinutes(minutes: Int, roundUp: Boolean): Int =
+        if (roundUp && minutes > 0) (minutes + MINUTES_IN_HOUR - 1) / MINUTES_IN_HOUR * MINUTES_IN_HOUR else minutes
+
+    private const val MINUTES_IN_HOUR = 60
 
     /** Единица доли налога [ownerTax]: десятитысячные доли × десятитысячные НДФЛ. */
     private const val TAX_ONE = 100_000_000L

@@ -155,6 +155,33 @@ class SalaryRepositoryTest {
     }
 
     @Test
+    fun dutyRoundUpFromSettings(): Unit = runBlocking {
+        // Шаг 5.44: «Неполный час дежурства — как полный» в «Профиле» — деньги месяца пересчитываются сразу.
+        setUp()
+        val coach = db.coachDao().currentCoach()!!.id
+        val duty = typeId("Деж")
+        db.referenceDao().upsertRateVersion(RateVersionEntity("r-duty", SyncFields.new(coach, now), duty, null, LocalDate(2026, 1, 1), rub(200)))
+        db.trainingDao().upsertTraining(
+            TrainingEntity("d1", SyncFields.new(coach, now), duty, placeId("ББ"), LocalDateTime(2026, 10, 14, 15, 0), 75, status = TrainingStatus.DONE),
+        )
+        assertEquals(false, settings.salary.dutyRoundUp.first(), "У нового тренера выключено — по минутам, как было")
+        assertEquals(false, settings.salary.dutyOnHome.first())
+        val plain = months.month(october, today).first().view.pay
+        assertEquals(75, plain.dutyMinutes)
+        assertEquals(rub(250), plain.dutyEarned, "1 ч 15 мин × 200 ₽")
+        assertEquals(rub(3680 + 250), plain.earned)
+
+        settings.salary.saveDutyRoundUp(true)
+        settings.salary.saveDutyOnHome(true)
+        assertTrue(settings.salary.dutyRoundUp.first())
+        assertTrue(settings.salary.dutyOnHome.first())
+        val round = months.month(october, today).first().view.pay
+        assertEquals(120, round.dutyMinutes, "К оплате 2 часа")
+        assertEquals(rub(400), round.dutyEarned)
+        assertEquals(rub(3680 + 400), round.earned, "ПТ не меняются")
+    }
+
+    @Test
     fun planAdvanceAndAdjustments(): Unit = runBlocking {
         setUp()
         months.savePlan(YearMonth(2026, 9), rub(150_000))

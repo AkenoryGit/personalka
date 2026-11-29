@@ -70,6 +70,44 @@ class DutyCheckTest {
     }
 
     @Test
+    fun roundUpHoursPaysEveryStartedHour() {
+        // Шаг 5.44 (просьба Дмитрия 29.11.2026): клуб платит за каждый начатый час.
+        assertEquals(60, PayRules.paidMinutes(45, roundUp = true))
+        assertEquals(120, PayRules.paidMinutes(75, roundUp = true))
+        assertEquals(60, PayRules.paidMinutes(60, roundUp = true))
+        assertEquals(0, PayRules.paidMinutes(0, roundUp = true))
+        assertEquals(75, PayRules.paidMinutes(75, roundUp = false))
+        val trainings = arrayOf(
+            t("d1", "duty", 6, 8, 75, TrainingStatus.DONE),
+            t("d2", "duty", 7, 8, 45, TrainingStatus.DONE, coverFor = "Александра"),
+            t("d3", "duty", 27, 8, 75, TrainingStatus.PLANNED),
+            t("p1", "pt", 6, 9, 50, TrainingStatus.DONE),
+        )
+        // Выключено — по минутам: 1 ч 15 мин × 200 ₽ = 250 ₽, 45 мин = 150 ₽.
+        val plain = input(*trainings)
+        val plainPay = plain.pay()
+        assertEquals(120, plainPay.dutyMinutes)
+        assertEquals(40_000, plainPay.dutyEarned)
+        assertEquals(40_000, plainPay.earned, "ПТ без клиентов — 0 ₽: в заработке только дежурства")
+        // Включено — 2 часа и 1 час: 400 ₽ + 200 ₽; запланированное в «Заработано» не входит.
+        val round = MonthInput(october, trainings.toList(), listOf(duty.copy(roundUpHours = true), pt), plain.rates, emptyList())
+        val pay = round.pay()
+        assertEquals(180, pay.dutyMinutes, "Часы к оплате: 2 ч + 1 ч")
+        assertEquals(60_000, pay.dutyEarned)
+        assertEquals(60_000, pay.earned)
+        assertEquals(60_000 + 40_000, pay.forecast, "Запланированное 1 ч 15 мин в прогнозе — тоже за 2 часа")
+        // Разбивка «Зарплаты»: часы к оплате × ставка сходятся с суммой.
+        val lines = SalaryMonthRules.breakdown(round, pay).filter { it.section == BreakdownSection.DUTY }
+        assertEquals(listOf(120 to 40_000L, 60 to 20_000L), lines.map { it.minutes to it.amount })
+        // Сверка — часы по графику клуба, к оплате — отдельно, если больше.
+        val c = DutyCheckRules.build(round, pay, today, null)
+        assertEquals(120, c.doneMinutes)
+        assertEquals(180, c.donePaidMinutes)
+        assertEquals("Проведено 2${n}ч · к оплате 3${n}ч · ${MoneyFormat.rub(60_000)}", ReconcileFormat.doneTotal(c))
+        assertEquals("Проведено 2${n}ч · ${MoneyFormat.rub(40_000)}", ReconcileFormat.doneTotal(DutyCheckRules.build(plain, plainPay, today, null)))
+    }
+
+    @Test
     fun futureMonthIsNotChecked() {
         assertFalse(check(t("d1", "duty", 27, 15, 240, TrainingStatus.PLANNED), on = LocalDate(2026, 9, 30)).canCheck)
         assertTrue(check(t("d1", "duty", 6, 15, 240, TrainingStatus.DONE), on = LocalDate(2026, 11, 2)).canCheck)

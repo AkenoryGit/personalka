@@ -228,14 +228,30 @@ object HomeFormat {
     }
 
     /**
-     * Оценка месяца под полосой плана (5.2, шаг 3.9с): «План выполнен: 104 %», «Хорошо идёте: прогноз 105 % плана»,
-     * отстаёт — «Поднажать: до плана ещё 20 ПТ» (K из 4.12, [pts]); K не найден — «Поднажать: прогноз 84 % плана».
+     * Оценка месяца под полосой плана (5.2, шаг 3.9с): «Хорошо идёте: к концу месяца ≈ 105 %», отстаёт — «Поднажать:
+     * до плана ещё 20 ПТ» (K из 4.12, [pts]); K не найден — «Поднажать: к концу месяца ≈ 84 %». Выполнен — «План
+     * выполнен · к концу месяца ≈ 126 %» (шаг 5.43, просьба Дмитрия 29.11.2026: сделано сейчас [percent] уже стоит у
+     * суммы, вторая такая же цифра не нужна); прогноз не больше сделанного — просто «План выполнен».
      */
     fun pace(pace: PlanPace, percent: Int, forecastPercent: Int, pts: Int?): String = when (pace) {
-        PlanPace.DONE -> "План выполнен: $percent$NBSP%"
-        PlanPace.ON_TRACK -> "Хорошо идёте: прогноз $forecastPercent$NBSP% плана"
-        PlanPace.BEHIND -> if (pts != null) "Поднажать: до плана ещё " + RuText.digits(pts.toLong()) + NBSP + "ПТ" else "Поднажать: прогноз $forecastPercent$NBSP% плана"
+        PlanPace.DONE -> if (forecastPercent > percent) "План выполнен" + DOT + monthEnd(forecastPercent) else "План выполнен"
+        PlanPace.ON_TRACK -> "Хорошо идёте: " + monthEnd(forecastPercent)
+        PlanPace.BEHIND -> if (pts != null) "Поднажать: до плана ещё " + RuText.digits(pts.toLong()) + NBSP + "ПТ" else "Поднажать: " + monthEnd(forecastPercent)
     }
+
+    /**
+     * Строка дежурств в «Деньгах» (шаг 5.44, включается в «Профиль → Зарплата»): часы проведённых дежурств месяца к
+     * оплате и заработок на них — «Дежурства: 14 ч · 7 000 ₽»; ставки нет — только часы; дежурств ещё не было —
+     * «Дежурств пока не было».
+     */
+    fun dutyLine(minutes: Int, amount: Long): String = when {
+        minutes <= 0 && amount == 0L -> "Дежурств пока не было"
+        amount == 0L -> "Дежурства: " + SalaryFormat.hours(minutes)
+        else -> "Дежурства: " + SalaryFormat.hours(minutes) + DOT + MoneyFormat.rub(amount)
+    }
+
+    /** Прогноз выполнения плана: «к концу месяца ≈ 126 %». */
+    private fun monthEnd(percent: Int): String = "к концу месяца ≈$NBSP$percent$NBSP%"
 
     // --- Плитки под «Деньгами» (шаг 5.11б, новое оформление) ---
 

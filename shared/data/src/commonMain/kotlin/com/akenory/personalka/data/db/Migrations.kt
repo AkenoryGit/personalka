@@ -6,7 +6,7 @@ import com.akenory.personalka.domain.model.TrainingKind
 import com.akenory.personalka.domain.reference.ReferenceRules
 
 /** Переходы базы со старых версий: телефон с прежней сборкой открывает базу без потерь. */
-internal val PersonalkaMigrations: Array<Migration> = arrayOf(Migration1To2, Migration2To3, Migration3To4, Migration4To5, Migration5To6, Migration6To7, Migration7To8, Migration8To9, Migration9To10, Migration10To11, Migration11To12, Migration12To13, Migration13To14, Migration14To15, Migration15To16, Migration16To17, Migration17To18, Migration18To19, Migration19To20, Migration20To21, Migration21To22, Migration22To23, Migration23To24, Migration24To25, Migration25To26)
+internal val PersonalkaMigrations: Array<Migration> = arrayOf(Migration1To2, Migration2To3, Migration3To4, Migration4To5, Migration5To6, Migration6To7, Migration7To8, Migration8To9, Migration9To10, Migration10To11, Migration11To12, Migration12To13, Migration13To14, Migration14To15, Migration15To16, Migration16To17, Migration17To18, Migration18To19, Migration19To20, Migration20To21, Migration21To22, Migration22To23, Migration23To24, Migration24To25, Migration25To26, Migration26To27)
 
 /**
  * Что сделать с базой старой версии перед первым переходом (ТЗ 10.2): копия всех таблиц ([connection] — база ещё
@@ -378,6 +378,17 @@ internal object Migration25To26 : Migration(25, 26) {
         connection.exec("CREATE INDEX IF NOT EXISTS `index_competition_start_entryId` ON `competition_start` (`entryId`)")
         connection.exec("CREATE INDEX IF NOT EXISTS `index_competition_start_competitionId` ON `competition_start` (`competitionId`)")
         connection.exec("CREATE INDEX IF NOT EXISTS `index_competition_start_clientId` ON `competition_start` (`clientId`)")
+    }
+}
+
+/**
+ * 26 → 27 (шаг 5.44): дежурства — «Неполный час — как полный» и строка на «Главной». Оба выключены: деньги и
+ * «Главная» у прежних тренеров не меняются.
+ */
+internal object Migration26To27 : Migration(26, 27) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.exec("ALTER TABLE `coach_settings` ADD COLUMN `dutyRoundUp` INTEGER NOT NULL DEFAULT 0")
+        connection.exec("ALTER TABLE `coach_settings` ADD COLUMN `dutyOnHome` INTEGER NOT NULL DEFAULT 0")
     }
 }
 

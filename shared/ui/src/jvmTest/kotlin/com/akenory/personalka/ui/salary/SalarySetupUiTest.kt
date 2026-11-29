@@ -34,6 +34,8 @@ import com.akenory.personalka.ui.settings.PAY_DAY_ROW_TAG
 import com.akenory.personalka.ui.settings.PROFILE_ADVANCE_DAY_TAG
 import com.akenory.personalka.ui.settings.PROFILE_PAY_DAY_TAG
 import com.akenory.personalka.ui.settings.CO_COACHING_TAG
+import com.akenory.personalka.ui.settings.DUTY_ON_HOME_TAG
+import com.akenory.personalka.ui.settings.DUTY_ROUND_UP_TAG
 import com.akenory.personalka.ui.settings.FORECAST_ROW_TAG
 import com.akenory.personalka.ui.settings.forecastTypeTag
 import com.akenory.personalka.ui.settings.PROFILE_ROW_TAG
@@ -212,6 +214,23 @@ class SalarySetupUiTest {
 
         onNodeWithTag(CO_COACHING_TAG).performScrollTo().performClick()
         waitUntil(timeoutMillis = 5_000) { runBlocking { settings.salary.coCoaching.first() } }
+    }
+
+    @Test
+    fun profileDutySwitches() = runComposeUiTest {
+        // Шаг 5.44: есть тип «Дежурство» — в «Профиле → Зарплата» два выключателя, оба выключены и пишутся сразу.
+        start()
+        onNodeWithTag(navTag(Section.MORE)).performClick()
+        awaitNode(hasTestTag(PROFILE_ROW_TAG))
+        onNodeWithTag(PROFILE_ROW_TAG).performClick()
+        awaitNode(hasTestTag(DUTY_ROUND_UP_TAG))
+        onNodeWithTag(DUTY_ROUND_UP_TAG).performScrollTo().assertIsOff()
+            .assertTextContains(SalarySetupFormat.DUTY_ROUND_UP_OFF, substring = true).performClick()
+        waitUntil(timeoutMillis = 5_000) { runBlocking { settings.salary.dutyRoundUp.first() } }
+        onNodeWithTag(DUTY_ROUND_UP_TAG).assertIsOn().assertTextContains(SalarySetupFormat.DUTY_ROUND_UP_ON, substring = true)
+        onNodeWithTag(DUTY_ON_HOME_TAG).performScrollTo().assertIsOff().performClick()
+        waitUntil(timeoutMillis = 5_000) { runBlocking { settings.salary.dutyOnHome.first() } }
+        onNodeWithTag(DUTY_ON_HOME_TAG).assertIsOn()
     }
 
     @Test

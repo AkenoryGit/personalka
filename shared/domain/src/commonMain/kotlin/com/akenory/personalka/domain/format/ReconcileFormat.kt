@@ -47,9 +47,14 @@ object ReconcileFormat {
     /** Под строкой: «за кого: Александра» — имя как написал тренер, без склонения. */
     fun coverFor(name: String): String = "за кого: $name"
 
-    /** Итог: «Проведено 24 ч · 4 800 ₽»; без денег (ставки нет) — только часы. */
+    /**
+     * Итог: «Проведено 24 ч · 4 800 ₽»; без денег (ставки нет) — только часы. Неполный час оплачивается как полный
+     * (шаг 5.44) и к оплате выходит больше — «Проведено 22 ч 30 мин · к оплате 24 ч · 4 800 ₽».
+     */
     fun doneTotal(check: DutyCheck): String =
-        "Проведено ${SalaryFormat.hours(check.doneMinutes)}" + if (check.doneAmount > 0) "$DOT${MoneyFormat.rub(check.doneAmount)}" else ""
+        "Проведено ${SalaryFormat.hours(check.doneMinutes)}" +
+            (if (check.donePaidMinutes != check.doneMinutes) "${DOT}к оплате ${SalaryFormat.hours(check.donePaidMinutes)}" else "") +
+            if (check.doneAmount > 0) "$DOT${MoneyFormat.rub(check.doneAmount)}" else ""
 
     /** «Впереди по расписанию 8 ч» — у текущего месяца. */
     fun plannedTotal(minutes: Int): String = "Впереди по расписанию ${SalaryFormat.hours(minutes)}"

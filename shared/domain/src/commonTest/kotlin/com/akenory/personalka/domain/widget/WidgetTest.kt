@@ -19,7 +19,7 @@ class WidgetTest {
         title = "Деньги · ноябрь", monthName = "Ноябрь", tierChip = "Ступень 1 · до бонуса 64 ПТ", tier = 1,
         today = "1 840 ₽", todayWill = "будет ≈ 13 880 ₽", todayPt = "2 ПТ · будет 12", todayCancelled = "2 отмены",
         month = "48 920 ₽", monthWill = "будет ≈ 184 750 ₽", monthPt = "37 ПТ · будет 139", monthCancelled = null,
-        done = 304, forecast = 1000, pace = "Хорошо идёте: прогноз 115 % плана", paceShort = "прогноз 115 % плана",
+        done = 304, forecast = 1000, pace = "Хорошо идёте: к концу месяца ≈ 115 %", paceShort = "прогноз 115 % плана",
         behind = false, ptTier = "37 ПТ · ступень 1",
     )
 
