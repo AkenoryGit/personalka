@@ -7,7 +7,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-/** Посещения кабинетов в админке (шаг 5.35): что считается посещением, группы и порядок. */
+/** Посещения кабинетов в админке (шаг 5.35): что считается посещением, группы и порядок; закрытые — отдельно (5.45). */
 class CabinetVisitsTest {
     private val today = LocalDate(2026, 11, 26)
 
@@ -75,6 +75,29 @@ class CabinetVisitsTest {
         assertEquals(listOf("4"), groups.getValue(CabinetUse.IDLE).map { it.visits.clientId })
         assertEquals(listOf("3", "1"), groups.getValue(CabinetUse.NEVER).map { it.visits.clientId }, "раньше выдали — выше")
         assertEquals(CabinetUsage(total = 5, active = 2, idle = 1, never = 2), CabinetVisitRules.usage(list, today))
+    }
+
+    @Test
+    fun closedGoToTheirOwnList() {
+        // Просьба Дмитрия 29.11.2026: закрытые кабинеты — не в общих списках и не в итоге, а отдельно.
+        val list = listOf(
+            cabinet("1", "Андреев Глеб", LocalDateTime(2026, 11, 26, 8, 5)),
+            cabinet("2", "Беляев Тимофей", LocalDateTime(2026, 11, 25, 21, 14)).copy(closed = true),
+            cabinet("3", "Ершова Злата", null).copy(closed = true),
+            cabinet("4", "Жуков Марк", LocalDateTime(2026, 9, 1, 10, 0)).copy(closed = true),
+            cabinet("5", "Яковлева Алиса", null),
+        )
+        val groups = CabinetVisitRules.lines(list, today)
+        assertEquals(listOf("1"), groups.getValue(CabinetUse.ACTIVE).map { it.visits.clientId })
+        assertEquals(listOf("5"), groups.getValue(CabinetUse.NEVER).map { it.visits.clientId })
+        assertFalse(CabinetUse.IDLE in groups, "давно не заходивший — закрыт, его нет в общих списках")
+        assertEquals(
+            listOf("2", "4", "3"),
+            CabinetVisitRules.closedLines(list, today).map { it.visits.clientId },
+            "последние открывшие сверху, ни разу не открывавшие — в конце",
+        )
+        assertEquals(CabinetUsage(total = 2, active = 1, idle = 0, never = 1, closed = 3), CabinetVisitRules.usage(list, today))
+        assertTrue(CabinetVisitRules.closedLines(list.filterNot { it.closed }, today).isEmpty())
     }
 
     @Test
