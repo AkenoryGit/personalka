@@ -17,6 +17,7 @@ import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import com.akenory.personalka.data.db.SyncFields
 import com.akenory.personalka.data.db.entity.ParticipationEntity
+import com.akenory.personalka.data.db.entity.RateVersionEntity
 import com.akenory.personalka.data.db.entity.TrainingEntity
 import com.akenory.personalka.domain.ClubTime
 import com.akenory.personalka.domain.format.HomeFormat
@@ -42,6 +43,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.YearMonth
 
@@ -117,9 +119,11 @@ class HomeMoneyUiTest {
         awaitNode(hasTestTag(MONEY_TAG) and hasText(s("Поднажать: до плана ещё 1_ПТ")))
         // План 2 000 ₽: по расписанию выполняется; 1 500 ₽ — уже выполнен.
         runBlocking { settings.months.savePlan(october, rub(2000)) }
-        awaitNode(hasTestTag(MONEY_TAG) and hasText(s("Хорошо идёте: прогноз 138_% плана")))
+        awaitNode(hasTestTag(MONEY_TAG) and hasText(s("Хорошо идёте: к концу месяца ≈_138_%")))
         runBlocking { settings.months.savePlan(october, rub(1500)) }
-        awaitNode(hasTestTag(MONEY_TAG) and hasText(s("План выполнен: 122_%")))
+        // Шаг 5.43: у суммы — сделано сейчас 122 %, в строке — прогноз к концу месяца 184 %.
+        awaitNode(hasTestTag(MONEY_TAG) and hasText(s("122_%")))
+        awaitNode(hasTestTag(MONEY_TAG) and hasText(s("План выполнен · к концу месяца ≈_184_%")))
         // Нажатие — «Зарплата». Проверяется заголовок месяца: месяц в этом длинном тесте через раз не успевал
         // посчитаться в Actions; сам «Заработано» проверяют тесты «Зарплаты».
         onNodeWithTag(MONEY_TAG).performScrollTo().performClick()
@@ -180,6 +184,31 @@ class HomeMoneyUiTest {
     }
 
     /** Строка внутри колонки «Денег»: карточка — одна кнопка, поэтому ищем в несклеенном дереве. */
+    @Test
+    fun dutyLineBySwitch() = runComposeUiTest {
+        // Шаг 5.44 (просьба Дмитрия 29.11.2026): строка дежурств в «Деньгах» — только по выключателю в «Профиле».
+        prepare()
+        runBlocking {
+            val duty = settings.types.first().single { it.shortName == "Деж" }.id
+            val bb = settings.places.first().single { it.shortName == "ББ" }.id
+            val coach = db.coachDao().currentCoach()!!.id
+            val now = TestData.clock()
+            db.referenceDao().upsertRateVersion(RateVersionEntity("r-duty", SyncFields.new(coach, now), duty, null, LocalDate(2026, 1, 1), rub(200)))
+            db.trainingDao().upsertTraining(
+                TrainingEntity("d1", SyncFields.new(coach, now), duty, bb, LocalDateTime(2026, 10, 14, 15, 0), 75, status = TrainingStatus.DONE),
+            )
+        }
+        openHome()
+        awaitNode(hasTestTag(MONEY_TAG) and hasText(MoneyFormat.rub(rub(1840 + 250))))
+        assertEquals(0, onAllNodes(hasTestTag(MONEY_DUTY_TAG), useUnmergedTree = true).fetchSemanticsNodes().size, "Выключено — строки нет")
+        runBlocking { settings.salary.saveDutyOnHome(true) }
+        awaitNode(hasTestTag(MONEY_TAG) and hasText(HomeFormat.dutyLine(75, rub(250))))
+        // «Неполный час — как полный»: 1 ч 15 мин — к оплате 2 часа, и сумма месяца растёт.
+        runBlocking { settings.salary.saveDutyRoundUp(true) }
+        awaitNode(hasTestTag(MONEY_TAG) and hasText(HomeFormat.dutyLine(120, rub(400))))
+        awaitNode(hasTestTag(MONEY_TAG) and hasText(MoneyFormat.rub(rub(1840 + 400))))
+    }
+
     private fun ComposeUiTest.awaitIn(column: String, text: String) {
         val matcher = hasAnyAncestor(hasTestTag(column)) and hasText(text)
         waitUntil(timeoutMillis = 5_000) { onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }

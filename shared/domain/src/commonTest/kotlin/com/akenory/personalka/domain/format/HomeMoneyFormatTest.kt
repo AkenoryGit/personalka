@@ -42,9 +42,19 @@ class HomeMoneyFormatTest {
         assertNull(SalaryPlan.pace(100, 200, null))
         assertNull(SalaryPlan.pace(100, 200, 0))
         assertEquals(s("Поднажать: до плана ещё 20_ПТ"), HomeFormat.pace(PlanPace.BEHIND, 46, 77, 20))
-        assertEquals(s("Поднажать: прогноз 77_% плана"), HomeFormat.pace(PlanPace.BEHIND, 46, 77, null))
-        assertEquals(s("Хорошо идёте: прогноз 105_% плана"), HomeFormat.pace(PlanPace.ON_TRACK, 84, 105, null))
-        assertEquals(s("План выполнен: 104_%"), HomeFormat.pace(PlanPace.DONE, 104, 122, null))
+        assertEquals(s("Поднажать: к концу месяца ≈_77_%"), HomeFormat.pace(PlanPace.BEHIND, 46, 77, null))
+        assertEquals(s("Хорошо идёте: к концу месяца ≈_105_%"), HomeFormat.pace(PlanPace.ON_TRACK, 84, 105, null))
+        // Шаг 5.43: сделано сейчас (104 %) — у суммы, в строке — прогноз к концу месяца; всё проведено — без цифры.
+        assertEquals(s("План выполнен · к концу месяца ≈_122_%"), HomeFormat.pace(PlanPace.DONE, 104, 122, null))
+        assertEquals("План выполнен", HomeFormat.pace(PlanPace.DONE, 122, 122, null))
+    }
+
+    @Test
+    fun dutyLine() {
+        // Шаг 5.44: строка дежурств в «Деньгах» — часы к оплате и заработок.
+        assertEquals(s("Дежурства: 14_ч · ") + MoneyFormat.rub(700_000), HomeFormat.dutyLine(840, 700_000))
+        assertEquals(s("Дежурства: 6_ч 30_мин"), HomeFormat.dutyLine(390, 0))
+        assertEquals("Дежурств пока не было", HomeFormat.dutyLine(0, 0))
     }
 
     @Test

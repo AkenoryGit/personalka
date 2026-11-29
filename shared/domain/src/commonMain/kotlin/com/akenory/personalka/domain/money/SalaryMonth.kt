@@ -312,16 +312,18 @@ object SalaryMonthRules {
                 TrainingKind.DUTY -> {
                     if (t.status != TrainingStatus.DONE) return@forEach
                     val unit = unitRate(t, type, pay.tier, input.rates)
+                    // Часы к оплате (шаг 5.44): «24 ч × 200 ₽» сходится с суммой и при «Неполный час — как полный».
+                    val minutes = PayRules.paidMinutes(t.durationMin, type.roundUpHours)
                     if (t.coverFor != null) {
                         single += BreakdownLine(
-                            BreakdownSection.DUTY, t.typeId, t.locationId, 1, unit, p.amount, minutes = t.durationMin,
+                            BreakdownSection.DUTY, t.typeId, t.locationId, 1, unit, p.amount, minutes = minutes,
                             date = t.start.date, coverFor = t.coverFor, missing = p.rateMissing,
                         )
                         return@forEach
                     }
                     val key = listOf(BreakdownSection.DUTY, t.typeId, t.locationId, unit, p.rateMissing)
                     val line = lines[key] ?: BreakdownLine(BreakdownSection.DUTY, t.typeId, t.locationId, unit = unit, missing = p.rateMissing)
-                    lines[key] = line.copy(count = line.count + 1, minutes = line.minutes + t.durationMin, amount = line.amount + p.amount)
+                    lines[key] = line.copy(count = line.count + 1, minutes = line.minutes + minutes, amount = line.amount + p.amount)
                 }
                 else -> {
                     if (p.amount == 0L && !p.rateMissing) return@forEach

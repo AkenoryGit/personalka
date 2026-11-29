@@ -178,7 +178,7 @@
 
         <TextView
             android:id="@+id/pace_text"
-        android:text="Хорошо идёте: прогноз 115 % плана"
+        android:text="Хорошо идёте: к концу месяца ≈ 115 %"
             style="@style/WidgetCaptionStrong"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content" />

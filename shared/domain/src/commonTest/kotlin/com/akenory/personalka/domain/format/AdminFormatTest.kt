@@ -110,6 +110,19 @@ class AdminFormatTest {
     }
 
     @Test
+    fun closedCabinetsInUsageLine() {
+        // Шаг 5.45: закрытые не в счёт «из N», а отдельной частью в конце.
+        assertEquals(
+            "Кабинеты: 1 из 2 открывали за 30${NBSP}дней, 1${NBSP}— ни разу, 3${NBSP}— закрыты",
+            AdminFormat.usage(CabinetUsage(total = 2, active = 1, idle = 0, never = 1, closed = 3)),
+        )
+        assertEquals("Кабинеты: 4 из 4 открывали за 30${NBSP}дней, 1${NBSP}— закрыт", AdminFormat.usage(CabinetUsage(4, 4, 0, 0, closed = 1)))
+        assertEquals("Открытых кабинетов нет, 21${NBSP}— закрыт", AdminFormat.usage(CabinetUsage(0, 0, 0, 0, closed = 21)))
+        assertEquals("Открытых кабинетов нет, 5${NBSP}— закрыты", AdminFormat.usage(CabinetUsage(0, 0, 0, 0, closed = 5)))
+        assertEquals("Закрытые · 3", AdminFormat.closedTitle(3))
+    }
+
+    @Test
     fun cabinetVisitsLine() {
         assertEquals("4${NBSP}дня из 30 · 5${NBSP}посещений · всего 23", AdminFormat.visits(line(5, 4, 23)))
         assertEquals("1${NBSP}день из 30 · 1${NBSP}посещение", AdminFormat.visits(line(1, 1, 1)), "всего — только когда больше")

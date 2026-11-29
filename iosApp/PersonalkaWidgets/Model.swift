@@ -146,7 +146,7 @@ enum Sample {
         {"money":{"title":"Деньги · ноябрь","monthName":"Ноябрь","tierChip":"Ступень 1 · до бонуса 63 ПТ","tier":1,
         "today":"2 760 ₽","todayWill":"будет ≈ 13 880 ₽","todayPt":"3 ПТ · будет 12","todayCancelled":"2 отмены",
         "month":"49 840 ₽","monthWill":"будет ≈ 184 980 ₽","monthPt":"38 ПТ · будет 139","monthCancelled":"11 отмен",
-        "done":310,"forecast":1000,"pace":"Хорошо идёте: прогноз 115 % плана","paceShort":"прогноз 115 % плана","behind":false,
+        "done":310,"forecast":1000,"pace":"Хорошо идёте: к концу месяца ≈ 115 %","paceShort":"прогноз 115 % плана","behind":false,
         "ptTier":"38 ПТ · ступень 1","todaySigned":"+2 760 ₽","planPercent":"31 % плана",
         "poolNote":"Прогноз 115 % — план переплывёте","planDone":false,"bonusPart":376,"bonusBig":"63 ПТ","bonusSmall":"до бонуса"},
         "entries":[{"t":0,"phase":"NEXT","header":"Следующая · 12:00–12:50","right":"в 12:00","label":"Следующая",

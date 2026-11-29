@@ -857,8 +857,42 @@ class MigrationTest {
     }
 
     @Test
-    fun newDatabaseIsVersion26() {
-        assertEquals(26, PersonalkaDatabase.VERSION)
+    fun version26DutiesStayByMinutesAndOffHome(): Unit = runBlocking {
+        val file = File.createTempFile("personalka-v26", ".db")
+        file.delete()
+        val path = file.absolutePath
+        try {
+            // База шага 5.38: дежурства оплачивались по минутам, строки на «Главной» не было.
+            BundledSQLiteDriver().open(path).useConnection { raw ->
+                createVersion(raw, 26)
+                raw.exec(
+                    "INSERT INTO coach_settings (id, cancelNoticeMinutes, diaryEnabled, digestEnabled, digestTime, instantDiary, instantGroup, " +
+                        "followupEnabled, followupDays, cabinetsEnabled, cabinetGroupDiary, coCoachingEnabled, reliabilityEnabled, confirmEnabled, " +
+                        "confirmBelow, workDayStart, workDayEnd, dragStepMinutes, seriesHorizonWeeks, upcomingInCard, autoDonePersonal, weekViewDays, " +
+                        "backupFolderUri, backupFrequency, workSchedule, personalEnabled, personalColor, personalColor2, coachId, createdAt, updatedAt, " +
+                        "version, deletedAt) " +
+                        "VALUES ('s1', 60, 0, 0, '21:00', 0, 0, 0, 30, 0, 0, 1, 1, 1, 50, '07:00', '23:00', 15, 8, 1, 1, 3, NULL, 'DAILY', NULL, 1, " +
+                        "'pink', '', 'c1', 1, 1, 1, NULL)",
+                )
+            }
+            val db = personalkaDatabase(path)
+            try {
+                val settings = db.coachDao().settings("c1")!!
+                assertFalse(settings.dutyRoundUp, "Дежурства — по минутам, как было")
+                assertFalse(settings.dutyOnHome, "Строки дежурств на «Главной» нет, как было")
+                assertEquals(50, settings.confirmBelow, "Остальные настройки не тронуты")
+                assertTrue(settings.coCoachingEnabled)
+            } finally {
+                db.close()
+            }
+        } finally {
+            deleteDatabase(path)
+        }
+    }
+
+    @Test
+    fun newDatabaseIsVersion27() {
+        assertEquals(27, PersonalkaDatabase.VERSION)
         assertTrue((1..16).all { schemaFile(it).exists() }, "Схемы версий 1–16 хранятся: по ним строятся переходы")
     }
 }

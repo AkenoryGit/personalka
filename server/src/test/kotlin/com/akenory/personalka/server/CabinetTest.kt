@@ -775,6 +775,59 @@ class CabinetTest {
     }
 
     @Test
+    fun closedCabinetsAreListedSeparately() = withServer { db ->
+        // Шаг 5.45, просьба Дмитрия 29.11.2026: закрытые кабинеты — не в общих списках и не в итоге, а отдельно.
+        val (token, link) = setUp(db)
+        client.get("/c/$link").html()
+        client.issue(token, childId(1))
+        val closedLink = client.issue(token, childId(2))
+        assertEquals(HttpStatusCode.SeeOther, consent(closedLink).status)
+        client.get("/c/$closedLink").html()
+        clock += 60 * 60_000L
+        client.push(token, listOf(row("client", childId(2)) { put("lastName", "Ершова"); put("firstName", "Алиса"); put("cabinetEnabled", 0) }))
+        val adminId = db.tx { c -> c.queryOne("SELECT id FROM coach WHERE email = ?", admin) { it.getString(1) }!! }
+
+        // Коллега: один кабинет открыт, другой закрыт (`false` — тоже «закрыт»).
+        val (lena, lenaId) = signUp(db, "lena@example.ru", features = listOf("server_copy", "cabinets"))
+        client.push(
+            lena,
+            listOf(
+                row("coach_settings", "settings-lena") { put("coachId", lenaId); put("cabinetsEnabled", true) },
+                row("client", "client-lena-1") { put("lastName", "Колесова"); put("firstName", "Вера"); put("cabinetEnabled", 1) },
+                row("client", "client-lena-2") { put("lastName", "Лаптев"); put("firstName", "Олег"); put("cabinetEnabled", false) },
+            ),
+        )
+        client.issue(lena, "client-lena-1")
+        client.issue(lena, "client-lena-2")
+
+        val cookie = adminCookie(db, adminId)
+        val main = client.get("/admin") { header(HttpHeaders.Cookie, cookie) }.html()
+        assertTrue("Кабинеты: 1 из 2 открывали за 30${RuText.NBSP}дней, 1${RuText.NBSP}— ни разу, 1${RuText.NBSP}— закрыт" in main, main)
+        assertTrue("Кабинеты: 0 из 1 открывали за 30${RuText.NBSP}дней, 1${RuText.NBSP}— ни разу, 1${RuText.NBSP}— закрыт" in main, "у коллеги — тоже без закрытых")
+
+        val own = client.get("/admin/coaches/$adminId") { header(HttpHeaders.Cookie, cookie) }.html()
+        val closedAt = own.indexOf("Закрытые · 1")
+        assertTrue(closedAt > 0, own)
+        val (open, closed) = own.substring(0, closedAt) to own.substring(closedAt)
+        listOf("Заходят · 1", "Данилова Ева", "Ни разу не открывали · 1", "Беляев Тимофей").forEach { assertTrue(it in open, it) }
+        assertFalse("Ершова Алиса" in open, "закрытого нет в общих списках")
+        listOf("Родитель закрытый кабинет не видит", "Ершова Алиса", "Последний раз открывали: сегодня, 15:41").forEach { assertTrue(it in closed, it) }
+        assertFalse("Кабинет закрыт — ссылка не открывается" in own, "пометки у строки больше нет — список отдельный")
+
+        // Открыли снова — та же ссылка работает, клиент вернулся в общий список.
+        clock += 60_000L
+        client.push(token, listOf(row("client", childId(2)) { put("lastName", "Ершова"); put("firstName", "Алиса"); put("cabinetEnabled", 1) }))
+        client.get("/c/$closedLink").html()
+        val reopened = client.get("/admin/coaches/$adminId") { header(HttpHeaders.Cookie, cookie) }.html()
+        assertFalse("Закрытые" in reopened, reopened)
+        assertTrue("Заходят · 2" in reopened)
+
+        val colleague = client.get("/admin/coaches/$lenaId") { header(HttpHeaders.Cookie, cookie) }.html()
+        assertTrue("1${RuText.NBSP}— закрыт" in colleague, colleague)
+        listOf("Колесова", "Лаптев", "Закрытые").forEach { assertFalse(it in colleague, "у коллеги не должно быть «$it»") }
+    }
+
+    @Test
     fun photoLinkGoesThroughServerAndAdminSeesLastClick() = withServer { db ->
         val (token, coachId) = signUp(db)
         client.push(token, data(coachId))

@@ -2,6 +2,7 @@ package com.akenory.personalka.data.money
 
 import com.akenory.personalka.data.db.PersonalkaDatabase
 import com.akenory.personalka.data.db.SyncFields
+import com.akenory.personalka.data.db.entity.CoachSettingsEntity
 import com.akenory.personalka.data.db.entity.PaySchemeVersionEntity
 import com.akenory.personalka.domain.Ids
 import com.akenory.personalka.domain.money.PayScheme
@@ -76,11 +77,26 @@ class SalarySetupRepository(private val db: PersonalkaDatabase, private val rate
     }
 
     /** Выключатель «Совместное ведение групп» в «Профиле» — пишется сразу. */
-    suspend fun saveCoCoaching(enabled: Boolean) {
+    suspend fun saveCoCoaching(enabled: Boolean) = saveSettings({ it.coCoachingEnabled == enabled }) { it.copy(coCoachingEnabled = enabled) }
+
+    /** «Неполный час дежурства — как полный» (шаг 5.44): деньги всех месяцев пересчитываются сразу. */
+    val dutyRoundUp: Flow<Boolean> = coaches.observeSettings().map { it?.dutyRoundUp == true }
+
+    /** «Дежурства на „Главной“» (шаг 5.44): строка часов и заработка от дежурств в «Деньгах». */
+    val dutyOnHome: Flow<Boolean> = coaches.observeSettings().map { it?.dutyOnHome == true }
+
+    /** Выключатель «Неполный час дежурства — как полный» в «Профиле» — пишется сразу. */
+    suspend fun saveDutyRoundUp(enabled: Boolean) = saveSettings({ it.dutyRoundUp == enabled }) { it.copy(dutyRoundUp = enabled) }
+
+    /** Выключатель «Дежурства на „Главной“» в «Профиле» — пишется сразу. */
+    suspend fun saveDutyOnHome(enabled: Boolean) = saveSettings({ it.dutyOnHome == enabled }) { it.copy(dutyOnHome = enabled) }
+
+    /** Выключатель настроек тренера: уже так — ничего не пишется. */
+    private suspend fun saveSettings(same: (CoachSettingsEntity) -> Boolean, change: (CoachSettingsEntity) -> CoachSettingsEntity) {
         val coach = coaches.currentCoach() ?: return
         val settings = coaches.settings(coach.id) ?: return
-        if (settings.coCoachingEnabled == enabled) return
-        coaches.upsertSettings(settings.copy(sync = settings.sync.touched(clock()), coCoachingEnabled = enabled))
+        if (same(settings)) return
+        coaches.upsertSettings(change(settings).copy(sync = settings.sync.touched(clock())))
     }
 }
 

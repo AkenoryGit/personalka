@@ -168,6 +168,7 @@ internal const val MONEY_PT_TAG = "home-money-pt"
 internal const val MONEY_CANCEL_TAG = "home-money-cancel"
 internal const val MONEY_NOTE_TAG = "home-money-note"
 internal const val MONEY_TIER_TAG = "home-money-tier"
+internal const val MONEY_DUTY_TAG = "home-money-duty"
 internal fun todoTag(kind: TodoKind) = "home-todo-${kind.name.lowercase()}"
 internal fun dayRowTag(id: String) = "home-day-$id"
 
@@ -194,12 +195,13 @@ internal fun CalendarTraining.slot() = HomeSlot(id, start, durationMin, group, c
 
 /**
  * Карточка «Деньги» (5.2, шаг 3.9): [NotSet] — зарплата не настроена, «Настроить зарплату» (5.18); [Month] — текущий
- * месяц тем же расчётом, что вкладка «Месяц» «Зарплаты».
+ * месяц тем же расчётом, что вкладка «Месяц» «Зарплаты». [Month.duties] — строка дежурств внизу карточки (шаг 5.44,
+ * «Профиль → Зарплата → Дежурства на „Главной“»).
  */
 sealed interface HomeMoney {
     data object NotSet : HomeMoney
 
-    data class Month(val view: SalaryMonth) : HomeMoney
+    data class Month(val view: SalaryMonth, val duties: Boolean = false) : HomeMoney
 }
 
 /** Синхронизация для «Нужно сделать»: сервер подключён; [late] — изменения ждут отправки больше суток (5.2). */
@@ -977,10 +979,22 @@ private fun MoneyBlock(money: HomeMoney, today: LocalDate, onSalary: () -> Unit)
                             HomeFormat.pace(pace, view.percent ?: 0, view.forecastPercent ?: 0, view.shortfall?.pts),
                             style = MaterialTheme.typography.labelLarge.tabular(),
                             color = tone.content,
-                            maxLines = 1,
+                            // Шаг 5.43: «План выполнен · к концу месяца ≈ 126 %» на узком экране и крупном шрифте — в две строки.
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                }
+                // Шаг 5.44 (просьба Дмитрия 29.11.2026): часы дежурств месяца к оплате и заработок на них — кто включил.
+                if (money.duties) {
+                    Text(
+                        HomeFormat.dutyLine(view.pay.dutyMinutes, view.pay.dutyEarned),
+                        Modifier.padding(top = Dimens.space1).testTag(MONEY_DUTY_TAG),
+                        style = MaterialTheme.typography.labelLarge.tabular(),
+                        color = tone.content,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
             // Три плитки отдельно от цветной карточки (просьба Дмитрия 19.11.2026): ПТ, отмены, сегодня.

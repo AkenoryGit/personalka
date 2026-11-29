@@ -201,8 +201,8 @@ object AdminHtml {
 
     /**
      * «Кабинеты клиентов» на странице тренера (шаг 5.35): итог, у своих клиентов — списки «Заходят», «Давно не
-     * заходили», «Ни разу не открывали» с именами и переходами на «Фото и видео» (5.36); у коллег — только итог,
-     * имён нет (5.17).
+     * заходили», «Ни разу не открывали» с именами и переходами на «Фото и видео» (5.36) и отдельно «Закрытые»
+     * (5.45); у коллег — только итог, имён нет (5.17).
      */
     private fun FlowContent.cabinets(cab: AdminCabinets) = section("sec") {
         id = CABINETS_ID
@@ -228,7 +228,24 @@ object AdminHtml {
                         AdminFormat.visits(line)?.let { span("mut num") { +it } }
                         AdminFormat.media(line, cab.today)?.let { span("mut num") { +it } }
                         if (use == CabinetUse.NEVER) span("mut num") { +AdminFormat.issued(v.issued, cab.today) }
-                        if (v.closed) span("mut") { +AdminFormat.CABINET_CLOSED }
+                    }
+                }
+            }
+        }
+        // Закрытые — отдельно, в итог и списки выше не входят (шаг 5.45): когда заходили, видно и здесь.
+        val closed = CabinetVisitRules.closedLines(cab.list, cab.today)
+        if (closed.isNotEmpty()) {
+            h3 { +AdminFormat.closedTitle(closed.size) }
+            p("mut") { +AdminFormat.CLOSED_NOTE }
+            ul("card lst") {
+                for (line in closed) {
+                    val v = line.visits
+                    li("it") {
+                        span("b") { +(v.name ?: AdminFormat.NO_NAME) }
+                        span("mut num") { +CabinetLinkFormat.lastOpened(v.lastOpened, cab.today) }
+                        AdminFormat.visits(line)?.let { span("mut num") { +it } }
+                        if (v.lastMedia != null) AdminFormat.media(line, cab.today)?.let { span("mut num") { +it } }
+                        if (v.lastOpened == null) span("mut num") { +AdminFormat.issued(v.issued, cab.today) }
                     }
                 }
             }

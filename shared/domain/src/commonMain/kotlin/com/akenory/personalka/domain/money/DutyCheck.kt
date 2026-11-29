@@ -7,7 +7,8 @@ import kotlinx.datetime.LocalDateTime
 
 /**
  * Дежурство месяца в сверке (5.14): [done] — отмечено проведённым и идёт в часы и деньги, иначе — пока по расписанию.
- * [amount] — заработано за него (у непроведённого 0), [coverFor] — за кого дежурил, как написал тренер.
+ * [amount] — заработано за него (у непроведённого 0), [coverFor] — за кого дежурил, как написал тренер. [paidMin] —
+ * минуты к оплате: с «Неполный час — как полный» (шаг 5.44) до целого часа вверх, иначе — [durationMin].
  */
 data class DutyRow(
     val trainingId: String,
@@ -17,6 +18,7 @@ data class DutyRow(
     val done: Boolean,
     val amount: Long,
     val coverFor: String? = null,
+    val paidMin: Int = durationMin,
 )
 
 /** Отметка «Дежурства сверены»: нет, сверены на нынешних часах или сверены, а часы потом изменились. */
@@ -33,6 +35,9 @@ data class DutyCheck(
 ) {
     val doneMinutes: Int get() = rows.filter { it.done }.sumOf { it.durationMin }
     val doneAmount: Long get() = rows.filter { it.done }.sumOf { it.amount }
+
+    /** Часы проведённых к оплате (шаг 5.44): больше [doneMinutes], когда неполный час оплачивается как полный. */
+    val donePaidMinutes: Int get() = rows.filter { it.done }.sumOf { it.paidMin }
     val plannedMinutes: Int get() = rows.filterNot { it.done }.sumOf { it.durationMin }
 
     val state: DutyCheckState
@@ -53,14 +58,15 @@ object DutyCheckRules {
      * совпадает с дежурствами в разбивке «Зарплаты». Сверять можно прошедший и текущий месяц, как «Месяц сверен».
      */
     fun build(input: MonthInput, pay: MonthPay, today: LocalDate, checkedMinutes: Int?): DutyCheck {
-        val duty = input.types.filter { it.kind == TrainingKind.DUTY }.map { it.id }.toSet()
+        val duty = input.types.filter { it.kind == TrainingKind.DUTY }.associateBy { it.id }
         val amounts = pay.trainings.associate { it.trainingId to it.earned }
         val rows = PayRules.inMonth(input.trainings, input.month)
             .filter { it.typeId in duty && it.status != TrainingStatus.CANCELLED }
             .sortedWith(compareBy({ it.start }, { it.id }))
             .map { t ->
                 val done = t.status == TrainingStatus.DONE
-                DutyRow(t.id, t.start, t.durationMin, t.locationId, done, if (done) amounts[t.id] ?: 0 else 0, t.coverFor)
+                val paid = PayRules.paidMinutes(t.durationMin, duty[t.typeId]?.roundUpHours == true)
+                DutyRow(t.id, t.start, t.durationMin, t.locationId, done, if (done) amounts[t.id] ?: 0 else 0, t.coverFor, paid)
             }
         val canCheck = SalaryMonthRules.period(input.month, today) != MonthPeriod.FUTURE
         return DutyCheck(rows, checkedMinutes, canCheck)

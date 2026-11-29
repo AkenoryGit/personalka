@@ -27,6 +27,7 @@ import com.akenory.personalka.domain.account.Feature
 import com.akenory.personalka.domain.format.RateFormat
 import com.akenory.personalka.domain.format.SalarySetupFormat
 import com.akenory.personalka.domain.model.PaySchemeKind
+import com.akenory.personalka.domain.model.TrainingKind
 import com.akenory.personalka.domain.money.RateRules
 import com.akenory.personalka.domain.money.SalarySetupRules
 import com.akenory.personalka.domain.money.Versions
@@ -61,6 +62,8 @@ internal const val CO_COACHING_TAG = "profile-co-coaching"
 internal const val SALARY_FROM_TAG = "profile-salary-from"
 internal const val PROFILE_ADVANCE_TAG = "profile-advance"
 internal const val FORECAST_ROW_TAG = "profile-forecast"
+internal const val DUTY_ROUND_UP_TAG = "profile-duty-round-up"
+internal const val DUTY_ON_HOME_TAG = "profile-duty-on-home"
 internal fun forecastTypeTag(id: String) = "forecast-type-$id"
 internal fun profileSchemeTag(k: PaySchemeKind) = "profile-scheme-${k.name}"
 
@@ -73,6 +76,8 @@ internal fun profileSchemeTag(k: PaySchemeKind) = "profile-scheme-${k.name}"
 internal fun ProfileSalaryRows(settings: SettingsRepository, open: Set<Feature>, today: LocalDate, shell: ShellState, scope: CoroutineScope) {
     val schemes by remember(settings) { settings.salary.schemes }.collectAsState(initial = emptyList())
     val coCoaching by remember(settings) { settings.salary.coCoaching }.collectAsState(initial = false)
+    val dutyRoundUp by remember(settings) { settings.salary.dutyRoundUp }.collectAsState(initial = false)
+    val dutyOnHome by remember(settings) { settings.salary.dutyOnHome }.collectAsState(initial = false)
     val types by remember(settings) { settings.types }.collectAsState(initial = emptyList())
     val forecastTypes = forecastTypes(types)
     val scheme = Versions.activeIn(schemes, today.yearMonth) { it.scheme.validFrom }?.scheme
@@ -112,8 +117,31 @@ internal fun ProfileSalaryRows(settings: SettingsRepository, open: Set<Feature>,
             Modifier.padding(horizontal = Dimens.space4).testTag(CO_COACHING_TAG),
             subtitle = SalarySetupFormat.CO_COACHING_NOTE,
         )
+        // Дежурства (шаг 5.44): только когда есть действующий тип «Дежурство» — или выключатель уже включён.
+        if (dutyRows(types, dutyRoundUp, dutyOnHome)) {
+            RowDivider()
+            SwitchRow(
+                SalarySetupFormat.DUTY_ROUND_UP,
+                dutyRoundUp,
+                { on -> scope.launch { settings.salary.saveDutyRoundUp(on) } },
+                Modifier.padding(horizontal = Dimens.space4).testTag(DUTY_ROUND_UP_TAG),
+                subtitle = SalarySetupFormat.dutyRoundUpNote(dutyRoundUp),
+            )
+            RowDivider()
+            SwitchRow(
+                SalarySetupFormat.DUTY_ON_HOME,
+                dutyOnHome,
+                { on -> scope.launch { settings.salary.saveDutyOnHome(on) } },
+                Modifier.padding(horizontal = Dimens.space4).testTag(DUTY_ON_HOME_TAG),
+                subtitle = SalarySetupFormat.DUTY_ON_HOME_NOTE,
+            )
+        }
     }
 }
+
+/** Выключатели дежурств в «Профиле» (шаг 5.44): есть действующий тип «Дежурство» или один из них уже включён. */
+internal fun dutyRows(types: List<TrainingTypeEntity>, roundUp: Boolean, onHome: Boolean): Boolean =
+    roundUp || onHome || types.any { !it.archived && it.kind == TrainingKind.DUTY }
 
 /**
  * День зарплаты с месяца (ТЗ 4.11, шаг 5.3а): новая версия схемы выплат с 1-го числа выбранного месяца с тем же видом

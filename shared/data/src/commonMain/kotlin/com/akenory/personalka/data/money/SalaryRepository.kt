@@ -46,6 +46,7 @@ import com.akenory.personalka.domain.training.CancelReasons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -117,6 +118,8 @@ class SalaryRepository(
         val types: List<TrainingTypeEntity>,
         val rates: List<PayRate>,
         val tiers: List<TierScheme>,
+        /** «Неполный час дежурства — как полный» (шаг 5.44). */
+        val dutyRoundUp: Boolean = false,
     )
 
     private data class Names(
@@ -176,7 +179,7 @@ class SalaryRepository(
             reference.observeTierSchemeVersions(),
         ) { trainings, participations, types, rates, tiers ->
             Sources(trainings, participations, types, rates.map { it.pay() }, tiers.map { it.scheme() })
-        }
+        }.combine(coaches.observeSettings().map { it?.dutyRoundUp == true }.distinctUntilChanged()) { s, roundUp -> s.copy(dutyRoundUp = roundUp) }
         val moneySources = combine(
             coaches.observePaySchemeVersions(),
             money.observeColleagueSchemes(),
@@ -259,7 +262,7 @@ class SalaryRepository(
         val (directEntities, clubEntities) = s.trainings.partition { it.typeId in directIds }
         val trainings = clubEntities.map { it.pay(byTraining[it.id].orEmpty()) }
         val ptTypeId = RatesRepository.ptTypeId(s.types)
-        val types = s.types.map { it.payType(ptTypeId) }
+        val types = s.types.map { it.payType(ptTypeId, s.dutyRoundUp) }
         val direct = directEntities.filter { it.start.date.yearMonth == month }.takeIf { it.isNotEmpty() }?.let { list ->
             DirectPayRules.month(month, list.map { it.pay(byTraining[it.id].orEmpty()) }, types, s.rates)
         }?.takeIf { !it.isEmpty }
@@ -409,6 +412,12 @@ fun TrainingEntity.pay(participations: List<ParticipationEntity>): PayTraining =
     byUs = CancelReasons.isWithoutCharge(cancelReason) || participations.any { CancelReasons.isWithoutCharge(it.cancelReason) },
 )
 
-/** Тип из базы — во вход расчёта (3.3). Сплит без своего «ПТ» превращается в ПТ тренера ([ptTypeId]). */
-fun TrainingTypeEntity.payType(ptTypeId: String?): PayType =
-    PayType(id, kind, payUnit, countsTowardPt, tierDependent, splitFallbackTypeId ?: ptTypeId.takeIf { kind == TrainingKind.SPLIT }, inForecast)
+/**
+ * Тип из базы — во вход расчёта (3.3). Сплит без своего «ПТ» превращается в ПТ тренера ([ptTypeId]). [dutyRoundUp] —
+ * выключатель тренера «Неполный час дежурства — как полный» (шаг 5.44): действует только у дежурств.
+ */
+fun TrainingTypeEntity.payType(ptTypeId: String?, dutyRoundUp: Boolean = false): PayType =
+    PayType(
+        id, kind, payUnit, countsTowardPt, tierDependent, splitFallbackTypeId ?: ptTypeId.takeIf { kind == TrainingKind.SPLIT }, inForecast,
+        roundUpHours = dutyRoundUp && kind == TrainingKind.DUTY,
+    )

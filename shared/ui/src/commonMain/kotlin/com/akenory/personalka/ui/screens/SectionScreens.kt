@@ -205,6 +205,8 @@ fun SectionScreen(
         Section.HOME -> {
             // «Деньги» (5.2, шаг 3.9): текущий месяц тем же расчётом, что «Зарплата»; читается, только пока «Главная» открыта.
             val schemes by remember(settings) { settings.salary.schemes }.collectAsState(initial = null)
+            // Строка дежурств в «Деньгах» (шаг 5.44) — по выключателю в «Профиле».
+            val dutyOnHome by remember(settings) { settings.salary.dutyOnHome }.collectAsState(initial = false)
             // «Сейчас» — потоком (шаг 5.3ш): прогноз дня узнаёт, что группа началась, без нового чтения базы.
             val nowFlow = remember { MutableStateFlow(now) }
             LaunchedEffect(now) { nowFlow.value = now }
@@ -215,7 +217,7 @@ fun SectionScreen(
             val money = when {
                 loadedSchemes == null -> null
                 SalarySetupRules.needed(loadedSchemes) -> HomeMoney.NotSet
-                else -> month?.takeIf { it.view.month == now.date.yearMonth }?.let { HomeMoney.Month(it.view) }
+                else -> month?.takeIf { it.view.month == now.date.yearMonth }?.let { HomeMoney.Month(it.view, duties = dutyOnHome) }
             }
             HomeScreen(
             calendar = calendar,

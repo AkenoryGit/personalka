@@ -43,6 +43,16 @@ object SalarySetupFormat {
     const val CO_COACHING = "Совместное ведение групп"
     const val CO_COACHING_NOTE = "Группы с коллегами: доли и взаиморасчёт."
 
+    // Дежурства (шаг 5.44, просьба Дмитрия 29.11.2026): выключатели видны, когда есть тип «Дежурство».
+    const val DUTY_ROUND_UP = "Неполный час дежурства — как полный"
+    const val DUTY_ROUND_UP_ON = "45 минут оплачиваются как 1 час, 1 ч 15 мин — как 2 часа."
+    const val DUTY_ROUND_UP_OFF = "Оплата по минутам: 1 ч 15 мин — это 1¼ часа."
+
+    /** Подпись выключателя округления — что будет при нынешнем положении. */
+    fun dutyRoundUpNote(on: Boolean): String = if (on) DUTY_ROUND_UP_ON else DUTY_ROUND_UP_OFF
+    const val DUTY_ON_HOME = "Дежурства на «Главной»"
+    const val DUTY_ON_HOME_NOTE = "Часы и заработок от дежурств за месяц — строкой в «Деньгах»."
+
     // «Что считать в „будет“» (шаг 5.10в)
     const val FORECAST = "Что считать в «будет»"
     const val FORECAST_ALL = "Все типы"

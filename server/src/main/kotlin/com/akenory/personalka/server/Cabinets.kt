@@ -50,13 +50,17 @@ data class CabinetAccess(
     val blockedUntil: Long?,
 )
 
-/** Действующая ссылка для админки: выдана, последнее открытие и переход на «Фото и видео» по всем ссылкам клиента. */
+/**
+ * Действующая ссылка для админки: выдана, последнее открытие и переход на «Фото и видео» по всем ссылкам клиента;
+ * [open] — кабинет открыт у тренера и у клиента (шаг 5.45).
+ */
 private data class VisitLink(
     val coachId: String,
     val clientId: String,
     val createdAt: OffsetDateTime,
     val lastOpened: OffsetDateTime?,
     val lastMedia: OffsetDateTime?,
+    val open: Boolean,
 )
 
 /** Ссылка для списка в приложении. */
@@ -316,8 +320,10 @@ class Cabinets(
 
     /**
      * Кабинеты с действующей ссылкой — тренера [coachId] или всех (null), по тренерам: день выдачи ссылки, последнее
-     * открытие по всем ссылкам клиента и посещения по дням. Имена и «закрыт» ([withNames]) читаются из записей
-     * тренера — только для своих клиентов администратора: данных коллег админка не видит (5.17).
+     * открытие по всем ссылкам клиента, посещения по дням и «закрыт» (шаг 5.45). Закрыт ли кабинет, сервер узнаёт
+     * у всех тренеров по одним отметкам — «Кабинеты родителей» в настройках и «Кабинет открыт» у клиента, — не читая
+     * записей целиком. Имена и ссылка на фото ([withNames]) читаются из записей тренера — только для своих клиентов
+     * администратора: данных коллег админка не видит (5.17).
      */
     fun visits(c: Connection, coachId: String?, withNames: Boolean = false): Map<String, List<CabinetVisits>> {
         val only = if (coachId == null) "" else " AND a.coach_id = ?"
@@ -326,14 +332,21 @@ class Cabinets(
             """
             SELECT a.coach_id, a.client_id, a.created_at,
                    (SELECT max(b.last_opened_at) FROM cabinet_access b WHERE b.coach_id = a.coach_id AND b.client_id = a.client_id),
-                   (SELECT max(b.last_media_at) FROM cabinet_access b WHERE b.coach_id = a.coach_id AND b.client_id = a.client_id)
+                   (SELECT max(b.last_media_at) FROM cabinet_access b WHERE b.coach_id = a.coach_id AND b.client_id = a.client_id),
+                   EXISTS (
+                       SELECT 1 FROM sync_row s WHERE s.owner = a.coach_id AND s.entity = 'coach_settings' AND s.deleted_at IS NULL
+                       AND s.data->>'coachId' = a.coach_id AND ${flagSql("s.data->'cabinetsEnabled'")}
+                   ) AND EXISTS (
+                       SELECT 1 FROM sync_row r WHERE r.owner = a.coach_id AND r.entity = 'client' AND r.deleted_at IS NULL
+                       AND r.data->>'id' = a.client_id AND ${flagSql("r.data->'cabinetEnabled'")}
+                   )
             FROM cabinet_access a WHERE a.revoked_at IS NULL$only
             """.trimIndent(),
             *args,
         ) {
             VisitLink(
                 it.getString(1), it.getString(2), it.getObject(3, OffsetDateTime::class.java),
-                it.getObject(4, OffsetDateTime::class.java), it.getObject(5, OffsetDateTime::class.java),
+                it.getObject(4, OffsetDateTime::class.java), it.getObject(5, OffsetDateTime::class.java), open = it.getBoolean(6),
             )
         }
         val days = c.query(
@@ -341,7 +354,6 @@ class Cabinets(
             *args,
         ) { Triple(it.getString(1) to it.getString(2), LocalDate.parse(it.getString(3)), it.getInt(4) to it.getInt(5)) }
             .groupBy({ it.first }, { it.second to it.third })
-        val cabinetsOn = if (withNames && coachId != null) row(c, coachId, "coach_settings", "coachId", coachId)?.flag("cabinetsEnabled") == true else true
         // Согласие на фото — последнее согласие клиента, не отозванное (как в приложении, 2.13).
         val photo = if (withNames && coachId != null) consents(c, coachId).filter { it.photo && it.revokedAt == null }.map { it.clientId }.toSet() else emptySet()
         fun local(t: OffsetDateTime?) = t?.let { ClubTime.now(it.toInstant().toEpochMilli()) }
@@ -354,7 +366,7 @@ class Cabinets(
                 lastOpened = local(link.lastOpened),
                 days = counts.filter { it.second.first > 0 }.associate { it.first to it.second.first },
                 name = record?.let(::clientName)?.takeIf { it.isNotBlank() },
-                closed = withNames && (!cabinetsOn || record == null || !record.flag("cabinetEnabled")),
+                closed = !link.open,
                 lastMedia = local(link.lastMedia),
                 media = counts.filter { it.second.second > 0 }.associate { it.first to it.second.second },
                 mediaShown = record != null && link.clientId in photo && CabinetMediaRules.media(record.textOrNull("mediaUrl"), true) != null,
@@ -620,3 +632,7 @@ private fun JsonObject.flag(name: String): Boolean {
     val value = this[name] as? JsonPrimitive ?: return false
     return value.booleanOrNull ?: (value.longOrNull?.let { it != 0L } ?: false)
 }
+
+/** То же, что [flag], в SQL для поля JSONB [field]: `true` или число не 0 — да; нет поля, `null`, строка — нет. */
+private fun flagSql(field: String): String =
+    "COALESCE(CASE jsonb_typeof($field) WHEN 'boolean' THEN ($field)::boolean WHEN 'number' THEN ($field)::numeric <> 0 END, false)"
