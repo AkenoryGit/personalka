@@ -11,12 +11,14 @@ import com.akenory.personalka.data.db.entity.LocationEntity
 import com.akenory.personalka.data.db.entity.ParticipationEntity
 import com.akenory.personalka.data.db.entity.TrainingEntity
 import com.akenory.personalka.data.db.entity.TrainingTypeEntity
+import com.akenory.personalka.data.reminders.absenceSettings
 import com.akenory.personalka.domain.ClubTime
 import com.akenory.personalka.domain.Ids
 import com.akenory.personalka.domain.client.ClientRules
 import com.akenory.personalka.domain.client.ScheduleLine
 import com.akenory.personalka.domain.group.Absence
 import com.akenory.personalka.domain.group.AbsenceInput
+import com.akenory.personalka.domain.group.AbsenceSettings
 import com.akenory.personalka.domain.group.GroupAbsence
 import com.akenory.personalka.domain.group.GroupDraft
 import com.akenory.personalka.domain.group.GroupRules
@@ -27,8 +29,13 @@ import com.akenory.personalka.domain.model.ParticipationStatus
 import com.akenory.personalka.domain.model.TrainingStatus
 import com.akenory.personalka.domain.money.CoCoachingRules
 import com.akenory.personalka.domain.money.Sharing
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.minus
@@ -98,16 +105,26 @@ class GroupRepository(private val db: PersonalkaDatabase, private val clock: () 
         }
     }
 
+    /** Настройки «Не ходят в группу» (шаг 5.46): настроек ещё нет — как по умолчанию. */
+    val absenceSettings: Flow<AbsenceSettings> =
+        coaches.observeSettings().map { it?.absenceSettings() ?: AbsenceSettings() }.distinctUntilChanged()
+
     /**
-     * Кто в составе на [today] и не ходит в группу 30 дней и больше (`GroupAbsence.ask`, шаг 3.9у): по группам
-     * и фамилии. Архивных и удалённых нет — архив сам выводит из групп, удалённого спрашивать не о ком.
+     * Кто в составе на [today] и не ходит в группу 30 дней и больше (`GroupAbsence.ask`, шаг 3.9у) или ходит редко
+     * (шаг 3.14б): по группам и фамилии. С шага 5.46 срок, порог и оба выключателя — из настроек тренера; оба выключены —
+     * список пуст. Архивных и удалённых нет — архив сам выводит из групп, удалённого спрашивать не о ком.
      */
-    fun absent(today: LocalDate): Flow<List<AbsentMember>> = combine(
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun absent(today: LocalDate): Flow<List<AbsentMember>> = absenceSettings.flatMapLatest { settings ->
+        if (settings.any) absent(today, settings) else flowOf(emptyList())
+    }
+
+    private fun absent(today: LocalDate, settings: AbsenceSettings): Flow<List<AbsentMember>> = combine(
         combine(clients.observeGroups(), clients.observeAllMembers(), ::Pair),
         trainings.observeGroupTrainings(),
         trainings.observeGroupParticipations(),
         clients.observeClients(ClientStatus.ACTIVE),
-        reliability.observeGroups(),
+        if (settings.rare) reliability.groupAttendance() else flowOf(emptyMap()),
     ) { (groups, members), groupTrainings, participations, active, attendance ->
         val clientOf = active.associateBy { it.id }
         val byId = groupTrainings.associateBy { it.id }
@@ -127,14 +144,15 @@ class GroupRepository(private val db: PersonalkaDatabase, private val clock: () 
                 keptOn = mine.mapNotNull { it.absenceKeptOn }.maxOrNull(),
                 keeps = mine.maxOf { it.absenceKeeps },
             )
-            // Не ходит 30 дней — или ходит, но редко (шаг 3.14б; выключенная надёжность — не спрашивает).
-            val absence = GroupAbsence.ask(input, held[groupId].orEmpty(), today) ?: GroupAbsence.askRare(input, attendance[groupId to clientId], today)
+            // Не ходит 30 дней — или ходит, но редко (шаг 3.14б); срок, порог и выключатели — из настроек (шаг 5.46).
+            val absence = GroupAbsence.ask(input, held[groupId].orEmpty(), attendance[groupId to clientId], today, settings)
             absence?.let { AbsentMember(group, clientId, client, it, input.keeps) }
         }.sortedWith(compareBy({ it.group.name }, { ClientRules.key("${it.client.lastName} ${it.client.firstName}") }))
     }
 
     /**
-     * «Оставить» на вопрос «Не ходит 30 дней» (шаг 3.9у): спросить ещё раз через 30 дней, после второго раза — никогда.
+     * «Оставить» на вопрос «Не ходит 30 дней» (шаг 3.9у): спросить ещё раз через 30 дней (с шага 5.46 — через срок из
+     * настроек), после второго раза — никогда.
      * Возвращает прежние записи для «Отменить» ([undoKeep]) и сколько раз оставили теперь.
      */
     suspend fun keep(groupId: String, clientId: String): Pair<List<GroupMemberEntity>, Int> {

@@ -3,7 +3,7 @@ package com.akenory.personalka.domain.format
 import com.akenory.personalka.domain.client.Reliability
 import com.akenory.personalka.domain.client.FollowupRules
 import com.akenory.personalka.domain.format.RuText.NBSP
-import com.akenory.personalka.domain.group.GroupAbsence
+import com.akenory.personalka.domain.group.AbsenceSettings
 import com.akenory.personalka.domain.money.SptCase
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
@@ -42,11 +42,22 @@ object TodoListFormat {
         "У этих клиентов прошла последняя тренировка, а следующей нет — за последние ${RuText.count(days, "день", "дня", "дней")}. " +
             "Запишите на новое время или спросите, будет ли ходить дальше. Кнопка «Написал» уберёт клиента на ${RuText.count(FollowupRules.CONTACT_HIDE_DAYS, "день", "дня", "дней")}."
 
-    /** «Не ходят в группу»: в составе, но давно не были. */
-    val ABSENT_WHY: String =
-        "Эти дети в составе группы, но не были ${GroupAbsence.DAYS} дней или ходят реже половины занятий. Узнайте у родителей, " +
-            "ходит ли ребёнок ещё. Если нет — уберите из группы, чтобы его не ждали на каждой тренировке. " +
-            "«Оставить» — спрошу ещё раз через ${GroupAbsence.DAYS} дней."
+    /**
+     * «Не ходят в группу»: в составе, но давно не были или ходят редко. С шага 5.46 — по настройкам тренера: срок,
+     * порог и только включённые правила.
+     */
+    fun absentWhy(settings: AbsenceSettings): String {
+        val days = RuText.count(settings.days, "день", "дня", "дней")
+        val rare = "ходят реже чем на ${settings.rareBelow}$NBSP% занятий"
+        val why = when {
+            settings.absent && settings.rare -> "не были $days или $rare"
+            settings.rare -> rare
+            else -> "не были $days"
+        }
+        return "Эти дети в составе группы, но $why. Узнайте у родителей, ходит ли ребёнок ещё. Если нет — уберите из группы, " +
+            "чтобы его не ждали на каждой тренировке. «Оставить» — спрошу ещё раз через $days. " +
+            "Сроки и выключатели — в «Настройки → Дневник и напоминания»."
+    }
 
     /** «СПТ ждут покупки»: окно покупки со скидкой. */
     const val SPT_WHY =

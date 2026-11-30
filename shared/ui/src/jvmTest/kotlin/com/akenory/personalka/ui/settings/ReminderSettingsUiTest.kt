@@ -125,6 +125,28 @@ class ReminderSettingsUiTest {
     }
 
     @Test
+    fun groupAbsenceChipsAndSwitches() = runComposeUiTest {
+        // Шаг 5.46: оба правила включены — 30 дней и 50 %; выбрать 20 дней и 40 %; выключить — чипов нет, надёжность не тронута.
+        openReminders()
+        onNodeWithTag(GROUP_ABSENT_TAG).performScrollTo().assertIsOn()
+        onNodeWithTag(groupAbsentDaysTag(30)).performScrollTo().onChild().assertIsSelected()
+        onNodeWithTag(groupAbsentDaysTag(20)).performScrollTo().performClick()
+        waitUntil(timeoutMillis = 5_000) { saved().groups.days == 20 }
+        onNodeWithTag(GROUP_RARE_TAG).performScrollTo().assertIsOn()
+        onNodeWithTag(groupRareBelowTag(50)).performScrollTo().onChild().assertIsSelected()
+        onNodeWithTag(groupRareBelowTag(40)).performScrollTo().performClick()
+        waitUntil(timeoutMillis = 5_000) { saved().groups.rareBelow == 40 }
+
+        onNodeWithTag(GROUP_RARE_TAG).performScrollTo().performClick()
+        waitUntil(timeoutMillis = 5_000) { !saved().groups.rare }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag(groupRareBelowTag(40))).fetchSemanticsNodes().isEmpty() }
+        onNodeWithTag(GROUP_ABSENT_TAG).performScrollTo().performClick()
+        waitUntil(timeoutMillis = 5_000) { !saved().groups.absent }
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag(groupAbsentDaysTag(20))).fetchSemanticsNodes().isEmpty() }
+        assertTrue(saved().reliability, "Надёжность от этих выключателей не зависит")
+    }
+
+    @Test
     fun moreHoldsInstantAndDayPlan() = runComposeUiTest {
         openReminders(access)
         onNodeWithTag(DIARY_SWITCH_TAG).performClick()

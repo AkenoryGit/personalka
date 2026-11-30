@@ -2,6 +2,7 @@ package com.akenory.personalka.domain.format
 
 import com.akenory.personalka.domain.client.ScheduleLine
 import com.akenory.personalka.domain.group.Absence
+import com.akenory.personalka.domain.group.AbsenceSettings
 import com.akenory.personalka.domain.group.GroupAbsence
 import com.akenory.personalka.domain.model.Sex
 
@@ -37,13 +38,22 @@ object GroupFormat {
     fun left(name: String, sex: Sex?): String = RuText.bySex(sex, "$name убран из группы", "$name убрана из группы", "$name — не в группе")
 
     /** Блок карточки группы и пункт «Нужно сделать» (шаг 3.9у): дети, которые давно не ходят. */
-    const val ABSENT_TITLE = "Не ходят 30 дней"
     const val ABSENT_TODO = "Не ходят в группу"
     const val ARCHIVE = "В архив"
     const val KEEP = "Оставить"
 
-    /** Заголовок блока: есть те, кто ходит редко (шаг 3.14б), — «Не ходят или ходят редко». */
-    fun absentTitle(list: List<Absence>): String = if (list.any { it.rarePercent != null }) "Не ходят или ходят редко" else ABSENT_TITLE
+    /** «Не ходят 30 дней»: с шага 5.46 срок — из настроек тренера. */
+    fun absentDays(days: Int): String = "Не ходят " + RuText.count(days, "день", "дня", "дней")
+
+    /**
+     * Заголовок блока: есть те, кто ходит редко (шаг 3.14б), — «Не ходят или ходят редко»; спрашивать только о редких
+     * (шаг 5.46) — «Ходят редко»; иначе — «Не ходят 30 дней».
+     */
+    fun absentTitle(list: List<Absence>, settings: AbsenceSettings = AbsenceSettings()): String = when {
+        !settings.absent -> "Ходят редко"
+        list.any { it.rarePercent != null } -> "Не ходят или ходят редко"
+        else -> absentDays(settings.days)
+    }
 
     /** «не была с 19.09», «ни разу не был»; ходит редко — «ходит на 40 % занятий из 20». */
     fun absentSince(absence: Absence, sex: Sex?): String {
@@ -54,8 +64,9 @@ object GroupFormat {
         return if (absence.attendedEver) "$verb с ${DateFormat.dayMonth(absence.since)}" else "ни разу $verb"
     }
 
-    /** После «Оставить»: [keeps] — сколько раз уже оставили (с этим нажатием). */
-    fun kept(keeps: Int): String = if (keeps >= GroupAbsence.KEEPS) "Оставили. Больше не спрошу" else "Оставили. Спрошу ещё раз через ${GroupAbsence.DAYS} дней"
+    /** После «Оставить»: [keeps] — сколько раз уже оставили (с этим нажатием), [days] — через сколько спросит (шаг 5.46). */
+    fun kept(keeps: Int, days: Int = GroupAbsence.DAYS): String =
+        if (keeps >= GroupAbsence.KEEPS) "Оставили. Больше не спрошу" else "Оставили. Спрошу ещё раз через " + RuText.count(days, "день", "дня", "дней")
 
     /** Подпись пункта «Нужно сделать»: «Белова Ева (Сб 9:00 ББ), Гусев Борис (Вт 18:00 ДБ) и ещё 1». */
     fun absentNote(names: List<String>): String = when {

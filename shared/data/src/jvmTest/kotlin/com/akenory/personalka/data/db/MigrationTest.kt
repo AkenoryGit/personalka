@@ -891,8 +891,49 @@ class MigrationTest {
     }
 
     @Test
-    fun newDatabaseIsVersion27() {
-        assertEquals(27, PersonalkaDatabase.VERSION)
+    fun version27KeepsGroupQuestionsAsBefore(): Unit = runBlocking {
+        val file = File.createTempFile("personalka-v27", ".db")
+        file.delete()
+        val path = file.absolutePath
+        try {
+            // База шага 5.44: «Не ходят 30 дней» спрашивали всегда, «ходят редко» (ниже 50 %) — только с надёжностью.
+            // Два тренера: у одного надёжность включена, у другого выключена.
+            BundledSQLiteDriver().open(path).useConnection { raw ->
+                createVersion(raw, 27)
+                for ((id, coach, reliability) in listOf(Triple("s1", "c1", 1), Triple("s2", "c2", 0))) {
+                    raw.exec(
+                        "INSERT INTO coach_settings (id, cancelNoticeMinutes, diaryEnabled, digestEnabled, digestTime, instantDiary, instantGroup, " +
+                            "followupEnabled, followupDays, cabinetsEnabled, cabinetGroupDiary, coCoachingEnabled, dutyRoundUp, dutyOnHome, " +
+                            "reliabilityEnabled, confirmEnabled, confirmBelow, workDayStart, workDayEnd, dragStepMinutes, seriesHorizonWeeks, " +
+                            "upcomingInCard, autoDonePersonal, weekViewDays, backupFolderUri, backupFrequency, workSchedule, personalEnabled, " +
+                            "personalColor, personalColor2, coachId, createdAt, updatedAt, version, deletedAt) " +
+                            "VALUES ('$id', 60, 0, 0, '21:00', 0, 0, 0, 30, 0, 0, 1, 1, 0, $reliability, 1, 50, '07:00', '23:00', 15, 8, 1, 1, 3, " +
+                            "NULL, 'DAILY', NULL, 1, 'pink', '', '$coach', 1, 1, 1, NULL)",
+                    )
+                }
+            }
+            val db = personalkaDatabase(path)
+            try {
+                val on = db.coachDao().settings("c1")!!
+                assertTrue(on.groupAbsentEnabled, "«Не ходят в группу» включено, как было")
+                assertEquals(30, on.groupAbsentDays)
+                assertTrue(on.groupRareEnabled, "С надёжностью «ходят редко» спрашивали — спрашивают и дальше")
+                assertEquals(50, on.groupRareBelow)
+                assertTrue(on.dutyRoundUp, "Остальные настройки не тронуты")
+                val off = db.coachDao().settings("c2")!!
+                assertFalse(off.groupRareEnabled, "Без надёжности «ходят редко» не спрашивали — так и остаётся")
+                assertTrue(off.groupAbsentEnabled)
+            } finally {
+                db.close()
+            }
+        } finally {
+            deleteDatabase(path)
+        }
+    }
+
+    @Test
+    fun newDatabaseIsVersion28() {
+        assertEquals(28, PersonalkaDatabase.VERSION)
         assertTrue((1..16).all { schemaFile(it).exists() }, "Схемы версий 1–16 хранятся: по ним строятся переходы")
     }
 }

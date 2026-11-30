@@ -116,7 +116,7 @@ import kotlin.coroutines.CoroutineContext
     ],
     // Число, а не PersonalkaDatabase.VERSION: KSP не разбирает ссылку класса на свою же константу.
     // VERSION ниже должна совпадать — это проверяет тест.
-    version = 27,
+    version = 28,
     exportSchema = true,
 )
 @ColumnTypeConverters(Converters::class)
@@ -152,9 +152,10 @@ abstract class PersonalkaDatabase : RoomDatabase() {
          * 25 — «Уточнить, придёт ли»: выключатель и порог ([Migration24To25], шаг 5.37).
          * 26 — соревнования: соревнования, участники и старты ([Migration25To26], шаг 5.38).
          * 27 — дежурства: «Неполный час — как полный» и строка на «Главной» ([Migration26To27], шаг 5.44).
+         * 28 — «Не ходят в группу»: выключатели, срок и порог ([Migration27To28], шаг 5.46).
          * Перед переходом на новую версию — копия ([BeforeMigration], шаг 2.7б).
          */
-        const val VERSION = 27
+        const val VERSION = 28
         const val FILE_NAME = "personalka.db"
     }
 }

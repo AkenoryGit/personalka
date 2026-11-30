@@ -34,6 +34,7 @@ import com.akenory.personalka.data.clients.ConfirmVisit
 import com.akenory.personalka.data.clients.FollowupRow
 import com.akenory.personalka.data.groups.GroupRepository
 import com.akenory.personalka.data.money.SptWaiting
+import com.akenory.personalka.domain.group.AbsenceSettings
 import com.akenory.personalka.domain.cabinet.ConsentDue
 import com.akenory.personalka.domain.client.ReliabilityRules
 import com.akenory.personalka.domain.format.CabinetLinkFormat
@@ -162,7 +163,8 @@ internal fun TodoListPanel(
         }
         TodoKind.GROUP_ABSENT -> {
             val list by remember(groups, now.date) { groups?.absent(now.date) ?: flowOf(emptyList()) }.collectAsState(initial = null)
-            ListPanel(kind, title, TodoListFormat.ABSENT_WHY, list, onClose) { absent ->
+            val settings by remember(groups) { groups?.absenceSettings ?: flowOf(AbsenceSettings()) }.collectAsState(initial = AbsenceSettings())
+            ListPanel(kind, title, TodoListFormat.absentWhy(settings), list, onClose) { absent ->
                 if (groups != null) {
                     Box(Modifier.border(1.dp, PersonalkaTheme.colors.divider, MaterialTheme.shapes.medium)) {
                         AbsentList(absent, groups, clients, messages, scope, showGroup = true, onOpen = onClient)

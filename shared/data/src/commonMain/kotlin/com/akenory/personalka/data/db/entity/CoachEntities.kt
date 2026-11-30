@@ -65,6 +65,14 @@ data class CoachSettingsEntity(
     val confirmEnabled: Boolean = true,
     /** Порог «Уточнить, придёт ли»: надёжность ниже стольких процентов — один из `ReliabilityRules.CONFIRM_CHOICES`. */
     val confirmBelow: Int = 75,
+    /** «Не ходят в группу» (версия 28, шаг 5.46): спросить о ребёнке, которого нет [groupAbsentDays] дней. Включено, как было. */
+    val groupAbsentEnabled: Boolean = true,
+    /** Срок «Не ходят в группу» — один из `GroupAbsence.DAYS_CHOICES`; через столько же спросит снова после «Оставить». */
+    val groupAbsentDays: Int = 30,
+    /** «Редко ходят в группу» (версия 28, шаг 5.46): у прежних тренеров — как «Надёжность клиентов», от которой зависело до шага. */
+    val groupRareEnabled: Boolean = true,
+    /** Порог «Редко ходят в группу»: реже стольких процентов занятий — один из `GroupAbsence.RARE_CHOICES`. */
+    val groupRareBelow: Int = 50,
     /** Часы сетки календаря и рамки поиска слотов; по умолчанию — часы клуба. */
     val workDayStart: LocalTime = LocalTime(7, 0),
     val workDayEnd: LocalTime = LocalTime(23, 0),

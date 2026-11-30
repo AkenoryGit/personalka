@@ -34,6 +34,7 @@ import com.akenory.personalka.data.reminders.DiaryPrefs
 import com.akenory.personalka.data.reminders.ReminderSettingsRepository
 import com.akenory.personalka.domain.client.ReliabilityRules
 import com.akenory.personalka.domain.format.ReminderFormat
+import com.akenory.personalka.domain.group.GroupAbsence
 import com.akenory.personalka.domain.reminder.ReminderRules
 import com.akenory.personalka.ui.components.OutlineButton
 import com.akenory.personalka.ui.components.SectionLabel
@@ -68,10 +69,15 @@ internal const val DAY_PLAN_TAG = "reminders-day-plan"
 internal const val ADVANCE_TAG = "reminders-advance"
 internal const val BLOCKED_TAG = "reminders-blocked"
 internal fun followupDaysTag(days: Int) = "followup-$days"
+internal const val GROUP_ABSENT_TAG = "reminders-group-absent"
+internal const val GROUP_RARE_TAG = "reminders-group-rare"
+internal fun groupAbsentDaysTag(days: Int) = "group-absent-$days"
+internal fun groupRareBelowTag(percent: Int) = "group-rare-$percent"
 
 /**
  * «Настройки → Дневник и напоминания» (ТЗ 5.16, 5.19, шаг 2.5): «Вести дневник», автоотметка «Проведено», вечерняя
- * сводка и её время, «Клиенты без записи» со сроком, «Аванс» (шаг 3.9); под свёрнутой строкой «Другие уведомления» — мгновенные напоминания
+ * сводка и её время, «Клиенты без записи» со сроком, «Не ходят в группу» и «Редко ходят в группу» со сроком и порогом
+ * (шаг 5.46), «Аванс» (шаг 3.9); под свёрнутой строкой «Другие уведомления» — мгновенные напоминания
  * и «План на день». Всё пишется сразу, без «Сохранить». Время сводки и срок видны, только когда они включены (10.7).
  *
  * @param reminders «План на день» — настройка телефона; `null` — строки нет (тесты без платформы).
@@ -140,6 +146,22 @@ internal fun ReminderSettingsScreen(
                     SectionLabel(ReminderFormat.FOLLOWUP_DAYS, Modifier.padding(top = 0.dp))
                     Chips(ReminderRules.FOLLOWUP_DAYS, loaded.followupDays, ReminderFormat::days, ::followupDaysTag) { days ->
                         save { saveFollowupDays(days) }
+                    }
+                }
+                // «Не ходят в группу» (5.10, шаг 5.46): два правила, у каждого — выключатель и чипы, видны, только когда оно включено.
+                val absence = loaded.groups
+                SwitchRow(ReminderFormat.GROUP_ABSENT, absence.absent, { on -> save { saveGroupAbsent(on) } }, Modifier.testTag(GROUP_ABSENT_TAG), ReminderFormat.GROUP_ABSENT_NOTE)
+                if (absence.absent) {
+                    SectionLabel(ReminderFormat.GROUP_ABSENT_DAYS, Modifier.padding(top = 0.dp))
+                    Chips(GroupAbsence.DAYS_CHOICES, absence.days, ReminderFormat::days, ::groupAbsentDaysTag) { days ->
+                        save { saveGroupAbsentDays(days) }
+                    }
+                }
+                SwitchRow(ReminderFormat.GROUP_RARE, absence.rare, { on -> save { saveGroupRare(on) } }, Modifier.testTag(GROUP_RARE_TAG), ReminderFormat.GROUP_RARE_NOTE)
+                if (absence.rare) {
+                    SectionLabel(ReminderFormat.GROUP_RARE_BELOW, Modifier.padding(top = 0.dp))
+                    Chips(GroupAbsence.RARE_CHOICES, absence.rareBelow, ReminderFormat::percent, ::groupRareBelowTag) { percent ->
+                        save { saveGroupRareBelow(percent) }
                     }
                 }
                 // Надёжность клиентов (4.18, шаг 3.14а): выключена — её не видно нигде.

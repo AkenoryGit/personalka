@@ -30,6 +30,7 @@ import com.akenory.personalka.domain.client.ClientDraft
 import com.akenory.personalka.domain.format.GroupFormat
 import com.akenory.personalka.domain.format.RuText
 import com.akenory.personalka.domain.format.TodoListFormat
+import com.akenory.personalka.domain.group.AbsenceSettings
 import com.akenory.personalka.domain.group.GroupDraft
 import com.akenory.personalka.domain.home.TodoKind
 import com.akenory.personalka.domain.model.ClientStatus
@@ -267,7 +268,7 @@ class GroupsUiTest {
         awaitNode(hasTestTag(todoTag(TodoKind.GROUP_ABSENT)))
         onNodeWithTag(todoTag(TodoKind.GROUP_ABSENT)).performClick()
         awaitNode(hasTestTag(todoPanelTag(TodoKind.GROUP_ABSENT)))
-        onNodeWithText(TodoListFormat.ABSENT_WHY).assertIsDisplayed()
+        onNodeWithText(TodoListFormat.absentWhy(AbsenceSettings())).assertIsDisplayed()
         onNode(hasText("Сб 9:00 ББ") and hasAnyAncestor(hasTestTag(todoPanelTag(TodoKind.GROUP_ABSENT)))).assertIsDisplayed()
         onNodeWithText("не была с 05.09").assertIsDisplayed()
 
@@ -284,11 +285,11 @@ class GroupsUiTest {
         val todo = homeTodos(emptyList(), null, TestData.now, absent = runBlocking { groups.absent(today).first() }).single()
         assertEquals(Triple(TodoKind.GROUP_ABSENT, "Белова Ева", id), Triple(todo.kind, todo.note, todo.groupId))
         openGroupCard()
-        awaitNode(hasText("Не ходят 30 дней · 1"))
+        awaitNode(hasText(s("Не ходят 30_дней · 1")))
         onNodeWithText("не была с 05.09").assertIsDisplayed()
         onNodeWithText("Оставить").performClick()
-        awaitNode(hasText("Оставили. Спрошу ещё раз через 30 дней"))
-        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("Не ходят 30 дней", substring = true)).fetchSemanticsNodes().isEmpty() }
+        awaitNode(hasText(s("Оставили. Спрошу ещё раз через 30_дней")))
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText(s("Не ходят 30_дней"), substring = true)).fetchSemanticsNodes().isEmpty() }
         // Ева осталась в составе.
         onNodeWithTag(memberRowTag("Белова Ева")).assertIsDisplayed()
         val kept = runBlocking { groups.rows(today).first().single().members.single { it.clientId == eva } }
@@ -335,18 +336,53 @@ class GroupsUiTest {
             val card = TestData.calendarOf(settings).cards.card("today").first()!!
             assertEquals(mapOf(eva to 33, gleb to 100), card.reliability.mapValues { it.value.percent })
         }
+        // Шаг 5.46: порог 30 % — Ева (33 %) уже не «редко»; правило выключено — тоже не спрашивает; вернули — спрашивает.
+        runBlocking {
+            val reminders = TestData.calendarOf(settings).reminders
+            reminders.saveGroupRareBelow(30)
+            assertTrue(groups.absent(today).first().isEmpty(), "33 % — не ниже 30 %")
+            reminders.saveGroupRareBelow(50)
+            reminders.saveGroupRare(false)
+            assertTrue(groups.absent(today).first().isEmpty(), "«Редко ходят в группу» выключено")
+            reminders.saveGroupRare(true)
+            // Надёжность выключена — «ходят редко» всё равно спрашивает: у него свой выключатель.
+            reminders.saveReliability(false)
+            assertEquals(listOf(33), groups.absent(today).first().map { it.absence.rarePercent })
+            reminders.saveReliability(true)
+        }
         openGroupCard()
         awaitNode(hasText("Не ходят или ходят редко · 1"))
         onNodeWithText(s("ходит на 33_% занятий из 12")).assertIsDisplayed()
         assertEquals(0, onAllNodes(hasTestTag(absentRowTag("Ильин Глеб"))).fetchSemanticsNodes().size)
         onNodeWithText("Оставить").performClick()
-        awaitNode(hasText("Оставили. Спрошу ещё раз через 30 дней"))
+        awaitNode(hasText(s("Оставили. Спрошу ещё раз через 30_дней")))
 
         // Надёжность выключена — карточка тренировки без процентов.
         runBlocking {
             TestData.calendarOf(settings).reminders.saveReliability(false)
             assertTrue(TestData.calendarOf(settings).cards.card("today").first()!!.reliability.isEmpty())
         }
+    }
+
+    @Test
+    fun absentDaysAndSwitchFromSettings() = runComposeUiTest {
+        // Шаг 5.46: Ева не была с 05.09 — на 20.10 это 45 дней. Срок 60 дней — ещё рано, правило выключено — не спрашивает;
+        // 45 дней — в карточке «Не ходят 45 дней», «Оставить» — спросит через 45 дней.
+        absentEva()
+        val reminders = TestData.calendarOf(settings).reminders
+        runBlocking {
+            reminders.saveGroupAbsentDays(60)
+            assertTrue(groups.absent(today).first().isEmpty(), "60 дней ещё не прошло")
+            reminders.saveGroupAbsentDays(45)
+            assertEquals(1, groups.absent(today).first().size)
+            reminders.saveGroupAbsent(false)
+            assertTrue(groups.absent(today).first().isEmpty(), "«Не ходят в группу» выключено")
+            reminders.saveGroupAbsent(true)
+        }
+        openGroupCard()
+        awaitNode(hasText(s("Не ходят 45_дней · 1")))
+        onNodeWithText("Оставить").performClick()
+        awaitNode(hasText(s("Оставили. Спрошу ещё раз через 45_дней")))
     }
 
     @Test

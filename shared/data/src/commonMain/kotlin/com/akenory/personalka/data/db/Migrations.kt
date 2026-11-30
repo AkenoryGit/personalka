@@ -6,7 +6,7 @@ import com.akenory.personalka.domain.model.TrainingKind
 import com.akenory.personalka.domain.reference.ReferenceRules
 
 /** Переходы базы со старых версий: телефон с прежней сборкой открывает базу без потерь. */
-internal val PersonalkaMigrations: Array<Migration> = arrayOf(Migration1To2, Migration2To3, Migration3To4, Migration4To5, Migration5To6, Migration6To7, Migration7To8, Migration8To9, Migration9To10, Migration10To11, Migration11To12, Migration12To13, Migration13To14, Migration14To15, Migration15To16, Migration16To17, Migration17To18, Migration18To19, Migration19To20, Migration20To21, Migration21To22, Migration22To23, Migration23To24, Migration24To25, Migration25To26, Migration26To27)
+internal val PersonalkaMigrations: Array<Migration> = arrayOf(Migration1To2, Migration2To3, Migration3To4, Migration4To5, Migration5To6, Migration6To7, Migration7To8, Migration8To9, Migration9To10, Migration10To11, Migration11To12, Migration12To13, Migration13To14, Migration14To15, Migration15To16, Migration16To17, Migration17To18, Migration18To19, Migration19To20, Migration20To21, Migration21To22, Migration22To23, Migration23To24, Migration24To25, Migration25To26, Migration26To27, Migration27To28)
 
 /**
  * Что сделать с базой старой версии перед первым переходом (ТЗ 10.2): копия всех таблиц ([connection] — база ещё
@@ -389,6 +389,20 @@ internal object Migration26To27 : Migration(26, 27) {
     override suspend fun migrate(connection: SQLiteConnection) {
         connection.exec("ALTER TABLE `coach_settings` ADD COLUMN `dutyRoundUp` INTEGER NOT NULL DEFAULT 0")
         connection.exec("ALTER TABLE `coach_settings` ADD COLUMN `dutyOnHome` INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
+/**
+ * 27 → 28 (шаг 5.46): «Не ходят в группу» — свои выключатели, срок и порог у каждого тренера. Срок 30 дней и порог 50 %,
+ * как было. «Ходят редко» до шага спрашивали только при включённой надёжности — у прежних тренеров так и остаётся.
+ */
+internal object Migration27To28 : Migration(27, 28) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.exec("ALTER TABLE `coach_settings` ADD COLUMN `groupAbsentEnabled` INTEGER NOT NULL DEFAULT 1")
+        connection.exec("ALTER TABLE `coach_settings` ADD COLUMN `groupAbsentDays` INTEGER NOT NULL DEFAULT 30")
+        connection.exec("ALTER TABLE `coach_settings` ADD COLUMN `groupRareEnabled` INTEGER NOT NULL DEFAULT 1")
+        connection.exec("ALTER TABLE `coach_settings` ADD COLUMN `groupRareBelow` INTEGER NOT NULL DEFAULT 50")
+        connection.exec("UPDATE `coach_settings` SET `groupRareEnabled` = `reliabilityEnabled`")
     }
 }
 

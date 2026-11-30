@@ -1,5 +1,6 @@
 package com.akenory.personalka.ui.groups
 
+import com.akenory.personalka.domain.group.AbsenceSettings
 import com.akenory.personalka.domain.format.TrainingFormat
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -178,6 +179,7 @@ fun GroupCard(
     var menu by remember { mutableStateOf(false) }
     var leaving by rememberSaveable(groupId) { mutableStateOf<String?>(null) }
     val allAbsent by remember(groups, now.date) { groups.absent(now.date) }.collectAsState(initial = emptyList())
+    val absenceSettings by remember(groups) { groups.absenceSettings }.collectAsState(initial = AbsenceSettings())
 
     if (row == null) {
         TopBar("", onBack = onBack)
@@ -251,7 +253,7 @@ fun GroupCard(
 
                 val absent = allAbsent.filter { it.group.id == groupId }
                 if (absent.isNotEmpty()) {
-                    FormLabelSpaced("${GroupFormat.absentTitle(absent.map { it.absence })} · ${absent.size}")
+                    FormLabelSpaced("${GroupFormat.absentTitle(absent.map { it.absence }, absenceSettings)} · ${absent.size}")
                     AbsentList(absent, groups, clients, messages, scope)
                 }
 
@@ -493,6 +495,8 @@ internal fun AbsentList(
     onOpen: ((String) -> Unit)? = null,
 ) {
     val colors = PersonalkaTheme.colors
+    // «Оставить» — спросит снова через срок из настроек (шаг 5.46).
+    val settings by remember(groups) { groups.absenceSettings }.collectAsState(initial = AbsenceSettings())
     ListCard {
         list.forEachIndexed { index, a ->
             if (index > 0) RowDivider()
@@ -527,7 +531,7 @@ internal fun AbsentList(
                     SecondaryButton(GroupFormat.KEEP, {
                         scope.launch {
                             val (before, keeps) = groups.keep(groupId, a.clientId)
-                            messages.showUndo(GroupFormat.kept(keeps)) { scope.launch { groups.undoKeep(before) } }
+                            messages.showUndo(GroupFormat.kept(keeps, settings.days)) { scope.launch { groups.undoKeep(before) } }
                         }
                     })
                 }

@@ -5,6 +5,7 @@ import com.akenory.personalka.data.db.PersonalkaDatabase
 import com.akenory.personalka.data.db.inMemoryPersonalkaDatabase
 import com.akenory.personalka.data.settings.SettingsRepository
 import com.akenory.personalka.domain.ClubTime
+import com.akenory.personalka.domain.group.AbsenceSettings
 import com.akenory.personalka.domain.reference.CoachName
 import com.akenory.personalka.domain.reference.ReferenceRules
 import kotlinx.coroutines.flow.first
@@ -74,6 +75,21 @@ class ReminderSettingsTest {
         assertEquals(false, prefs.confirm)
         assertEquals(50, prefs.confirmBelow)
         assertFailsWith<IllegalArgumentException> { repo.saveConfirmBelow(55) }
+        Unit
+    }
+
+    @Test
+    fun groupAbsenceSwitchesAndThresholds() = runBlocking {
+        // Шаг 5.46: по умолчанию оба правила включены — 30 дней и ниже 50 %, как было; срок и порог — только из чипов.
+        assertEquals(AbsenceSettings(true, 30, true, 50), repo.prefs.first().groups)
+        repo.saveGroupAbsentDays(20)
+        repo.saveGroupRareBelow(40)
+        repo.saveGroupRare(false)
+        assertEquals(AbsenceSettings(true, 20, false, 40), repo.prefs.first().groups)
+        repo.saveGroupAbsent(false)
+        assertEquals(false, repo.prefs.first().groups.any)
+        assertFailsWith<IllegalArgumentException> { repo.saveGroupAbsentDays(25) }
+        assertFailsWith<IllegalArgumentException> { repo.saveGroupRareBelow(45) }
         Unit
     }
 

@@ -117,11 +117,14 @@ object ReliabilityRules {
         return Reliability(done, last.size - done)
     }
 
-    /** Предложить убрать из группы (шаг 3.14б): ниже [GROUP_LOW] % из [GROUP_MIN] и больше занятий. */
+    /**
+     * Предложить убрать из группы (шаг 3.14б): ниже [GROUP_LOW] % из [GROUP_MIN] и больше занятий. С шага 5.46 порог
+     * [below] — из настроек тренера (`GroupAbsence.RARE_CHOICES`), [GROUP_LOW] — по умолчанию.
+     */
     const val GROUP_LOW = 50
     const val GROUP_MIN = 10
 
-    fun rareInGroup(r: Reliability?): Boolean = r != null && r.total >= GROUP_MIN && (r.percent ?: 100) < GROUP_LOW
+    fun rareInGroup(r: Reliability?, below: Int = GROUP_LOW): Boolean = r != null && r.total >= GROUP_MIN && (r.percent ?: 100) < below
 
     /** Порог «Уточнить, придёт ли» по умолчанию — граница красного, как было до шага 5.37. */
     const val CONFIRM_DEFAULT = MIDDLE_FROM

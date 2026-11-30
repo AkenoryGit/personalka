@@ -80,16 +80,19 @@ class ClientReliability internal constructor(db: PersonalkaDatabase) {
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeGroups(): Flow<Map<Pair<String, String>, Reliability>> = enabled.flatMapLatest { on ->
-        if (!on) {
-            flowOf(emptyMap())
-        } else {
-            trainings.observeReliabilityRows().map { rows ->
-                rows.filter { it.groupId != null }
-                    .groupBy({ it.groupId!! to it.clientId }, { it.visit() })
-                    .mapValues { (_, visits) -> ReliabilityRules.ofGroup(visits) }
-            }
-        }
+        if (!on) flowOf(emptyMap()) else groupAttendance()
     }
+
+    /**
+     * Посещаемость детей в группах без оглядки на выключатель надёжности: для вопроса «Редко ходят в группу» — у него
+     * свой выключатель (шаг 5.46).
+     */
+    internal fun groupAttendance(): Flow<Map<Pair<String, String>, Reliability>> =
+        trainings.observeReliabilityRows().map { rows ->
+            rows.filter { it.groupId != null }
+                .groupBy({ it.groupId!! to it.clientId }, { it.visit() })
+                .mapValues { (_, visits) -> ReliabilityRules.ofGroup(visits) }
+        }
 
     /**
      * «Уточнить, придёт ли» на «Главной»: сегодняшние ещё не начавшиеся ПТ, сплиты и мини-группы, где клиента ждут,

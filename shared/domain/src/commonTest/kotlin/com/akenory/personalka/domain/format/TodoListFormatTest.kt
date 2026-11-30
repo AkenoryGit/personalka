@@ -1,6 +1,7 @@
 package com.akenory.personalka.domain.format
 
 import com.akenory.personalka.domain.client.Reliability
+import com.akenory.personalka.domain.group.AbsenceSettings
 import com.akenory.personalka.domain.money.SptCase
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
@@ -28,7 +29,15 @@ class TodoListFormatTest {
     fun followupAndAbsent() {
         assertTrue(TodoListFormat.followupWhy(14).contains(s("за последние 14_дней")))
         assertTrue(TodoListFormat.followupWhy(14).contains(s("на 3_дня")))
-        assertTrue(TodoListFormat.ABSENT_WHY.contains("не были 30 дней"))
+        val why = TodoListFormat.absentWhy(AbsenceSettings())
+        assertTrue(why.contains(s("не были 30_дней или ходят реже чем на 50_% занятий")), why)
+        assertTrue(why.contains(s("спрошу ещё раз через 30_дней")))
+        // Шаг 5.46: срок, порог и только включённые правила.
+        val days = TodoListFormat.absentWhy(AbsenceSettings(days = 20, rare = false))
+        assertTrue(days.contains(s("но не были 20_дней.")), days)
+        assertTrue(days.contains(s("через 20_дней")))
+        val rare = TodoListFormat.absentWhy(AbsenceSettings(absent = false, rareBelow = 40))
+        assertTrue(rare.contains(s("но ходят реже чем на 40_% занятий.")), rare)
     }
 
     @Test

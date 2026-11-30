@@ -4,6 +4,8 @@ import com.akenory.personalka.data.db.PersonalkaDatabase
 import com.akenory.personalka.data.db.entity.CoachSettingsEntity
 import com.akenory.personalka.domain.client.FollowupRules
 import com.akenory.personalka.domain.client.ReliabilityRules
+import com.akenory.personalka.domain.group.AbsenceSettings
+import com.akenory.personalka.domain.group.GroupAbsence
 import com.akenory.personalka.domain.reminder.ReminderRules
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -23,6 +25,8 @@ data class DiaryPrefs(
     /** «Уточнить, придёт ли» (шаг 5.37): включено ли и ниже какого процента надёжности. */
     val confirm: Boolean = true,
     val confirmBelow: Int = ReliabilityRules.CONFIRM_DEFAULT,
+    /** «Не ходят в группу» и «Редко ходят в группу» (шаг 5.46): выключатели, срок и порог. */
+    val groups: AbsenceSettings = AbsenceSettings(),
 )
 
 /**
@@ -32,6 +36,10 @@ data class DiaryPrefs(
  *
  * @param clock миллисекунды UTC; тесты подставляют свои часы.
  */
+/** Настройки «Не ходят в группу» из [CoachSettingsEntity] (шаг 5.46). */
+internal fun CoachSettingsEntity.absenceSettings(): AbsenceSettings =
+    AbsenceSettings(groupAbsentEnabled, groupAbsentDays, groupRareEnabled, groupRareBelow)
+
 class ReminderSettingsRepository internal constructor(private val db: PersonalkaDatabase, private val clock: () -> Long) {
     private val coaches = db.coachDao()
 
@@ -51,6 +59,7 @@ class ReminderSettingsRepository internal constructor(private val db: Personalka
                 s.reliabilityEnabled,
                 s.confirmEnabled,
                 s.confirmBelow,
+                s.absenceSettings(),
             )
         }
     }
@@ -79,6 +88,20 @@ class ReminderSettingsRepository internal constructor(private val db: Personalka
     suspend fun saveConfirmBelow(percent: Int) {
         require(percent in ReliabilityRules.CONFIRM_CHOICES) { "Порог «Уточнить, придёт ли»: $percent" }
         update { it.copy(confirmBelow = percent) }
+    }
+
+    suspend fun saveGroupAbsent(on: Boolean) = update { it.copy(groupAbsentEnabled = on) }
+
+    suspend fun saveGroupAbsentDays(days: Int) {
+        require(days in GroupAbsence.DAYS_CHOICES) { "Срок «Не ходят в группу»: $days" }
+        update { it.copy(groupAbsentDays = days) }
+    }
+
+    suspend fun saveGroupRare(on: Boolean) = update { it.copy(groupRareEnabled = on) }
+
+    suspend fun saveGroupRareBelow(percent: Int) {
+        require(percent in GroupAbsence.RARE_CHOICES) { "Порог «Редко ходят в группу»: $percent" }
+        update { it.copy(groupRareBelow = percent) }
     }
 
     suspend fun saveFollowupDays(days: Int) {
