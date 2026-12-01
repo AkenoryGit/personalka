@@ -48,6 +48,7 @@ import com.akenory.personalka.domain.training.TrainingFormRules
 import com.akenory.personalka.domain.training.TrainingTime
 import com.akenory.personalka.ui.components.ChoiceChip
 import com.akenory.personalka.ui.components.Field
+import com.akenory.personalka.ui.calendar.BlockDeletePanel
 import com.akenory.personalka.ui.components.MessageState
 import com.akenory.personalka.ui.components.SecondaryButton
 import com.akenory.personalka.ui.components.SectionLabel
@@ -283,6 +284,7 @@ internal fun RestrictionFields(
     scope: CoroutineScope,
     onClose: () -> Unit,
     switch: @Composable () -> Unit,
+    today: LocalDate,
 ) {
     var draft by rememberSaveable(key, stateSaver = RestrictionSaver) { mutableStateOf<RestrictionDraft?>(null) }
     var showErrors by rememberSaveable(key) { mutableStateOf(false) }
@@ -339,11 +341,13 @@ internal fun RestrictionFields(
         saveWith(null)
     }
 
+    // Шаг 5.47: повторяющийся, открытый из календаря на день, — «Только этот день / Этот и все следующие», как в окне
+    // календаря; разовый или открытый из списка в настройках — сразу целиком, с «Отменить».
     fun delete(id: String) {
-        scope.launch {
-            val undo = restrictions.delete(id)
-            onClose()
-            if (undo != null) messages.showUndo(TrainingFormat.RESTRICTION_DELETED) { scope.launch { restrictions.undo(undo) } }
+        if (RestrictionFormRules.asksDeleteScope(stored, TrainingFormKey.restrictionDate(key))) {
+            panel = Panels.DELETE
+        } else {
+            deleteWhole(id, restrictions, messages, scope, onClose)
         }
     }
 
@@ -399,12 +403,33 @@ internal fun RestrictionFields(
                             update { it.copy(validTo = null) }
                         },
                     )
+                    Panels.DELETE -> {
+                        val day = TrainingFormKey.restrictionDate(key)
+                        if (restrictionId != null && day != null) {
+                            BlockDeletePanel(
+                                kind = current.kind,
+                                id = restrictionId,
+                                date = day,
+                                today = today,
+                                repeating = true,
+                                text = ZoneFormat.deleteQuestion(current.kind),
+                                note = null,
+                                restrictions = restrictions,
+                                messages = messages,
+                                scope = scope,
+                                onDone = onClose,
+                                onDismiss = { panel = null },
+                            )
+                        }
+                    }
                     else -> if (Panels.isScope(open)) {
                         ScopePanel(
-                            title = TrainingFormat.SCOPE_EDIT_TITLE,
+                            title = ZoneFormat.editTitle(current.kind),
                             question = Panels.scopeQuestion(open),
                             date = Panels.scopeDate(open),
                             back = TrainingFormat.BACK_TO_EDIT,
+                            only = ZoneFormat.onlyThisDay(Panels.scopeDate(open)),
+                            following = ZoneFormat.THIS_AND_FOLLOWING,
                             onOnlyThis = {
                                 panel = null
                                 saveWith(true)
@@ -510,6 +535,16 @@ internal fun RestrictionFields(
     }
 }
 
+/** «Удалить запрет / дело / напоминание» внизу формы целиком: форма закрывается, сообщение по виду записи с «Отменить». */
+private fun deleteWhole(id: String, restrictions: RestrictionRepository, messages: MessageState, scope: CoroutineScope, onClose: () -> Unit) {
+    scope.launch {
+        val result = restrictions.delete(id)
+        onClose()
+        val (message, undo) = result ?: return@launch
+        messages.showUndo(message) { scope.launch { restrictions.undo(undo) } }
+    }
+}
+
 /**
  * Личное дело или напоминание (шаги 5.10е, 5.10ж; макет «Персоналка — личные дела и рабочий график»): «Дело /
  * Напоминание», название, дата и время, повтор. У дела — «Можно ставить тренировки», «Дорога до и после» и
@@ -528,6 +563,7 @@ internal fun PersonalFields(
     scope: CoroutineScope,
     onClose: () -> Unit,
     switch: @Composable () -> Unit,
+    today: LocalDate,
 ) {
     var draft by rememberSaveable(key, stateSaver = RestrictionSaver) { mutableStateOf<RestrictionDraft?>(null) }
     var showErrors by rememberSaveable(key) { mutableStateOf(false) }
@@ -582,12 +618,13 @@ internal fun PersonalFields(
         saveWith(null)
     }
 
-    fun delete(id: String, reminder: Boolean) {
-        scope.launch {
-            val undo = restrictions.delete(id)
-            onClose()
-            val text = if (reminder) PersonalFormat.REMINDER_DELETED else PersonalFormat.TASK_DELETED
-            if (undo != null) messages.showUndo(text) { scope.launch { restrictions.undo(undo) } }
+    // Шаг 5.47: повторяющийся, открытый из календаря на день, — «Только этот день / Этот и все следующие», как в окне
+    // календаря; разовый или открытый из списка в настройках — сразу целиком, с «Отменить».
+    fun delete(id: String) {
+        if (RestrictionFormRules.asksDeleteScope(stored, TrainingFormKey.restrictionDate(key))) {
+            panel = Panels.DELETE
+        } else {
+            deleteWhole(id, restrictions, messages, scope, onClose)
         }
     }
 
@@ -647,12 +684,33 @@ internal fun PersonalFields(
                             update { it.copy(validTo = null) }
                         },
                     )
+                    Panels.DELETE -> {
+                        val day = TrainingFormKey.restrictionDate(key)
+                        if (restrictionId != null && day != null) {
+                            BlockDeletePanel(
+                                kind = current.kind,
+                                id = restrictionId,
+                                date = day,
+                                today = today,
+                                repeating = true,
+                                text = ZoneFormat.deleteQuestion(current.kind),
+                                note = null,
+                                restrictions = restrictions,
+                                messages = messages,
+                                scope = scope,
+                                onDone = onClose,
+                                onDismiss = { panel = null },
+                            )
+                        }
+                    }
                     else -> if (Panels.isScope(open)) {
                         ScopePanel(
-                            title = TrainingFormat.SCOPE_EDIT_TITLE,
+                            title = ZoneFormat.editTitle(current.kind),
                             question = Panels.scopeQuestion(open),
                             date = Panels.scopeDate(open),
                             back = TrainingFormat.BACK_TO_EDIT,
+                            only = ZoneFormat.onlyThisDay(Panels.scopeDate(open)),
+                            following = ZoneFormat.THIS_AND_FOLLOWING,
                             onOnlyThis = {
                                 panel = null
                                 saveWith(true)
@@ -807,7 +865,7 @@ internal fun PersonalFields(
         if (restrictionId != null) {
             SecondaryButton(
                 text = if (reminder) PersonalFormat.DELETE_REMINDER else PersonalFormat.DELETE_TASK,
-                onClick = { delete(restrictionId, reminder) },
+                onClick = { delete(restrictionId) },
                 modifier = Modifier.fillMaxWidth().padding(top = Dimens.space6),
                 icon = PIcons.Delete,
             )

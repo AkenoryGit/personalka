@@ -240,6 +240,14 @@ object RestrictionFormRules {
     fun asksScope(stored: RestrictionDraft?, draft: RestrictionDraft, date: LocalDate?): Boolean =
         stored != null && date != null && (stored.weekly || stored.monthly) && stored != draft
 
+    /**
+     * Спрашивает ли «Удалить …» внизу формы «Только этот день / Этот и все следующие» (шаг 5.47): запись повторяется
+     * и форма открыта из календаря на день [date]. Иначе — разовая или открыта из списка в настройках — удаляется сразу
+     * целиком, с «Отменить» в сообщении.
+     */
+    fun asksDeleteScope(stored: RestrictionDraft?, date: LocalDate?): Boolean =
+        stored != null && date != null && (stored.weekly || stored.monthly)
+
     /** Сохранённый запрет в форме изменения. */
     fun draftOf(restriction: Restriction): RestrictionDraft = RestrictionDraft(
         locationId = restriction.locationId,

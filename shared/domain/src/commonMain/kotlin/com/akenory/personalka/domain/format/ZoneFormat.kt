@@ -111,9 +111,55 @@ object ZoneFormat {
     fun onlyThisDay(date: LocalDate): String = "Только этот день — ${DateFormat.short(date)}"
     const val THIS_AND_FOLLOWING = "Этот и все следующие"
 
-    /** «Запрет удалён с сб 31.10». */
-    fun restrictionEnded(date: LocalDate): String = "Запрет удалён с ${DateFormat.short(date)}"
-    const val RESTRICTION_DELETED = "Запрет удалён"
+    // --- Свой запрет, личное дело, напоминание: слова по виду записи (шаг 5.47) ---
+    // Все три пишутся в одну таблицу и меняются одинаково, но окна и сообщения называют то, что меняется.
+
+    private fun what(kind: BlockKind): String = when (kind) {
+        BlockKind.PERSONAL -> "Дело"
+        BlockKind.REMINDER -> "Напоминание"
+        else -> RESTRICTION
+    }
+
+    /** «Удалить запрет?», «Удалить дело?», «Удалить напоминание?». */
+    fun deleteTitle(kind: BlockKind): String = when (kind) {
+        BlockKind.PERSONAL -> "Удалить дело?"
+        BlockKind.REMINDER -> "Удалить напоминание?"
+        else -> RESTRICTION_DELETE_TITLE
+    }
+
+    /** Вопрос формы у повторяющегося: «Напоминание повторяется. Что удалить?». */
+    fun deleteQuestion(kind: BlockKind): String = "${what(kind)} повторяется. Что удалить?"
+
+    /** «Запрет удалён», «Дело удалено», «Напоминание удалено». */
+    fun deleted(kind: BlockKind): String = when (kind) {
+        BlockKind.PERSONAL -> PersonalFormat.TASK_DELETED
+        BlockKind.REMINDER -> PersonalFormat.REMINDER_DELETED
+        else -> TrainingFormat.RESTRICTION_DELETED
+    }
+
+    /** «Удалить → Этот и все следующие»: «Запрет удалён с сб 31.10», «Напоминание удалено с вс 29.11». */
+    fun deletedFrom(kind: BlockKind, date: LocalDate): String = "${deleted(kind)} с ${DateFormat.short(date)}"
+
+    /** «Удалить → Только этот день»: «Запрет снят на вт 20.10», «Дела не будет вс 29.11», «Напоминания не будет вс 29.11». */
+    fun skipped(kind: BlockKind, date: LocalDate): String = when (kind) {
+        BlockKind.PERSONAL -> "Дела не будет ${DateFormat.short(date)}"
+        BlockKind.REMINDER -> "Напоминания не будет ${DateFormat.short(date)}"
+        else -> skipped(date)
+    }
+
+    /** Заголовок вопроса «Только этот день / Этот и все следующие» при изменении (шаг 5.23): «Изменить напоминание?». */
+    fun editTitle(kind: BlockKind): String = when (kind) {
+        BlockKind.PERSONAL -> "Изменить дело?"
+        BlockKind.REMINDER -> "Изменить напоминание?"
+        else -> "Изменить запрет?"
+    }
+
+    /** То же при переносе по сетке (шаг 5.25): «Перенести напоминание?». */
+    fun moveTitle(kind: BlockKind): String = when (kind) {
+        BlockKind.PERSONAL -> "Перенести дело?"
+        BlockKind.REMINDER -> "Перенести напоминание?"
+        else -> "Перенести запрет?"
+    }
 
     const val DUTY_DELETE_TITLE = "Удалить дежурство?"
     const val DUTY_DELETE_DONE_TITLE = "Удалить прошедшее дежурство?"
@@ -157,11 +203,7 @@ object ZoneFormat {
         if (reason.isBlank()) head else "$head — ${inPhrase(reason)}"
 
     /** Вопрос при изменении одного дня повторяющегося (шаг 5.23): «Дело повторяется. Что изменить?». */
-    fun scopeQuestion(kind: com.akenory.personalka.domain.restriction.BlockKind): String = when (kind) {
-        com.akenory.personalka.domain.restriction.BlockKind.PERSONAL -> "Дело повторяется. Что изменить?"
-        com.akenory.personalka.domain.restriction.BlockKind.REMINDER -> "Напоминание повторяется. Что изменить?"
-        else -> "Запрет повторяется. Что изменить?"
-    }
+    fun scopeQuestion(kind: BlockKind): String = "${what(kind)} повторяется. Что изменить?"
 
     /** Перетащить не вышло (шаг 5.25): например, конец ушёл за полночь раньше начала или запись уже удалили. */
     const val MOVE_FAILED = "Не получилось перенести — откройте и поправьте время"

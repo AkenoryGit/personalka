@@ -1,5 +1,6 @@
 package com.akenory.personalka.domain.format
 
+import com.akenory.personalka.domain.restriction.BlockKind
 import kotlinx.datetime.DayOfWeek.FRIDAY
 import kotlinx.datetime.DayOfWeek.MONDAY
 import kotlinx.datetime.DayOfWeek.SATURDAY
@@ -29,6 +30,29 @@ class ZoneFormatTest {
         assertEquals(s("ББ 11:00–15:00 — дежурство за_Александра"), ZoneFormat.duty("ББ", 11 * 60, 15 * 60, "Дежурство", "Александра"))
         assertEquals(s("Дежурство · ББ · за_Дмитрия Мальцева"), ZoneFormat.dutyLabel("Дежурство", "ББ", "Дмитрия Мальцева"))
         assertEquals(s("Запрет снят на вт_20.10"), ZoneFormat.skipped(LocalDate(2026, 10, 20)))
+    }
+
+    /** Шаг 5.47: окна и сообщения называют то, что удаляют, — запрет, дело или напоминание. */
+    @Test
+    fun deleteWordsByKind() {
+        val sunday = LocalDate(2026, 11, 29)
+        assertEquals("Удалить запрет?", ZoneFormat.deleteTitle(BlockKind.RESTRICTION))
+        assertEquals("Удалить дело?", ZoneFormat.deleteTitle(BlockKind.PERSONAL))
+        assertEquals("Удалить напоминание?", ZoneFormat.deleteTitle(BlockKind.REMINDER))
+        assertEquals("Напоминание повторяется. Что удалить?", ZoneFormat.deleteQuestion(BlockKind.REMINDER))
+        assertEquals("Запрет удалён", ZoneFormat.deleted(BlockKind.RESTRICTION))
+        assertEquals("Дело удалено", ZoneFormat.deleted(BlockKind.PERSONAL))
+        assertEquals("Напоминание удалено", ZoneFormat.deleted(BlockKind.REMINDER))
+        assertEquals(s("Запрет удалён с вс_29.11"), ZoneFormat.deletedFrom(BlockKind.RESTRICTION, sunday))
+        assertEquals(s("Напоминание удалено с вс_29.11"), ZoneFormat.deletedFrom(BlockKind.REMINDER, sunday))
+        assertEquals(s("Запрет снят на вс_29.11"), ZoneFormat.skipped(BlockKind.RESTRICTION, sunday))
+        assertEquals(s("Дела не будет вс_29.11"), ZoneFormat.skipped(BlockKind.PERSONAL, sunday))
+        assertEquals(s("Напоминания не будет вс_29.11"), ZoneFormat.skipped(BlockKind.REMINDER, sunday))
+        // Вопрос «Только этот день / Этот и все следующие» при изменении и переносе (шаги 5.23, 5.25).
+        assertEquals("Изменить напоминание?", ZoneFormat.editTitle(BlockKind.REMINDER))
+        assertEquals("Изменить запрет?", ZoneFormat.editTitle(BlockKind.RESTRICTION))
+        assertEquals("Перенести дело?", ZoneFormat.moveTitle(BlockKind.PERSONAL))
+        assertEquals("Дело повторяется. Что изменить?", ZoneFormat.scopeQuestion(BlockKind.PERSONAL))
     }
 
     @Test

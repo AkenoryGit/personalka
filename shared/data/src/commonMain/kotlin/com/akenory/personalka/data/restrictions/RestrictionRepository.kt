@@ -154,23 +154,44 @@ class RestrictionRepository internal constructor(private val db: PersonalkaDatab
         return result
     }
 
-    /** «Удалить запрет»: мягкое удаление своего; `null` — его уже нет. */
-    suspend fun delete(id: String): RestrictionUndo? {
+    /**
+     * «Удалить запрет / дело / напоминание» целиком: мягкое удаление своего. Возвращает сообщение по виду записи
+     * («Напоминание удалено», шаг 5.47) и «Отменить»; `null` — его уже нет или он клуба.
+     */
+    suspend fun delete(id: String): Pair<String, RestrictionUndo>? {
         val now = clock()
-        var undo: RestrictionUndo? = null
+        var result: Pair<String, RestrictionUndo>? = null
         db.withWriteTransaction {
             val before = own(id) ?: return@withWriteTransaction
             schedule.upsertBlock(before.copy(sync = before.sync.deleted(now)))
             db.recalcRestrictionFlags(now)
-            undo = RestrictionUndo(mapOf(id to before))
+            result = ZoneFormat.deleted(before.kind) to RestrictionUndo(mapOf(id to before))
         }
-        return undo
+        return result
     }
 
     /**
-     * «Удалить → Этот и все следующие» в окне запрета (5.3, шаг 5.3р): свой запрет действует до дня перед [date].
-     * До [date] он не действовал ни разу или он разовый — удаляется целиком. Возвращает сообщение и «Отменить»;
-     * `null` — запрета уже нет или он клуба.
+     * «Удалить → Только этот день» у своего повторяющегося запрета, дела или напоминания (шаги 5.3р, 5.47): в [date]
+     * его нет — день в пропущенных, флаг «поверх запрета» пересчитан, уведомления в этот день не будет. Возвращает
+     * сообщение («Напоминания не будет вс 29.11») и «Отменить»; `null` — записи уже нет или она клуба.
+     */
+    suspend fun skipDay(id: String, date: LocalDate): Pair<String, RestrictionUndo>? {
+        val now = clock()
+        var result: Pair<String, RestrictionUndo>? = null
+        db.withWriteTransaction {
+            val before = own(id) ?: return@withWriteTransaction
+            val skips = (before.skipDates + date).distinct().sorted()
+            schedule.upsertBlock(before.copy(skipDates = skips, sync = before.sync.touched(now)))
+            db.recalcRestrictionFlags(now)
+            result = ZoneFormat.skipped(before.kind, date) to RestrictionUndo(mapOf(id to before))
+        }
+        return result
+    }
+
+    /**
+     * «Удалить → Этот и все следующие» (5.3, шаги 5.3р, 5.47): свой запрет, дело или напоминание действует до дня
+     * перед [date]. До [date] не было ни разу или запись разовая — удаляется целиком. Возвращает сообщение по виду
+     * записи и «Отменить»; `null` — записи уже нет или она клуба.
      */
     suspend fun endBefore(id: String, date: LocalDate): Pair<String, RestrictionUndo>? {
         val now = clock()
@@ -185,7 +206,7 @@ class RestrictionRepository internal constructor(private val db: PersonalkaDatab
             }
             schedule.upsertBlock(after)
             db.recalcRestrictionFlags(now)
-            val message = if (cut == null) ZoneFormat.RESTRICTION_DELETED else ZoneFormat.restrictionEnded(date)
+            val message = if (cut == null) ZoneFormat.deleted(before.kind) else ZoneFormat.deletedFrom(before.kind, date)
             result = message to RestrictionUndo(mapOf(id to before))
         }
         return result

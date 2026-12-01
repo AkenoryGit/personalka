@@ -311,8 +311,8 @@ fun TrainingFormSheet(
         when (mode) {
             FormMode.TRAINING -> TrainingFields(key, editId, stored, storedSeries, data, forms, clients, now, messages, scope, onClose, switch, onCreated)
             FormMode.DUTY -> DutyFields(key, editId, stored, data, forms, messages, scope, onClose, switch)
-            FormMode.RESTRICTION -> RestrictionFields(key, restrictionId, storedRestriction, data, restrictions, forms, messages, scope, onClose, switch)
-            FormMode.PERSONAL -> PersonalFields(key, restrictionId, storedRestriction, data, restrictions, forms, messages, scope, onClose, switch)
+            FormMode.RESTRICTION -> RestrictionFields(key, restrictionId, storedRestriction, data, restrictions, forms, messages, scope, onClose, switch, now.date)
+            FormMode.PERSONAL -> PersonalFields(key, restrictionId, storedRestriction, data, restrictions, forms, messages, scope, onClose, switch, now.date)
         }
     }
 }
@@ -1134,6 +1134,9 @@ internal object Panels {
 
     /** Конец «до» у дежурства и запрета. */
     const val END = "end"
+
+    /** «Удалить …» повторяющегося запрета, дела или напоминания: «Только этот день / Этот и все следующие» (шаг 5.47). */
+    const val DELETE = "delete"
     private const val SCOPE = "scope"
     private const val CONFLICT = "conflict"
     private const val SIMILAR = "similar"

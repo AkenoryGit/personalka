@@ -10,14 +10,17 @@ import com.akenory.personalka.data.settings.SettingsRepository
 import com.akenory.personalka.data.training.SaveResult
 import com.akenory.personalka.domain.ClubTime
 import com.akenory.personalka.domain.client.ClientDraft
+import com.akenory.personalka.domain.format.PersonalFormat
 import com.akenory.personalka.domain.format.TrainingFormat
 import com.akenory.personalka.domain.format.ZoneFormat
 import com.akenory.personalka.domain.model.Scope
 import com.akenory.personalka.domain.reference.CoachName
 import com.akenory.personalka.domain.reference.ReferenceRules
+import com.akenory.personalka.domain.restriction.BlockKind
 import com.akenory.personalka.domain.restriction.Restriction
 import com.akenory.personalka.domain.restriction.RestrictionDraft
 import com.akenory.personalka.domain.restriction.RestrictionField
+import com.akenory.personalka.domain.restriction.RestrictionFormRules
 import com.akenory.personalka.domain.training.TrainingDraft
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -132,7 +135,8 @@ class RestrictionRepositoryTest {
         restrictions.save(null, group())
         val id = db.scheduleDao().blocks().single().id
 
-        val undo = assertNotNull(restrictions.delete(id))
+        val (message, undo) = assertNotNull(restrictions.delete(id))
+        assertEquals(TrainingFormat.RESTRICTION_DELETED, message)
         assertEquals(emptyList(), db.scheduleDao().blocks())
         assertFalse(flag(later))
         assertNull(restrictions.stored(id))
@@ -152,7 +156,7 @@ class RestrictionRepositoryTest {
         assertTrue(flag(thursday))
 
         val (message, undo) = assertNotNull(restrictions.endBefore(id, LocalDate(2026, 10, 22)))
-        assertEquals(ZoneFormat.restrictionEnded(LocalDate(2026, 10, 22)), message)
+        assertEquals(ZoneFormat.deletedFrom(BlockKind.RESTRICTION, LocalDate(2026, 10, 22)), message)
         assertEquals(LocalDate(2026, 10, 21), db.scheduleDao().block(id)!!.validTo)
         assertTrue(flag(today))
         assertFalse(flag(thursday))
@@ -163,8 +167,38 @@ class RestrictionRepositoryTest {
 
         // С первого дня — удаляется целиком.
         val (whole, _) = assertNotNull(restrictions.endBefore(id, LocalDate(2026, 9, 1)))
-        assertEquals(ZoneFormat.RESTRICTION_DELETED, whole)
+        assertEquals(TrainingFormat.RESTRICTION_DELETED, whole)
         assertEquals(emptyList(), db.scheduleDao().blocks())
+    }
+
+    /**
+     * Шаг 5.47: напоминание пишется в ту же таблицу и удаляется теми же путями, но сообщения — про напоминание.
+     * «Скинуть часы» каждый день в 20:00 с 01.11.2026.
+     */
+    @Test
+    fun reminderDeletedWithItsOwnWords(): Unit = runBlocking {
+        val draft = RestrictionFormRules.newPersonal(LocalDateTime(LocalDate(2026, 11, 1), LocalTime(20, 0)), BlockKind.REMINDER)
+            .copy(reason = "Скинуть часы", weekly = true, weekdays = DayOfWeek.entries.toSet())
+        assertIs<RestrictionSaveResult.Saved>(restrictions.save(null, draft))
+        val id = db.scheduleDao().blocks().single().id
+        val sunday = LocalDate(2026, 11, 29)
+
+        // «Только этот день» — день в пропущенных, «Отменить» возвращает.
+        val (skipped, skipUndo) = assertNotNull(restrictions.skipDay(id, sunday))
+        assertEquals(ZoneFormat.skipped(BlockKind.REMINDER, sunday), skipped)
+        assertEquals(listOf(sunday), db.scheduleDao().block(id)!!.skipDates)
+        restrictions.undo(skipUndo)
+        assertEquals(emptyList(), db.scheduleDao().block(id)!!.skipDates)
+
+        // «Этот и все следующие» — до субботы; с первого дня и целиком — «Напоминание удалено».
+        val (ended, endUndo) = assertNotNull(restrictions.endBefore(id, sunday))
+        assertEquals(ZoneFormat.deletedFrom(BlockKind.REMINDER, sunday), ended)
+        assertEquals(LocalDate(2026, 11, 28), db.scheduleDao().block(id)!!.validTo)
+        restrictions.undo(endUndo)
+        val (whole, _) = assertNotNull(restrictions.delete(id))
+        assertEquals(PersonalFormat.REMINDER_DELETED, whole)
+        assertEquals(emptyList(), db.scheduleDao().blocks())
+        assertNull(restrictions.skipDay(id, sunday))
     }
 
     @Test

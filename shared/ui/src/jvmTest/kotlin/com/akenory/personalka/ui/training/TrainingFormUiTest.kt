@@ -48,7 +48,9 @@ import com.akenory.personalka.domain.model.ClientStatus
 import com.akenory.personalka.domain.model.Scope
 import com.akenory.personalka.domain.restriction.BlockKind
 import com.akenory.personalka.domain.restriction.Restriction
+import com.akenory.personalka.domain.restriction.ReminderRepeat
 import com.akenory.personalka.domain.restriction.RestrictionDraft
+import com.akenory.personalka.domain.restriction.RestrictionFormRules
 import com.akenory.personalka.domain.training.CardAction
 import com.akenory.personalka.domain.training.TrainingDraft
 import com.akenory.personalka.ui.App
@@ -58,6 +60,7 @@ import com.akenory.personalka.ui.calendar.CALENDAR_GRID_TAG
 import com.akenory.personalka.ui.calendar.COPY_TRAINING
 import com.akenory.personalka.ui.calendar.CalendarBlocks
 import com.akenory.personalka.ui.calendar.DayBlocks
+import com.akenory.personalka.ui.calendar.DELETE_ZONE
 import com.akenory.personalka.ui.calendar.EDIT_ZONE
 import com.akenory.personalka.ui.calendar.calendarDayTag
 import com.akenory.personalka.ui.components.MessageState
@@ -602,11 +605,95 @@ class TrainingFormUiTest {
         onNodeWithTag(FORM_REASON_TAG).assert(hasText("Секция"))
         onNodeWithText("с 01.09.2026").performScrollTo().assertIsDisplayed()
 
-        // «Удалить запрет» — штриховки нет; «Отменить» — снова есть.
+        // «Удалить запрет» повторяющегося, открытого из календаря, — «Только этот день / Этот и все следующие» (шаг 5.47):
+        // этот вторник — штриховки нет; «Отменить» — снова есть.
         onNodeWithText(TrainingFormat.DELETE_RESTRICTION).performScrollTo().performClick()
-        awaitNode(hasText(TrainingFormat.RESTRICTION_DELETED))
+        onNodeWithText(ZoneFormat.RESTRICTION_DELETE_TITLE).assertIsDisplayed()
+        onNodeWithText(ZoneFormat.deleteQuestion(BlockKind.RESTRICTION)).assertIsDisplayed()
+        onNodeWithText(ZoneFormat.onlyThisDay(today)).performClick()
+        awaitNode(hasText(ZoneFormat.skipped(today)))
         awaitZones(0)
         onNodeWithText(MessageState.UNDO_LABEL).performClick()
         awaitZones(1)
+    }
+
+    // Напоминание «Скинуть часы» в 17:00 (шаг 5.47, просьба Дмитрия 01.12.2026: удалял напоминание — спросило «Удалить запрет?»).
+
+    /** Сегодня в 17:00; [daily] — каждый день с 01.10.2026. */
+    private fun reminder(daily: Boolean = false) = runBlocking {
+        calendar.settings.savePersonal(true)
+        val start = LocalDateTime(if (daily) LocalDate(2026, 10, 1) else today, LocalTime(17, 0))
+        val draft = RestrictionFormRules.newPersonal(start, BlockKind.REMINDER).copy(reason = "Скинуть часы")
+        calendar.restrictions.save(null, if (daily) RestrictionFormRules.withRepeat(draft, ReminderRepeat.DAILY) else draft)
+    }
+
+    /** Нажать на черту напоминания — окно «Напоминание». */
+    private fun ComposeUiTest.openReminder() {
+        awaitZones(1)
+        tapDay(150f, day().zones.single().y + 5f)
+        onNodeWithText("17:00 Скинуть часы").assertIsDisplayed()
+    }
+
+    @Test
+    fun oneOffReminderDeletedAtOnce() = runComposeUiTest {
+        reminder()
+        openCalendar()
+        openReminder()
+
+        // «Удалить» — без второго окна и без «Удалить запрет?»: сразу «Напоминание удалено» с «Отменить».
+        onNodeWithText(DELETE_ZONE).performClick()
+        awaitNode(hasText(PersonalFormat.REMINDER_DELETED))
+        onNodeWithText(ZoneFormat.RESTRICTION_DELETE_TITLE).assertDoesNotExist()
+        onNodeWithText(ZoneFormat.deleteTitle(BlockKind.REMINDER)).assertDoesNotExist()
+        awaitZones(0)
+        onNodeWithText(MessageState.UNDO_LABEL).performClick()
+        awaitZones(1)
+    }
+
+    @Test
+    fun repeatingReminderAsksAboutItself() = runComposeUiTest {
+        reminder(daily = true)
+        openCalendar()
+        openReminder()
+
+        // Окно — про напоминание: что удаляют, как повторяется, «Только этот день — вт 20.10».
+        onNodeWithText(DELETE_ZONE).performClick()
+        onNodeWithText(ZoneFormat.deleteTitle(BlockKind.REMINDER)).assertIsDisplayed()
+        onNodeWithText(ZoneFormat.RESTRICTION_DELETE_TITLE).assertDoesNotExist()
+        onNodeWithText(s("вт_20.10 · 17:00 Скинуть часы")).assertIsDisplayed()
+        onNodeWithText("Каждый день").assertIsDisplayed()
+        onNodeWithText(ZoneFormat.onlyThisDay(today)).performClick()
+        awaitNode(hasText(ZoneFormat.skipped(BlockKind.REMINDER, today)))
+        awaitZones(0)
+        assertEquals(listOf(today), runBlocking { db.scheduleDao().blocks().single().skipDates })
+        onNodeWithText(MessageState.UNDO_LABEL).performClick()
+        awaitZones(1)
+    }
+
+    @Test
+    fun repeatingReminderFormAsksAboutItself() = runComposeUiTest {
+        reminder(daily = true)
+        openCalendar()
+        openReminder()
+        onNodeWithText(EDIT_ZONE).performClick()
+        awaitNode(hasText(PersonalFormat.EDIT_REMINDER_TITLE))
+
+        // Правка одного дня — «Изменить напоминание?» и «Только этот день», а не «Изменить тренировку серии?» (шаг 5.23).
+        onNodeWithTag(FORM_REASON_TAG).performScrollTo().performTextInput(" и бассейн")
+        save()
+        onNodeWithText(ZoneFormat.editTitle(BlockKind.REMINDER)).assertIsDisplayed()
+        onNodeWithText(TrainingFormat.SCOPE_EDIT_TITLE).assertDoesNotExist()
+        onNodeWithText(ZoneFormat.onlyThisDay(today)).assertIsDisplayed()
+        onNodeWithText(ZoneFormat.THIS_AND_FOLLOWING).assertIsDisplayed()
+        onNodeWithText(TrainingFormat.BACK_TO_EDIT).performClick()
+
+        // «Удалить напоминание» внизу формы — тот же вопрос, что в окне календаря; «Этот и все следующие» — до вчера.
+        onNodeWithText(PersonalFormat.DELETE_REMINDER).performScrollTo().performClick()
+        onNodeWithText(ZoneFormat.deleteTitle(BlockKind.REMINDER)).assertIsDisplayed()
+        onNodeWithText(ZoneFormat.deleteQuestion(BlockKind.REMINDER)).assertIsDisplayed()
+        onNodeWithText(ZoneFormat.THIS_AND_FOLLOWING).performClick()
+        awaitNode(hasText(ZoneFormat.deletedFrom(BlockKind.REMINDER, today)))
+        awaitZones(0)
+        assertEquals(LocalDate(2026, 10, 19), runBlocking { db.scheduleDao().blocks().single().validTo })
     }
 }

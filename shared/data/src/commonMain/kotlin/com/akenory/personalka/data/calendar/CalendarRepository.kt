@@ -192,6 +192,14 @@ data class CalendarZone(
     /** Запись в таблице запретов: у дороги — её дело (шаг 5.10е). */
     val blockId: String get() = id.substringBefore(TRAVEL_MARK)
 
+    /** Вид записи в таблице запретов — для слов окон и сообщений (шаг 5.47): у дороги — дело. */
+    val blockKind: BlockKind
+        get() = when (kind) {
+            ZoneKind.PERSONAL, ZoneKind.TRAVEL -> BlockKind.PERSONAL
+            ZoneKind.REMINDER -> BlockKind.REMINDER
+            else -> BlockKind.RESTRICTION
+        }
+
     companion object {
         /** Метка дороги в id зоны: «id|до», «id|после» — две зоны одного дела. */
         const val TRAVEL_MARK = '|'

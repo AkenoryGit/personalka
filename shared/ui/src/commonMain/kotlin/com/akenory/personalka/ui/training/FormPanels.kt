@@ -54,6 +54,8 @@ private const val DAY_MS = 24L * 60 * 60 * 1000
  * главная кнопка — «Только эту — вт 20.10», вторая — «Эту и следующие», третья — вернуться без изменений.
  *
  * @param back «Вернуться к правке» в форме, «Отмена» при переносе.
+ * @param only, following кнопки; у дела, напоминания и запрета — «Только этот день — вт 20.10» и «Этот и все
+ * следующие» (шаг 5.47).
  */
 @Composable
 internal fun ScopePanel(
@@ -64,13 +66,15 @@ internal fun ScopePanel(
     onOnlyThis: () -> Unit,
     onFollowing: () -> Unit,
     onDismiss: () -> Unit,
+    only: String = TrainingFormat.onlyThis(date),
+    following: String = TrainingFormat.FOLLOWING,
 ) {
     val colors = PersonalkaTheme.colors
     Panel(title = title, onDismiss = onDismiss) {
         Text(question, style = MaterialTheme.typography.bodyLarge.tabular(), color = colors.text)
         Column(Modifier.fillMaxWidth().padding(top = Dimens.space2), verticalArrangement = Arrangement.spacedBy(Dimens.space2)) {
-            PrimaryButton(TrainingFormat.onlyThis(date), onOnlyThis, Modifier.fillMaxWidth())
-            OutlineButton(TrainingFormat.FOLLOWING, onFollowing, Modifier.fillMaxWidth())
+            PrimaryButton(only, onOnlyThis, Modifier.fillMaxWidth())
+            OutlineButton(following, onFollowing, Modifier.fillMaxWidth())
             TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth().heightIn(min = Dimens.button)) {
                 Text(back, style = MaterialTheme.typography.labelLarge, color = colors.text)
             }

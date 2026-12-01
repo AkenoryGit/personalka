@@ -1,6 +1,7 @@
 package com.akenory.personalka.ui.calendar
 
 import com.akenory.personalka.data.restrictions.RestrictionSaveResult
+import com.akenory.personalka.domain.restriction.BlockKind
 import com.akenory.personalka.domain.restriction.RestrictionFormRules
 import com.akenory.personalka.ui.theme.insetLevel
 import com.akenory.personalka.ui.theme.OnAurora
@@ -370,7 +371,7 @@ fun CalendarScreen(
             val repeating = stored.weekly || stored.monthly
             val answer = if (repeating && start.date != from) true else onlyThis
             if (repeating && answer == null) {
-                askKey = encodeAsk(ZONE_ASK + "$blockId$ZONE_ASK$minutes", start, from, ZoneFormat.scopeQuestion(draft.kind))
+                askKey = encodeAsk(ZONE_ASK + listOf(blockId, minutes, draft.kind.name).joinToString(ZONE_ASK), start, from, ZoneFormat.scopeQuestion(draft.kind))
                 return@launch
             }
             val result = if (repeating) calendar.restrictions.saveScoped(blockId, draft, from, answer == true) else calendar.restrictions.save(blockId, draft)
@@ -588,7 +589,7 @@ fun CalendarScreen(
                     },
                     onDelete = {
                         zoneKey = null
-                        zoneDeleteKey = zoneKeyOf(zone)
+                        if (zone.deletesAtOnce) deleteAtOnce(zone, calendar.restrictions, messages, scope) else zoneDeleteKey = zoneKeyOf(zone)
                     },
                 )
             }
@@ -599,25 +600,27 @@ fun CalendarScreen(
 
             val ask = askKey?.let(::decodeAsk)
             if (ask != null) {
+                // Дело, напоминание или запрет — своими словами (шаг 5.47): «Перенести напоминание?», «Только этот день».
+                val zoneAsk = zoneAskOf(ask.id)
                 ScopePanel(
-                    title = TrainingFormat.SCOPE_MOVE_TITLE,
+                    title = zoneAsk?.let { ZoneFormat.moveTitle(it.kind) } ?: TrainingFormat.SCOPE_MOVE_TITLE,
                     question = ask.question,
                     date = ask.date,
                     back = ZoneFormat.CONFLICT_CANCEL,
+                    only = if (zoneAsk != null) ZoneFormat.onlyThisDay(ask.date) else TrainingFormat.onlyThis(ask.date),
+                    following = if (zoneAsk != null) ZoneFormat.THIS_AND_FOLLOWING else TrainingFormat.FOLLOWING,
                     onOnlyThis = {
                         askKey = null
-                        if (ask.id.startsWith(ZONE_ASK)) {
-                            val (blockId, minutes) = ask.id.removePrefix(ZONE_ASK).split(ZONE_ASK)
-                            moveZone(blockId, ask.date, ask.start, minutes.toInt(), onlyThis = true)
+                        if (zoneAsk != null) {
+                            moveZone(zoneAsk.blockId, ask.date, ask.start, zoneAsk.minutes, onlyThis = true)
                         } else {
                             moveStored(ask.id, ask.start, confirmed = false, answer = EditScope.ONLY_THIS)
                         }
                     },
                     onFollowing = {
                         askKey = null
-                        if (ask.id.startsWith(ZONE_ASK)) {
-                            val (blockId, minutes) = ask.id.removePrefix(ZONE_ASK).split(ZONE_ASK)
-                            moveZone(blockId, ask.date, ask.start, minutes.toInt(), onlyThis = false)
+                        if (zoneAsk != null) {
+                            moveZone(zoneAsk.blockId, ask.date, ask.start, zoneAsk.minutes, onlyThis = false)
                         } else {
                             moveStored(ask.id, ask.start, confirmed = false, answer = EditScope.FOLLOWING)
                         }
@@ -658,8 +661,18 @@ private fun decodePending(text: String): PendingMove {
 /** Перенос тренировки серии, который ждёт ответа «Только эту / Эту и следующие». */
 private class AskMove(val id: String, val start: LocalDateTime, val date: LocalDate, val question: String)
 
-/** Вопрос о переносе дела или запрета, а не тренировки (шаг 5.25): «zone~id~минуты». */
+/** Вопрос о переносе дела или запрета, а не тренировки (шаг 5.25): «zone~id~минуты~вид». */
 private const val ZONE_ASK = "zone~"
+
+/** Перенос дела, напоминания или запрета, который ждёт ответа: вид записи — для слов окна (шаг 5.47). */
+private class ZoneAsk(val blockId: String, val minutes: Int, val kind: BlockKind)
+
+private fun zoneAskOf(id: String): ZoneAsk? {
+    if (!id.startsWith(ZONE_ASK)) return null
+    val parts = id.removePrefix(ZONE_ASK).split(ZONE_ASK)
+    val kind = BlockKind.entries.firstOrNull { it.name == parts.getOrNull(2) } ?: BlockKind.RESTRICTION
+    return ZoneAsk(parts[0], parts[1].toInt(), kind)
+}
 
 private fun encodeAsk(id: String, start: LocalDateTime, date: LocalDate, question: String): String =
     listOf(id, start.toString(), date.toString(), question).joinToString(ID_SEPARATOR)

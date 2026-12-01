@@ -20,11 +20,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import com.akenory.personalka.data.calendar.CalendarRepository
 import com.akenory.personalka.data.calendar.CalendarZone
+import com.akenory.personalka.data.restrictions.RestrictionRepository
+import com.akenory.personalka.data.restrictions.RestrictionUndo
 import com.akenory.personalka.data.training.CardResult
 import com.akenory.personalka.domain.calendar.ZoneKind
 import com.akenory.personalka.domain.format.DateFormat
 import com.akenory.personalka.domain.format.TrainingCardFormat
 import com.akenory.personalka.domain.format.ZoneFormat
+import com.akenory.personalka.domain.restriction.BlockKind
 import com.akenory.personalka.ui.components.MessageState
 import com.akenory.personalka.ui.components.OutlineButton
 import com.akenory.personalka.ui.components.Panel
@@ -50,9 +53,9 @@ internal const val ZONE_DELETE_FOLLOWING_TAG = "zone-delete-following"
  * «Удалить прошедшее дежурство?», только одно: оно уйдёт из зарплаты. В сверенном месяце сначала спрашивается
  * подтверждение правки, как у тренировки.
  *
- * Запрет: повторяющийся — «Только этот день — сб 31.10» (то же, что «Пропустить этот день», у сегодняшнего
- * и будущего дня) или «Этот и все следующие» (запрет действует до накануне); разовый — одно подтверждение.
- * После любого удаления — сообщение с «Отменить».
+ * Свой запрет, личное дело, напоминание — [BlockDeletePanel]: окно и сообщение называют то, что удаляют (шаг 5.47).
+ * Разовые дело и напоминание сюда не попадают — удаляются сразу ([deleteAtOnce]). После любого удаления — сообщение
+ * с «Отменить».
  */
 @Composable
 internal fun ZoneDelete(
@@ -124,32 +127,82 @@ internal fun ZoneDelete(
             }
         }
 
-        else -> Panel(title = ZoneFormat.RESTRICTION_DELETE_TITLE, onDismiss = onDismiss) {
-            Text(head, style = MaterialTheme.typography.bodyLarge.tabular(), color = PersonalkaTheme.colors.text)
-            zone.repeat?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = PersonalkaTheme.colors.textMuted) }
-            val restrictions = calendar.restrictions
-            val ending: () -> Unit = {
-                onDismiss()
-                scope.launch {
-                    val result = calendar.restrictions.endBefore(zone.id, zone.date) ?: return@launch
-                    messages.showUndo(result.first) { scope.launch { restrictions.undo(result.second) } }
-                }
-            }
-            if (zone.repeating) {
-                Choices(
-                    first = ZoneFormat.onlyThisDay(zone.date).takeIf { zone.date >= today },
-                    onFirst = {
-                        onDismiss()
-                        scope.launch { calendar.skipRestrictionDay(zone.id, zone.date) }
-                        messages.showUndo(ZoneFormat.skipped(zone.date)) { scope.launch { calendar.unskipRestrictionDay(zone.id, zone.date) } }
-                    },
-                    second = ZoneFormat.THIS_AND_FOLLOWING,
-                    onSecond = ending,
-                    onKeep = onDismiss,
-                )
-            } else {
-                PanelActions(primary = ZoneFormat.DELETE, onPrimary = ending, secondary = ZoneFormat.KEEP, onSecondary = onDismiss)
-            }
+        else -> BlockDeletePanel(
+            kind = zone.blockKind,
+            id = zone.blockId,
+            date = zone.date,
+            today = today,
+            repeating = zone.repeating,
+            text = head,
+            note = zone.repeat,
+            restrictions = calendar.restrictions,
+            messages = messages,
+            scope = scope,
+            onDone = onDismiss,
+            onDismiss = onDismiss,
+        )
+    }
+}
+
+/**
+ * Разовые личное дело и напоминание удаляются из окна сразу, без второго вопроса, с «Отменить» в сообщении — как кнопкой
+ * в форме (шаг 5.47). Повторяющимся нужен выбор «Только этот день / Этот и все следующие», запрету — подтверждение (5.3р).
+ */
+internal val CalendarZone.deletesAtOnce: Boolean
+    get() = !repeating && (kind == ZoneKind.PERSONAL || kind == ZoneKind.REMINDER)
+
+/** «Удалить» разового дела или напоминания: сразу, сообщение «Напоминание удалено» с «Отменить». */
+internal fun deleteAtOnce(zone: CalendarZone, restrictions: RestrictionRepository, messages: MessageState, scope: CoroutineScope) {
+    scope.launch {
+        val (message, undo) = restrictions.delete(zone.blockId) ?: return@launch
+        messages.showUndo(message) { scope.launch { restrictions.undo(undo) } }
+    }
+}
+
+/**
+ * Удаление своего запрета, личного дела или напоминания (шаги 5.3р, 5.47) — в окне календаря и внизу формы.
+ * Заголовок — по виду записи: «Удалить напоминание?». Повторяющееся — «Только этот день — вс 29.11» (у сегодняшнего
+ * и будущего дня: день пропускается), «Этот и все следующие» (действует до накануне), «Не удалять»; разовое —
+ * «Удалить» и «Не удалять». [text] — что удаляют («вс 29.11 · 20:00 Скинуть часы») или вопрос формы, [note] — повтор.
+ * После удаления — [onDone] и сообщение с «Отменить».
+ */
+@Composable
+internal fun BlockDeletePanel(
+    kind: BlockKind,
+    id: String,
+    date: LocalDate,
+    today: LocalDate,
+    repeating: Boolean,
+    text: String,
+    note: String?,
+    restrictions: RestrictionRepository,
+    messages: MessageState,
+    scope: CoroutineScope,
+    onDone: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    fun run(action: suspend () -> Pair<String, RestrictionUndo>?) {
+        scope.launch {
+            val result = action()
+            onDone()
+            val (message, undo) = result ?: return@launch
+            messages.showUndo(message) { scope.launch { restrictions.undo(undo) } }
+        }
+    }
+
+    Panel(title = ZoneFormat.deleteTitle(kind), onDismiss = onDismiss) {
+        Text(text, style = MaterialTheme.typography.bodyLarge.tabular(), color = PersonalkaTheme.colors.text)
+        note?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = PersonalkaTheme.colors.textMuted) }
+        if (repeating) {
+            Choices(
+                first = ZoneFormat.onlyThisDay(date).takeIf { date >= today },
+                onFirst = { run { restrictions.skipDay(id, date) } },
+                second = ZoneFormat.THIS_AND_FOLLOWING,
+                onSecond = { run { restrictions.endBefore(id, date) } },
+                onKeep = onDismiss,
+            )
+        } else {
+            PanelActions(primary = ZoneFormat.DELETE, onPrimary = { run { restrictions.delete(id) } }, secondary = ZoneFormat.KEEP, onSecondary = onDismiss)
         }
     }
 }

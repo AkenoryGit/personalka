@@ -132,6 +132,10 @@ class RestrictionFormTest {
         assertTrue(RestrictionFormRules.asksScope(stored, moved, day))
         assertTrue(!RestrictionFormRules.asksScope(stored, stored, day))
         assertTrue(!RestrictionFormRules.asksScope(stored, moved, null))
+        // Шаг 5.47: «Удалить» повторяющегося из календаря спрашивает и без правок; из списка в настройках (дня нет) — нет.
+        assertTrue(RestrictionFormRules.asksDeleteScope(stored, day))
+        assertTrue(!RestrictionFormRules.asksDeleteScope(stored, null))
+        assertTrue(!RestrictionFormRules.asksDeleteScope(stored.copy(weekly = false, weekdays = emptySet()), day))
         // Только этот день: у прежнего 22.10 пропущен, новое — разовое 22.10 в 19:00.
         val (kept, one) = RestrictionFormRules.scoped(before, moved, day, onlyThis = true)
         assertEquals(setOf(day), kept?.skipDates)
