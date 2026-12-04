@@ -367,6 +367,9 @@ class CalendarRepository(
     /** Форма запрета (5.5): свои запреты, «Удалить запрет» и «Отменить». */
     val restrictions: RestrictionRepository = RestrictionRepository(db, clock)
 
+    /** Поиск по календарю и «Мои дела» (5.3, шаг 5.48а). */
+    val search: CalendarSearchRepository = CalendarSearchRepository(db)
+
     /** Свободные слоты (4.13, 5.13). */
     val slots: FreeSlotRepository = FreeSlotRepository(db)
 
