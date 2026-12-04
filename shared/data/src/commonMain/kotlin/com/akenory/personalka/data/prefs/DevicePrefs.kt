@@ -32,6 +32,9 @@ interface DevicePrefs {
         /** Деньги по дням в календаре (шаг 5.10г); по умолчанию — да. */
         const val CALENDAR_SHOW_MONEY = "calendar.showMoney"
 
+        /** Чип экрана поиска по календарю (`SearchFilter.code`, шаг 5.48б); нет — «Всё». */
+        const val CALENDAR_SEARCH_FILTER = "calendar.search.filter"
+
         /** Тема приложения (`AppTheme.code`, шаг 5.33); нет — как в телефоне. */
         const val APP_THEME = "app.theme"
     }

@@ -154,6 +154,8 @@ fun App(
         var card by rememberSaveable { mutableStateOf<String?>(null) }
         // Карточка, открытая с «Главной» (5.2), — своя: календарь её не показывает.
         var homeCard by rememberSaveable { mutableStateOf<String?>(null) }
+        // Поиск по календарю (шаг 5.48б): «Назад» закрывает сначала карточку, потом поиск.
+        var calendarSearch by rememberSaveable { mutableStateOf(false) }
         // Открытый дневник (5.7) — поверх всего: его открывают карточка, «Ближайшая» и «Нужно сделать».
         var diary by rememberSaveable { mutableStateOf<String?>(null) }
         // День, который «Главная» попросила открыть в «Календаре».
@@ -446,6 +448,7 @@ fun App(
                 false -> FirstRun(settings, backHandler, onDone = { tourGo(TourStop.CALENDAR) }, account, sync?.repository, clock)
                 true -> CompositionLocalProvider(LocalTour provides tour, LocalShareText provides shareText) {
                     backHandler(shell.canGoBack) { shell.back() }
+                    backHandler(calendarSearch && shell.section == Section.CALENDAR) { calendarSearch = false }
                     backHandler(card != null && shell.section == Section.CALENDAR) { card = null }
                     backHandler(homeCard != null && shell.section == Section.HOME) { homeCard = null }
                     // «Назад» при открытой форме закрывает форму, а не экран под ней.
@@ -456,10 +459,12 @@ fun App(
                         messages = messages,
                         todoCount = todos.size,
                         onNewTraining = { form = TrainingFormKey.new() },
-                        hideFab = card != null && shell.section == Section.CALENDAR || homeCard != null && shell.section == Section.HOME,
+                        hideFab = (card != null || calendarSearch) && shell.section == Section.CALENDAR || homeCard != null && shell.section == Section.HOME,
                         immersive = when (shell.section) {
                             Section.MORE -> shell.top(Section.MORE).let { SettingsRoute.isForm(it) || GroupRoute.isForm(it) || CompetitionRoute.isForm(it) }
                             Section.CLIENTS -> ClientRoute.isForm(shell.top(Section.CLIENTS))
+                            // Экран поиска по календарю — без нижней панели (макет `search/`).
+                            Section.CALENDAR -> calendarSearch
                             else -> false
                         },
                     ) { section ->
@@ -495,10 +500,13 @@ fun App(
                                 calendarDay = date?.toString()
                                 if (date != null) {
                                     card = null
+                                    calendarSearch = false
                                     shell.select(Section.CALENDAR)
                                 }
                             },
                             onDiary = { diary = it },
+                            calendarSearch = calendarSearch,
+                            onCalendarSearch = { calendarSearch = it },
                             followup = followup,
                             clientList = clientList,
                             reminders = reminders,

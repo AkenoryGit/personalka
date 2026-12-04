@@ -1,5 +1,6 @@
 package com.akenory.personalka.ui.calendar
 
+import com.akenory.personalka.domain.format.CalendarSearchFormat
 import com.akenory.personalka.ui.components.RaisedIconButton
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.akenory.personalka.ui.theme.raised
@@ -78,6 +79,7 @@ const val CALENDAR_PLACE_TAG = "calendar-place"
 const val CALENDAR_MONTH_TAG = "calendar-month"
 const val CALENDAR_SLOTS_TAG = "calendar-slots"
 const val CALENDAR_MONEY_TOGGLE_TAG = "calendar-money-toggle"
+const val CALENDAR_SEARCH_BUTTON_TAG = "calendar-search-button"
 
 /** Пункт меню вида: показ отменённых (ТЗ 5.3) — на этом телефоне, по умолчанию включён. */
 internal const val SHOW_CANCELLED = "Показывать отменённые"
@@ -136,6 +138,7 @@ internal fun CalendarHeader(
     onPlace: (CalendarPlace?) -> Unit,
     onPick: (LocalDate) -> Unit,
     onSlots: (() -> Unit)? = null,
+    onSearch: (() -> Unit)? = null,
     showMoney: Boolean? = null,
     onShowMoney: (Boolean) -> Unit = {},
 ) {
@@ -184,6 +187,8 @@ internal fun CalendarHeader(
                 places.forEach { p -> ChoiceChip(p.shortName, place?.id == p.id, onClick = { onPlace(p) }) }
             }
         }
+        // Поиск и «Мои дела» (шаг 5.48б): лупа рядом с «Сегодня».
+        if (onSearch != null) RaisedIconButton(PIcons.Search, CalendarSearchFormat.SEARCH, onSearch, Modifier.testTag(CALENDAR_SEARCH_BUTTON_TAG))
         RaisedIconButton(PIcons.Today, TODAY_LABEL, onToday)
         HeaderMenu(CalendarFormat.view(view), CALENDAR_VIEW_TAG) { close ->
             views.forEach { option ->

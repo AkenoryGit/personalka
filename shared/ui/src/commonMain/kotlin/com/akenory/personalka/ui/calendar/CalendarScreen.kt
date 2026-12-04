@@ -7,7 +7,11 @@ import com.akenory.personalka.ui.theme.insetLevel
 import com.akenory.personalka.ui.theme.OnAurora
 import com.akenory.personalka.ui.theme.AuroraBrush
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.width
+import com.akenory.personalka.domain.calendar.SearchHit
+import kotlinx.coroutines.delay
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -181,6 +185,8 @@ fun CalendarScreen(
     onDiary: (String) -> Unit = {},
     onSlots: (() -> Unit)? = null,
     salary: SalaryRepository? = null,
+    search: Boolean = false,
+    onSearch: (Boolean) -> Unit = {},
 ) {
     val onOpen: (CalendarTraining) -> Unit = { training -> onCard(TrainingCardKey.card(training.id)) }
     val today = now.date
@@ -203,6 +209,23 @@ fun CalendarScreen(
     var menuId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingKey by rememberSaveable { mutableStateOf<String?>(null) }
     var askKey by rememberSaveable { mutableStateOf<String?>(null) }
+    // Поиск (шаг 5.48б): слово, подгрузка и прокрутка — выше ветки сложенного и разложенного, сложение их не сбрасывает.
+    val searchState = rememberSaveable(saver = SearchState.Saver) { SearchState() }
+    val searchList = rememberLazyListState()
+    // Последняя нажатая строка остаётся: погасший блок не рисуется, а повторное нажатие мигает снова ([flashes]).
+    var flash by remember { mutableStateOf<GridFlash?>(null) }
+    var flashes by remember { mutableIntStateOf(0) }
+    val flashAlpha = remember { Animatable(0f) }
+    LaunchedEffect(flashes) {
+        if (flash == null) return@LaunchedEffect
+        // Блок коротко мигает дважды; на сложенном — когда календарь уже открылся вместо поиска.
+        flashAlpha.snapTo(0f)
+        delay(FLASH_DELAY_MS)
+        repeat(2) {
+            flashAlpha.animateTo(1f, tween(FLASH_IN_MS))
+            flashAlpha.animateTo(0f, tween(FLASH_OUT_MS))
+        }
+    }
 
     val work by remember(calendar) { calendar.workHours }.collectAsState(initial = WorkHours())
     // Время вне рабочего графика (шаг 5.10д) — приглушённый фон сетки.
@@ -279,6 +302,24 @@ fun CalendarScreen(
         pickedPage = pageOf(date)
         pager.requestScrollToPage(pickedPage)
         select(CalendarView.Day)
+    }
+    /**
+     * Строка поиска (ТЗ 5.3, шаг 5.48б): её день во всех видах сразу, сетка — на её времени, блок мигает. На сложенном —
+     * вид «День» вместо поиска; на разложенном поиск остаётся слева, день — справа в текущем виде.
+     */
+    fun openHit(hit: SearchHit) {
+        pickedPage = pageOf(hit.date)
+        pager.requestScrollToPage(pickedPage)
+        months.requestScrollToPage(MonthRules.page(hit.date))
+        agenda.jump(hit.date)
+        agendaList.requestScrollToItem(0)
+        grid.show(hit.start)
+        flash = GridFlash(hit.date, hit.id, hit.start, hit.end)
+        flashes++
+        if (!wide) {
+            if (view != CalendarView.Day) select(CalendarView.Day)
+            onSearch(false)
+        }
     }
     // «Ещё сегодня» и «Завтра» с «Главной»: день выбран во всех видах сразу — с какого бы ни открылся календарь.
     LaunchedEffect(goTo) {
@@ -408,7 +449,21 @@ fun CalendarScreen(
         onCopy = { id -> scope.launch { if (calendar.copy(id)) messages.show(COPIED) } },
         onDiary = onDiary,
     ) {
-        Box(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxSize()) {
+        if (search) {
+            CalendarSearchPane(
+                search = calendar.search,
+                prefs = prefs,
+                state = searchState,
+                list = searchList,
+                today = today,
+                showCancelled = showCancelled,
+                onBack = { onSearch(false) },
+                onOpen = ::openHit,
+                modifier = if (wide) Modifier.width(SEARCH_PANE_WIDTH).fillMaxHeight() else Modifier.fillMaxSize(),
+            )
+        }
+        if (!search || wide) Box(Modifier.weight(1f).fillMaxHeight()) {
             Column(Modifier.fillMaxSize()) {
                 CalendarHeader(
                     month = if (view == CalendarView.Month) MonthRules.firstOf(months.currentPage) else day,
@@ -432,6 +487,7 @@ fun CalendarScreen(
                     onPlace = { placeId = it?.id },
                     onPick = { date -> go(date, animate = false) },
                     onSlots = onSlots,
+                    onSearch = { onSearch(true) },
                     showMoney = if (salary != null) showMoney else null,
                     onShowMoney = { show ->
                         showMoney = show
@@ -540,6 +596,8 @@ fun CalendarScreen(
                     onZoneMove = { zone, start -> moveZone(zone.blockId, zone.date, start, zone.end - zone.start, onlyThis = null) },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     offHours = offHours,
+                    flash = flash,
+                    flashAlpha = { flashAlpha.value },
                 )
             }
 
@@ -641,8 +699,17 @@ fun CalendarScreen(
                 )
             }
         }
+        }
     }
 }
+
+/** Ширина списка поиска на разложенном Fold: день — справа. */
+private val SEARCH_PANE_WIDTH = 380.dp
+
+/** Мигание блока после нажатия на строку поиска: пауза, вспышка и угасание, дважды. */
+private const val FLASH_DELAY_MS = 250L
+private const val FLASH_IN_MS = 180
+private const val FLASH_OUT_MS = 420
 
 /** Загруженные дни: с [from] по [to] не включая. */
 private data class DayRange(val from: LocalDate, val to: LocalDate)

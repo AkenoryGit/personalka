@@ -296,6 +296,11 @@ class DayGridState(top: Float, hourDp: Float) {
         top = CalendarGrid.openTop(now)
     }
 
+    /** Строка поиска (шаг 5.48б): [minute] суток — на час ниже верха, как «сейчас». */
+    fun show(minute: Int) {
+        top = CalendarGrid.openTop(LocalTime(minute / 60, minute % 60))
+    }
+
     companion object {
         val Saver: Saver<DayGridState, Any> = Saver(
             save = { arrayListOf(it.top, it.hourDp) },
@@ -359,6 +364,8 @@ internal fun DayGrid(
     onZoneMove: (CalendarZone, LocalDateTime) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
     offHours: (LocalDate) -> List<IntRange> = { emptyList() },
+    flash: GridFlash? = null,
+    flashAlpha: () -> Float = { 0f },
 ) {
     val colors = PersonalkaTheme.colors
     val density = LocalDensity.current.density
@@ -592,6 +599,8 @@ internal fun DayGrid(
                         onOpen = onOpen,
                         onMore = onMore,
                         onZone = onZone,
+                        flash = flash?.takeIf { it.date == date },
+                        flashAlpha = flashAlpha,
                     )
                 }
                 DragLayer(drag, target, grid, hours, heightDp, columnWidth, columns, ::columnStart)
@@ -1013,6 +1022,8 @@ private fun DayColumn(
     onOpen: (CalendarTraining) -> Unit,
     onMore: (List<CalendarTraining>) -> Unit,
     onZone: (CalendarZone) -> Unit,
+    flash: GridFlash? = null,
+    flashAlpha: () -> Float = { 0f },
 ) {
     val colors = PersonalkaTheme.colors
     val measurer = rememberTextMeasurer()
@@ -1068,6 +1079,7 @@ private fun DayColumn(
                 }
                 .semantics {
                     calendarBlocks = day
+                    if (flash != null) calendarFlash = flash.id
                     contentDescription = DateFormat.short(date) +
                         day.zones.joinToString("") { zone -> zoneById[zone.kind to zone.id]?.let { "; ${it.title}: ${it.text}" }.orEmpty() } +
                         day.blocks.joinToString("") { "; " + it.lines.joinToString(", ") }
@@ -1105,6 +1117,7 @@ private fun DayColumn(
                 if (block.id == selectedId) drawSelected(block, colors)
             }
             day.more.forEach { drawMore(it, measurer, styles.more, colors) }
+            if (flash != null) drawFlash(flash, day, hours, hourDp, flashAlpha(), colors)
             if (date == now.date) drawNow(hours, hourDp, now, colors)
         }
         // Знакомство (5.18): рамка вокруг пустого часа — сегодня или, если сегодня места нет, завтра с начала дня.
@@ -1162,6 +1175,44 @@ private class BadgeIcons(
     val reminder: Painter,
     val car: Painter,
 )
+
+/**
+ * Что мигает после нажатия на строку поиска (шаг 5.48б): тренировка, дело или напоминание [id] в день [date], минуты
+ * суток [start]–[end] — по ним мигает полоса, если блока с этим id в колонке нет (напоминание, запрет).
+ */
+@Immutable
+data class GridFlash(val date: LocalDate, val id: String, val start: Int, val end: Int)
+
+val CalendarFlash = SemanticsPropertyKey<String>("CalendarFlash")
+var SemanticsPropertyReceiver.calendarFlash by CalendarFlash
+
+/** Обводка и лёгкая заливка «Сиянием» поверх блока; [alpha] 0 — не видно. */
+private fun DrawScope.drawFlash(flash: GridFlash, day: DayBlocks, hours: GridHours, hourDp: Float, alpha: Float, colors: PersonalkaColors) {
+    if (alpha <= 0f) return
+    val block = day.blocks.firstOrNull { it.id == flash.id }
+    val zone = day.zoneBlocks.firstOrNull { it.id == flash.id }
+    val area = when {
+        block != null -> Rect(block.x.dp.toPx(), block.y.dp.toPx(), (block.x + block.width).dp.toPx(), (block.y + block.height).dp.toPx())
+        zone != null -> Rect(zone.x.dp.toPx(), zone.y.dp.toPx(), (zone.x + zone.width).dp.toPx(), (zone.y + zone.height).dp.toPx())
+        else -> {
+            val top = (flash.start - hours.startMinute) * hourDp / 60f
+            val bottom = maxOf((flash.end - hours.startMinute) * hourDp / 60f, top + 24f)
+            Rect(Dimens.blockInset.toPx(), top.dp.toPx(), size.width - Dimens.blockInset.toPx() / 2, bottom.dp.toPx())
+        }
+    }
+    val corner = CornerRadius(BLOCK_RADIUS.toPx())
+    drawRoundRect(color = colors.primary.copy(alpha = 0.22f * alpha), topLeft = area.topLeft, size = area.size, cornerRadius = corner)
+    val stroke = FLASH_STROKE.toPx()
+    drawRoundRect(
+        color = colors.primary.copy(alpha = alpha),
+        topLeft = Offset(area.left + stroke / 2, area.top + stroke / 2),
+        size = Size(area.width - stroke, area.height - stroke),
+        cornerRadius = corner,
+        style = Stroke(width = stroke),
+    )
+}
+
+private val FLASH_STROKE = 3.dp
 
 /** Значок того, что под тренировкой (шаг 5.27): запрет — красный «нельзя», дело, напоминание, дорога. */
 private fun underIcon(kind: ZoneKind, icons: BadgeIcons, colors: PersonalkaColors): Pair<Painter, Color> = when (kind) {

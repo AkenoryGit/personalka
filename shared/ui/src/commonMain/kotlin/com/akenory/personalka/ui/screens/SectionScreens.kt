@@ -135,6 +135,7 @@ import kotlinx.datetime.yearMonth
  *   с «Главной», [onHomeCard] — открыть или закрыть её.
  * @param calendarDay день, который «Главная» попросила открыть в «Календаре»; [onCalendarDay] — открыть его
  *   (раздел «Календарь» переключается) или `null` — день открыт.
+ * @param calendarSearch открыт поиск по календарю (шаг 5.48б); [onCalendarSearch] — открыть или закрыть его.
  * @param onDiary открыть дневник тренировки (шаг 2.1) — экран поверх приложения.
  * @param followup «Без записи» (шаг 2.4) для «Клиентов»; [clientList] — поиск и фильтр их списка: пункт «Главной»
  *   открывает «Без записи»; [voice] — голосовой ввод в заметке листа ожидания.
@@ -170,6 +171,8 @@ fun SectionScreen(
     onHomeCard: (String?) -> Unit = {},
     calendarDay: LocalDate? = null,
     onCalendarDay: (LocalDate?) -> Unit = {},
+    calendarSearch: Boolean = false,
+    onCalendarSearch: (Boolean) -> Unit = {},
     onDiary: (String) -> Unit = {},
     followup: Followup = Followup.EMPTY,
     clientList: ClientListState = rememberClientListState(),
@@ -302,6 +305,8 @@ fun SectionScreen(
                 onDiary = onDiary,
                 onSlots = { openSlots(SlotsRoute.ROOT) },
                 salary = settings.months.takeIf { salaryReady },
+                search = calendarSearch,
+                onSearch = onCalendarSearch,
             )
         }
         Section.CLIENTS -> ClientsScreen(shell, clients, calendar.forms, messages, scope, now, onForm, followup, clientList, voice, waiting, cabinets?.takeIf { cabinetsOn }, onFindTime = { id ->

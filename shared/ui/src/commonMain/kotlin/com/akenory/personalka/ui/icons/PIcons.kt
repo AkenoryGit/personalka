@@ -47,6 +47,12 @@ object PIcons {
     /** Кнопка с выпадающим списком: вид и места в шапке календаря. */
     val ArrowDropDown: ImageVector by lazy { symbol("arrow_drop_down", "M480-360 280-560h400L480-360Z") }
 
+    /** «Прошло» раскрыто (шаг 5.48б). */
+    val ArrowDropUp: ImageVector by lazy { symbol("arrow_drop_up", "m280-400 200-200 200 200H280Z") }
+
+    /** Повторяется: дело и напоминание в поиске (шаг 5.48б). */
+    val Repeat: ImageVector by lazy { symbol("repeat", "M280-80 120-240l160-160 56 58-62 62h406v-160h80v240H274l62 62-56 58Zm-80-440v-240h486l-62-62 56-58 160 160-160 160-56-58 62-62H280v160h-80Z") }
+
     /** строка ведёт дальше. */
     val ChevronRight: ImageVector by lazy { symbol("chevron_right", "M504-480 320-664l56-56 240 240-240 240-56-56 184-184Z") }
 
