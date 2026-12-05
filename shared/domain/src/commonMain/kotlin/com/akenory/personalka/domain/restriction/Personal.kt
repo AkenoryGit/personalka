@@ -7,6 +7,7 @@ import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
+import kotlinx.datetime.minus
 import kotlinx.datetime.plus
 
 // Рабочий график (шаг 5.10д), личные дела и напоминания (шаги 5.10е, 5.10ж) — просьба Дмитрия 18.11.2026.
@@ -105,6 +106,21 @@ data class PersonalAlert(
     val key: String get() = "personal-$id-$date"
 }
 
+/** Неотмеченное напоминание в день [date] (шаг 5.49а): «Нужно сделать», точка в календаре. */
+data class OverdueReminder(
+    val id: String,
+    val date: LocalDate,
+    val start: LocalDateTime,
+    val title: String,
+    val note: String = "",
+) {
+    /** Ключ строки в списке. */
+    val key: String get() = "$id/$date"
+}
+
+/** «Перенести» у напоминания (шаг 5.49а). */
+enum class PostponeChoice { HOUR, TOMORROW }
+
 object PersonalRules {
     /** Дорога до и после дела (шаг 5.10е): нет, 15 и 30 минут, час, полтора. */
     val TRAVELS: List<Int> = listOf(0, 15, 30, 60, 90)
@@ -163,7 +179,7 @@ object PersonalRules {
         val out = mutableListOf<PersonalAlert>()
         var date = from
         while (date <= to) {
-            blocks.filter { it.personal && it.notifyMinutes != null && RestrictionRules.occursOn(it, date) }.forEach { r ->
+            blocks.filter { it.personal && it.notifyMinutes != null && date !in it.doneDates && RestrictionRules.occursOn(it, date) }.forEach { r ->
                 val start = LocalDateTime(date, r.startTime)
                 val leave = if (r.kind == BlockKind.PERSONAL) r.travelMinutes else 0
                 val at = ClubTime.plusMinutes(start, -(leave + (r.notifyMinutes ?: 0)))
@@ -172,6 +188,54 @@ object PersonalRules {
             date = date.plus(1, DateTimeUnit.DAY)
         }
         return out.sortedBy { it.at }
+    }
+
+    /** Через сколько минут после своего времени неотмеченное напоминание попадает в «Нужно сделать» (шаг 5.49а). */
+    const val OVERDUE_AFTER = 60
+
+    /** Насколько назад ищутся неотмеченные напоминания: старше — уже не дело, а история. */
+    const val OVERDUE_DAYS = 14
+
+    /**
+     * Напоминания без отметки (шаг 5.49а): прошло [OVERDUE_AFTER] минут с их времени, а «Сделано» не нажато. Каждый
+     * день повторяющегося — отдельно. Не раньше [from] (день обновления до шага: старые напоминания до него — история)
+     * и не дальше [OVERDUE_DAYS] дней назад. Самое давнее — первым.
+     */
+    fun overdue(blocks: List<Restriction>, now: LocalDateTime, from: LocalDate? = null): List<OverdueReminder> {
+        val reminders = blocks.filter { it.kind == BlockKind.REMINDER }
+        if (reminders.isEmpty()) return emptyList()
+        val earliest = now.date.minus(OVERDUE_DAYS, DateTimeUnit.DAY).let { if (from != null && from > it) from else it }
+        val out = mutableListOf<OverdueReminder>()
+        var date = earliest
+        while (date <= now.date) {
+            reminders.forEach { r ->
+                if (date in r.doneDates || !RestrictionRules.occursOn(r, date)) return@forEach
+                val start = LocalDateTime(date, r.startTime)
+                if (ClubTime.plusMinutes(start, OVERDUE_AFTER) <= now) out += OverdueReminder(r.id, date, start, r.reason, r.note)
+            }
+            date = date.plus(1, DateTimeUnit.DAY)
+        }
+        return out.sortedWith(compareBy({ it.start }, { it.id }))
+    }
+
+    /** Дни календаря, где есть напоминания без отметки: на них — точка (шаг 5.49а). */
+    fun overdueDays(list: List<OverdueReminder>): Set<LocalDate> = list.map { it.date }.toSet()
+
+    /**
+     * Когда будет перенесённое напоминание (шаг 5.49а): «Через час» — от [now], до 5 минут вверх, но не дальше
+     * сегодняшней полуночи; «Завтра в это время» — завтра (от сегодня, не от дня напоминания) в его же время.
+     */
+    fun postponeTo(choice: PostponeChoice, start: LocalDateTime, now: LocalDateTime): LocalDateTime = when (choice) {
+        PostponeChoice.HOUR -> {
+            val minute = now.time.hour * 60 + now.time.minute + 60
+            val rounded = ((minute + 4) / 5) * 5
+            if (rounded >= ClubTime.MINUTES_PER_DAY) {
+                LocalDateTime(now.date.plus(1, DateTimeUnit.DAY), LocalTime((rounded - ClubTime.MINUTES_PER_DAY) / 60, (rounded - ClubTime.MINUTES_PER_DAY) % 60))
+            } else {
+                LocalDateTime(now.date, LocalTime(rounded / 60, rounded % 60))
+            }
+        }
+        PostponeChoice.TOMORROW -> LocalDateTime(now.date.plus(1, DateTimeUnit.DAY), start.time)
     }
 
     /** «1 ч», «30 мин», «1,5 ч». */

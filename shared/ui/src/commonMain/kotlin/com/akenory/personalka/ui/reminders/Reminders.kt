@@ -10,6 +10,7 @@ import com.akenory.personalka.data.reminders.DiaryPrefs
 import com.akenory.personalka.data.training.MissingDiary
 import com.akenory.personalka.domain.ClubTime
 import com.akenory.personalka.domain.format.PersonalFormat
+import com.akenory.personalka.domain.restriction.BlockKind
 import com.akenory.personalka.domain.format.ReminderFormat
 import com.akenory.personalka.domain.home.HomeRules
 import com.akenory.personalka.domain.money.AdvanceState
@@ -47,6 +48,8 @@ data class Notice(
     val diary: AppLink? = null,
     /** Личное (шаг 5.10ж): кнопки «Готово» и «Через 10 мин». */
     val snooze: Boolean = false,
+    /** Напоминание (шаг 5.49б): «id/день» — кнопка «Сделано» отмечает его ([Reminders.markDone]); у дела `null`. */
+    val mark: String? = null,
 )
 
 /** Что показать сейчас и когда проверить в следующий раз; `null` — напоминания выключены, будильник не нужен. */
@@ -167,6 +170,7 @@ class Reminders(
                         spt = calendar.cards.spt.waiting(now.date).first().filter { it.remind },
                         advance = advance,
                         notices = calendar.settings.notices(now.date).first(),
+                        reminders = calendar.restrictions.overdue(now).first(),
                     )
                     if (todos.isEmpty()) {
                         null
@@ -195,10 +199,23 @@ class Reminders(
                     Notice(t.id, NoticeChannel.INSTANT, t.title, ReminderFormat.instantGroup(t.start, t.slot().end), AppLink.Card(t.id))
                 }
                 is Reminder.Personal -> reminder.alert.let { a ->
-                    Notice(a.key, NoticeChannel.PERSONAL, a.title, PersonalFormat.alertText(a.at, a.start, a.travelMinutes), AppLink.Home, snooze = true)
+                    Notice(
+                        a.key, NoticeChannel.PERSONAL, a.title, PersonalFormat.alertText(a.at, a.start, a.travelMinutes), AppLink.Home, snooze = true,
+                        mark = if (a.kind == BlockKind.REMINDER) "${a.id}/${a.date}" else null,
+                    )
                 }
             }
         }
+    }
+
+    /**
+     * «Сделано» в уведомлении напоминания (шаг 5.49б): [mark] — [Notice.mark]. `false` — напоминания уже нет или
+     * отметка уже стоит.
+     */
+    suspend fun markDone(mark: String): Boolean {
+        val id = mark.substringBeforeLast('/')
+        val date = runCatching { LocalDate.parse(mark.substringAfterLast('/')) }.getOrNull() ?: return false
+        return calendar.restrictions.markDone(id, date, done = true) != null
     }
 
     /**

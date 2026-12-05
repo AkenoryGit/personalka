@@ -44,6 +44,11 @@ import com.akenory.personalka.domain.format.SptFormat
 import com.akenory.personalka.domain.format.TodoListFormat
 import com.akenory.personalka.domain.home.HomeRules
 import com.akenory.personalka.domain.home.TodoKind
+import com.akenory.personalka.domain.format.PersonalFormat
+import com.akenory.personalka.domain.restriction.OverdueReminder
+import com.akenory.personalka.domain.restriction.PersonalRules
+import com.akenory.personalka.domain.restriction.PostponeChoice
+import com.akenory.personalka.ui.icons.PIcons
 import com.akenory.personalka.domain.money.SptRules
 import com.akenory.personalka.ui.clients.CallButton
 import com.akenory.personalka.ui.clients.FollowupCard
@@ -75,6 +80,7 @@ internal fun sptDeclineTag(clientId: String) = "todo-spt-decline-$clientId"
 /** Пункты «Нужно сделать», которые открывают своё окно со списком (шаг 3.16), а не экран. */
 internal val PANEL_KINDS = setOf(
     TodoKind.CONFIRM_VISIT,
+    TodoKind.REMINDERS,
     TodoKind.UNMARKED_GROUPS,
     TodoKind.NO_DIARY,
     TodoKind.NOT_BOOKED,
@@ -84,6 +90,9 @@ internal val PANEL_KINDS = setOf(
 )
 
 internal fun todoFillTag(id: String) = "todo-fill-$id"
+internal fun todoReminderDoneTag(key: String) = "todo-reminder-done-$key"
+internal fun todoReminderPostponeTag(key: String) = "todo-reminder-postpone-$key"
+internal fun todoReminderLaterTag(key: String, choice: PostponeChoice) = "todo-reminder-${choice.name.lowercase()}-$key"
 internal fun todoMarkTag(id: String) = "todo-mark-$id"
 internal fun todoOpenCardTag(clientId: String) = "todo-open-card-$clientId"
 internal fun todoConsentDoneTag(clientId: String) = "todo-consent-done-$clientId"
@@ -115,6 +124,29 @@ internal fun TodoListPanel(
     onConsentDone: ((ConsentDue, Boolean) -> Unit)? = null,
 ) {
     when (kind) {
+        TodoKind.REMINDERS -> {
+            val list by remember(calendar, now) { calendar.restrictions.overdue(now) }.collectAsState(initial = null)
+            ListPanel(kind, title, PersonalFormat.OVERDUE_WHY, list, onClose) { items ->
+                ReminderRows(
+                    items, now,
+                    onDone = { r ->
+                        scope.launch {
+                            calendar.restrictions.markDone(r.id, r.date)?.let { (message, undo) ->
+                                messages.showUndo(message) { scope.launch { calendar.restrictions.undo(undo) } }
+                            }
+                        }
+                    },
+                    onPostpone = { r, choice ->
+                        val to = PersonalRules.postponeTo(choice, r.start, now)
+                        scope.launch {
+                            calendar.restrictions.postpone(r.id, r.date, to)?.let { (message, undo) ->
+                                messages.showUndo(message) { scope.launch { calendar.restrictions.undo(undo) } }
+                            }
+                        }
+                    },
+                )
+            }
+        }
         TodoKind.UNMARKED_GROUPS -> {
             val byId = trainings.associateBy { it.id }
             val list = HomeRules.unmarkedGroups(trainings.map { it.slot() }, now).mapNotNull { byId[it.id] }
@@ -311,6 +343,43 @@ private fun TrainingRows(
             Column(Modifier.fillMaxWidth().padding(horizontal = Dimens.space3, vertical = Dimens.space3)) {
                 NameLine(title, TodoListFormat.at(start, now.date)) { onAction(id) }
                 SecondaryButton(action, { onAction(id) }, Modifier.padding(top = Dimens.space2).testTag(tag(id)))
+            }
+        }
+    }
+}
+
+/**
+ * Напоминания без отметки (шаг 5.49б): название, когда было, заметка; «Сделано» и «Перенести» — вместо него «Через час»
+ * и «Завтра в это время». Отмеченное или перенесённое уходит из списка.
+ */
+@Composable
+private fun ReminderRows(
+    rows: List<OverdueReminder>,
+    now: LocalDateTime,
+    onDone: (OverdueReminder) -> Unit,
+    onPostpone: (OverdueReminder, PostponeChoice) -> Unit,
+) {
+    var postponing by rememberSaveable { mutableStateOf<String?>(null) }
+    BorderedList {
+        rows.forEachIndexed { index, r ->
+            if (index > 0) RowDivider(start = 0.dp)
+            Column(Modifier.fillMaxWidth().padding(horizontal = Dimens.space3, vertical = Dimens.space3)) {
+                NameLine(r.title, TodoListFormat.at(r.start, now.date)) {}
+                if (r.note.isNotEmpty()) Muted(r.note)
+                Row(Modifier.padding(top = Dimens.space2), horizontalArrangement = Arrangement.spacedBy(Dimens.space2)) {
+                    if (postponing == r.key) {
+                        PostponeChoice.entries.forEach { choice ->
+                            SecondaryButton(
+                                if (choice == PostponeChoice.HOUR) PersonalFormat.POSTPONE_HOUR else PersonalFormat.POSTPONE_TOMORROW,
+                                { postponing = null; onPostpone(r, choice) },
+                                Modifier.testTag(todoReminderLaterTag(r.key, choice)),
+                            )
+                        }
+                    } else {
+                        SecondaryButton(PersonalFormat.MARK_DONE, { onDone(r) }, Modifier.testTag(todoReminderDoneTag(r.key)), icon = PIcons.Check)
+                        SecondaryButton(PersonalFormat.POSTPONE, { postponing = r.key }, Modifier.testTag(todoReminderPostponeTag(r.key)))
+                    }
+                }
             }
         }
     }

@@ -92,6 +92,37 @@ object PersonalFormat {
     fun taskText(title: String, startMinute: Int, endMinute: Int, travel: Int): String =
         "$title " + DateFormat.timeRange(startMinute, endMinute) + if (travel > 0) DOT + travelLabel(travel) else ""
 
+    // --- Отметки напоминаний (шаг 5.49а) ---
+    const val NOTE = "Заметка"
+    const val NOTE_PLACEHOLDER = "Что важно не забыть"
+    const val MARK_DONE = "Сделано"
+    const val MARK_UNDONE = "Не сделано"
+    const val POSTPONE = "Перенести"
+    const val POSTPONE_HOUR = "Через час"
+    const val POSTPONE_TOMORROW = "Завтра в это время"
+    const val DONE_LABEL = "сделано"
+    const val CHECK = "✓ "
+    const val OVERDUE_TODO = "Напоминания без отметки"
+    const val OVERDUE_WHY = "Прошёл час, а «Сделано» не нажато. Отметьте или перенесите."
+
+    /** Сообщение после отметки. */
+    fun marked(done: Boolean): String = if (done) "Отмечено: сделано" else "Отметка снята"
+
+    /** «Перенесено на сб 05.12, 10:00». */
+    fun postponed(to: LocalDateTime): String = "Перенесено на ${DateFormat.short(to.date)}, ${DateFormat.time(to.time)}"
+
+    /** Строка окна напоминания: «вт 22.10 · 09:00». */
+    fun reminderWhen(date: kotlinx.datetime.LocalDate, start: LocalTime): String = "${DateFormat.short(date)}$DOT${DateFormat.time(start)}"
+
+    /** Подпись пункта «Нужно сделать»: «09:00 Оплатить аренду, вчера 18:00 Позвонить…» — первые три. */
+    fun overdueNote(items: List<Pair<LocalDateTime, String>>, today: kotlinx.datetime.LocalDate): String {
+        val shown = items.take(3).joinToString(", ") { (at, title) ->
+            val day = if (at.date == today) "" else DateFormat.short(at.date) + " "
+            "$day${DateFormat.time(at.time)} $title"
+        }
+        return if (items.size > 3) "$shown и ещё ${items.size - 3}" else shown
+    }
+
     // --- Уведомления ---
     const val CHANNEL = "Личные дела и напоминания"
     const val DONE_ACTION = "Готово"

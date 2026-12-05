@@ -43,6 +43,10 @@ data class Restriction(
     val monthly: Boolean = false,
     /** Уведомление за столько минут до начала (личное дело и напоминание); `null` — без уведомления. */
     val notifyMinutes: Int? = null,
+    /** Заметка к делу или напоминанию (шаг 5.49а): видна в окне, не в календаре; пусто — нет. */
+    val note: String = "",
+    /** Напоминание: дни, когда отмечено «Сделано» (шаг 5.49а). У дела и запрета пусто. */
+    val doneDates: Set<LocalDate> = emptySet(),
 ) {
     val isOneOff: Boolean get() = weekdays.isEmpty() && !monthly
 

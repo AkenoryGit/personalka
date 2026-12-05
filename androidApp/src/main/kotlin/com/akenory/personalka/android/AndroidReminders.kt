@@ -47,6 +47,8 @@ object AndroidReminders {
     const val EXTRA_ID = "id"
     const val EXTRA_TITLE = "title"
     const val EXTRA_TEXT = "text"
+    /** Напоминание «id/день» (шаг 5.49б): «Сделано» отмечает его, а не только снимает уведомление. */
+    const val EXTRA_MARK = "mark"
 
     /** Каналы создаются при каждом запуске: повторное создание ничего не меняет, выбор тренера в настройках остаётся. */
     fun createChannels(context: Context) {
@@ -87,13 +89,13 @@ object AndroidReminders {
     }
 
     /** «Через 10 мин»: снять уведомление и показать его снова через 10 минут. */
-    fun snooze(context: Context, id: Int, title: String, text: String, link: String?) {
+    fun snooze(context: Context, id: Int, title: String, text: String, link: String?, mark: String?) {
         NotificationManagerCompat.from(context).cancel(id)
         val pending = PendingIntent.getBroadcast(
             context,
             id,
             Intent(context, ReminderReceiver::class.java).setAction(ACTION_SHOW)
-                .putExtra(EXTRA_ID, id).putExtra(EXTRA_TITLE, title).putExtra(EXTRA_TEXT, text).putExtra(EXTRA_LINK, link),
+                .putExtra(EXTRA_ID, id).putExtra(EXTRA_TITLE, title).putExtra(EXTRA_TEXT, text).putExtra(EXTRA_LINK, link).putExtra(EXTRA_MARK, mark),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val at = System.currentTimeMillis() + PersonalFormat.SNOOZE_MINUTES * 60_000L
@@ -101,17 +103,17 @@ object AndroidReminders {
     }
 
     /** Показать отложенное личное уведомление снова — с теми же кнопками. */
-    fun showAgain(context: Context, id: Int, title: String, text: String, link: String?) {
+    fun showAgain(context: Context, id: Int, title: String, text: String, link: String?, mark: String?) {
         if (!allowed(context)) return
         val open = AppLink.parse(link ?: AppLink.Home.code) ?: AppLink.Home
         try {
-            NotificationManagerCompat.from(context).notify(id, personalBuilder(context, id, title, text, open).build())
+            NotificationManagerCompat.from(context).notify(id, personalBuilder(context, id, title, text, open, mark).build())
         } catch (_: SecurityException) {
             return
         }
     }
 
-    private fun personalBuilder(context: Context, id: Int, title: String, text: String, link: AppLink): NotificationCompat.Builder =
+    private fun personalBuilder(context: Context, id: Int, title: String, text: String, link: AppLink, mark: String?): NotificationCompat.Builder =
         NotificationCompat.Builder(context, CHANNEL_PERSONAL)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
@@ -120,15 +122,16 @@ object AndroidReminders {
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setContentIntent(open(context, id * 2, link))
             .setAutoCancel(true)
-            .addAction(0, PersonalFormat.DONE_ACTION, action(context, ACTION_DONE, id * 4 + 2, id, title, text, link))
-            .addAction(0, PersonalFormat.SNOOZE_ACTION, action(context, ACTION_SNOOZE, id * 4 + 3, id, title, text, link))
+            // У напоминания — «Сделано» (шаг 5.49б): отметка в календаре; у дела — «Готово», только снять.
+            .addAction(0, if (mark != null) PersonalFormat.MARK_DONE else PersonalFormat.DONE_ACTION, action(context, ACTION_DONE, id * 4 + 2, id, title, text, link, mark))
+            .addAction(0, PersonalFormat.SNOOZE_ACTION, action(context, ACTION_SNOOZE, id * 4 + 3, id, title, text, link, mark))
 
-    private fun action(context: Context, action: String, code: Int, id: Int, title: String, text: String, link: AppLink): PendingIntent =
+    private fun action(context: Context, action: String, code: Int, id: Int, title: String, text: String, link: AppLink, mark: String?): PendingIntent =
         PendingIntent.getBroadcast(
             context,
             code,
             Intent(context, ReminderReceiver::class.java).setAction(action)
-                .putExtra(EXTRA_ID, id).putExtra(EXTRA_TITLE, title).putExtra(EXTRA_TEXT, text).putExtra(EXTRA_LINK, link.code),
+                .putExtra(EXTRA_ID, id).putExtra(EXTRA_TITLE, title).putExtra(EXTRA_TEXT, text).putExtra(EXTRA_LINK, link.code).putExtra(EXTRA_MARK, mark),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
@@ -140,7 +143,7 @@ object AndroidReminders {
             val id = notice.key.hashCode()
             if (notice.snooze) {
                 try {
-                    manager.notify(id, personalBuilder(context, id, notice.title, notice.text, notice.open).build())
+                    manager.notify(id, personalBuilder(context, id, notice.title, notice.text, notice.open, notice.mark).build())
                 } catch (_: SecurityException) {
                     return
                 }

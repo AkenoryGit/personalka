@@ -323,7 +323,7 @@ private fun DayLabel(date: LocalDate, today: LocalDate, wide: Boolean, onOpen: (
     val label = @Composable {
         Text(DateFormat.weekdayShort(date.dayOfWeek), style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
         Box(
-            modifier = Modifier.size(32.dp).clip(CircleShape).then(if (isToday) Modifier.background(AuroraBrush) else Modifier),
+            modifier = Modifier.size(32.dp).overdueDot(date).clip(CircleShape).then(if (isToday) Modifier.background(AuroraBrush) else Modifier),
             contentAlignment = Alignment.Center,
         ) {
             Text(

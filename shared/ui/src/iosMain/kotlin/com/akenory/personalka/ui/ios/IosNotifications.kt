@@ -1,6 +1,7 @@
 package com.akenory.personalka.ui.ios
 
 import com.akenory.personalka.domain.ClubTime
+import com.akenory.personalka.domain.format.PersonalFormat
 import com.akenory.personalka.domain.format.ReminderFormat
 import com.akenory.personalka.ui.reminders.Notice
 import com.akenory.personalka.ui.reminders.NotificationAccess
@@ -45,7 +46,11 @@ object IosNotifications : NotificationAccess {
     const val LINK = "link"
     const val DIARY_LINK = "diary"
     const val DIARY_ACTION = "diary"
+    /** «Сделано» у напоминания (шаг 5.49б): отметка без открытия приложения; «id/день» — в [MARK]. */
+    const val DONE_ACTION = "done"
+    const val MARK = "mark"
     private const val DIGEST_CATEGORY = "digest"
+    private const val REMINDER_CATEGORY = "reminder"
     private const val ASKED = "notifications.asked"
 
     private val center get() = UNUserNotificationCenter.currentNotificationCenter()
@@ -58,8 +63,12 @@ object IosNotifications : NotificationAccess {
     fun start(scope: CoroutineScope) {
         this.scope = scope
         val diary = UNNotificationAction.actionWithIdentifier(DIARY_ACTION, ReminderFormat.DIARY_ACTION, UNNotificationActionOptionForeground)
+        val done = UNNotificationAction.actionWithIdentifier(DONE_ACTION, PersonalFormat.MARK_DONE, 0UL)
         center.setNotificationCategories(
-            setOf(UNNotificationCategory.categoryWithIdentifier(DIGEST_CATEGORY, listOf(diary), emptyList<String>(), UNNotificationCategoryOptionNone)),
+            setOf(
+                UNNotificationCategory.categoryWithIdentifier(DIGEST_CATEGORY, listOf(diary), emptyList<String>(), UNNotificationCategoryOptionNone),
+                UNNotificationCategory.categoryWithIdentifier(REMINDER_CATEGORY, listOf(done), emptyList<String>(), UNNotificationCategoryOptionNone),
+            ),
         )
         refresh()
         // Тренировки и настройки меняются — уведомления наперёд ставятся заново (как будильник на Android).
@@ -130,6 +139,10 @@ object IosNotifications : NotificationAccess {
             notice.diary?.let {
                 info[DIARY_LINK] = it.code
                 setCategoryIdentifier(DIGEST_CATEGORY)
+            }
+            notice.mark?.let {
+                info[MARK] = it
+                setCategoryIdentifier(REMINDER_CATEGORY)
             }
             setUserInfo(info)
         }

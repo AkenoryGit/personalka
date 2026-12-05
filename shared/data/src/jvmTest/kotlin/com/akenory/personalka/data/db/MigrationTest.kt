@@ -12,6 +12,7 @@ import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.flow.first
@@ -932,8 +933,49 @@ class MigrationTest {
     }
 
     @Test
-    fun newDatabaseIsVersion28() {
-        assertEquals(28, PersonalkaDatabase.VERSION)
+    fun version28RemindersMarkedFromUpdateDay(): Unit = runBlocking {
+        val file = File.createTempFile("personalka-v28", ".db")
+        file.delete()
+        val path = file.absolutePath
+        try {
+            // База шага 5.48: у напоминаний ни заметки, ни отметок.
+            BundledSQLiteDriver().open(path).useConnection { raw ->
+                createVersion(raw, 28)
+                raw.exec(
+                    "INSERT INTO coach_settings (id, cancelNoticeMinutes, diaryEnabled, digestEnabled, digestTime, instantDiary, instantGroup, " +
+                        "followupEnabled, followupDays, cabinetsEnabled, cabinetGroupDiary, coCoachingEnabled, dutyRoundUp, dutyOnHome, " +
+                        "reliabilityEnabled, confirmEnabled, confirmBelow, groupAbsentEnabled, groupAbsentDays, groupRareEnabled, groupRareBelow, " +
+                        "workDayStart, workDayEnd, dragStepMinutes, seriesHorizonWeeks, " +
+                        "upcomingInCard, autoDonePersonal, weekViewDays, backupFolderUri, backupFrequency, workSchedule, personalEnabled, " +
+                        "personalColor, personalColor2, coachId, createdAt, updatedAt, version, deletedAt) " +
+                        "VALUES ('s1', 60, 0, 0, '21:00', 0, 0, 0, 30, 0, 0, 1, 1, 0, 1, 1, 50, 1, 30, 1, 50, '07:00', '23:00', 15, 8, 1, 1, 3, " +
+                        "NULL, 'DAILY', NULL, 1, 'pink', '', 'c1', 1, 1, 1, NULL)",
+                )
+                raw.exec(
+                    "INSERT INTO schedule_block (id, scope, locationId, reason, weekdays, date, startTime, endTime, validFrom, validTo, skipDates, " +
+                        "kind, travelMinutes, blocksTrainings, monthly, notifyMinutes, coachId, createdAt, updatedAt, version, deletedAt) " +
+                        "VALUES ('r1', 'COACH', '*', 'Оплатить аренду', '1,2,3,4,5,6,7', NULL, '09:00', '09:15', '2026-11-01', NULL, '', " +
+                        "'REMINDER', 0, 1, 0, 0, 'c1', 1, 1, 1, NULL)",
+                )
+            }
+            val db = personalkaDatabase(path)
+            try {
+                val block = db.scheduleDao().block("r1")!!
+                assertEquals("", block.note, "Заметки нет")
+                assertTrue(block.doneDates.isEmpty(), "Отметок нет")
+                val from = db.coachDao().settings("c1")!!.remindersMarkedFrom
+                assertNotNull(from, "Неотмеченные — только с дня обновления, старые не высыпают списком")
+            } finally {
+                db.close()
+            }
+        } finally {
+            deleteDatabase(path)
+        }
+    }
+
+    @Test
+    fun newDatabaseIsVersion29() {
+        assertEquals(29, PersonalkaDatabase.VERSION)
         assertTrue((1..16).all { schemaFile(it).exists() }, "Схемы версий 1–16 хранятся: по ним строятся переходы")
     }
 }

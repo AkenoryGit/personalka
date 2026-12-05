@@ -216,7 +216,7 @@ private fun DutyRow(zone: CalendarZone, onClick: () -> Unit) {
         title = if (zone.kind == ZoneKind.DUTY) zone.title else zone.reason,
         line = when (zone.kind) {
             ZoneKind.PERSONAL -> PersonalFormat.listLine(zone.end, zone.free)
-            ZoneKind.REMINDER -> PersonalFormat.REMINDER
+            ZoneKind.REMINDER -> if (zone.marked) PersonalFormat.REMINDER + " · " + PersonalFormat.DONE_LABEL else PersonalFormat.REMINDER
             else -> CalendarFormat.dutyLine(zone.placeShort, zone.end, zone.coverFor)
         },
         crossed = false,

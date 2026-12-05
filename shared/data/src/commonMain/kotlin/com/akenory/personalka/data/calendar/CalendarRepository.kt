@@ -179,6 +179,10 @@ data class CalendarZone(
     val free: Boolean = false,
     /** Второй цвет перехода личного дела (шаг 5.14е): заливка — переливом от [color]. */
     val color2: String = "",
+    /** Заметка дела или напоминания (шаг 5.49а): в окне по нажатию. */
+    val note: String = "",
+    /** Напоминание в этот день отмечено «Сделано» (шаг 5.49а). */
+    val marked: Boolean = false,
 ) {
     /** Запрет на все места (шаг 5.3ю): виден при любом фильтре места. */
     val allPlaces: Boolean get() = kind == ZoneKind.RESTRICTION && placeId == Restriction.ALL_PLACES
@@ -212,14 +216,17 @@ data class CalendarZone(
             val r = hit.restriction
             val repeat = if (r.monthly) null else ZoneFormat.repeat(r.weekdays, r.validTo)
             if (r.kind == BlockKind.REMINDER) {
+                // Шаг 5.49а: окно — название, день и время, заметка; отмеченное «Сделано» — с галочкой на полосе.
+                val marked = hit.date in r.doneDates
+                val label = PersonalFormat.reminderLabel(r.startMinute, r.reason)
                 return listOf(
                     CalendarZone(
                         id = r.id, kind = ZoneKind.REMINDER, date = hit.date, start = r.startMinute,
                         end = minOf(r.startMinute + PersonalRules.REMINDER_SPAN, ClubTime.MINUTES_PER_DAY),
                         placeId = Restriction.ALL_PLACES, placeShort = "", color = color,
-                        title = PersonalFormat.REMINDER, text = PersonalFormat.reminderLabel(r.startMinute, r.reason),
-                        label = PersonalFormat.reminderLabel(r.startMinute, r.reason), repeat = repeat,
-                        repeating = !r.isOneOff, reason = r.reason,
+                        title = r.reason, text = PersonalFormat.reminderWhen(hit.date, r.startTime),
+                        label = if (marked) PersonalFormat.CHECK + label else label, repeat = repeat,
+                        repeating = !r.isOneOff, reason = r.reason, note = r.note, marked = marked,
                     ),
                 )
             }
@@ -229,7 +236,7 @@ data class CalendarZone(
                 title = PersonalFormat.EDIT_TASK_TITLE,
                 text = PersonalFormat.taskText(r.reason, r.startMinute, r.endMinute, if (r.blocksTrainings) r.travelMinutes else 0),
                 label = if (r.blocksTrainings) r.reason else PersonalFormat.freeLabel(r.reason),
-                repeat = repeat, repeating = !r.isOneOff, reason = r.reason, free = !r.blocksTrainings,
+                repeat = repeat, repeating = !r.isOneOff, reason = r.reason, free = !r.blocksTrainings, note = r.note,
             )
             val travel = if (r.blocksTrainings) r.travelMinutes else 0
             if (travel <= 0) return listOf(main)

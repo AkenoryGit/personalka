@@ -43,6 +43,10 @@ data class ScheduleBlockEntity(
     val monthly: Boolean = false,
     /** Уведомление за столько минут; `null` — без уведомления. */
     val notifyMinutes: Int? = null,
+    /** Заметка к делу или напоминанию (версия 29, шаг 5.49а); пусто — нет. */
+    val note: String = "",
+    /** Напоминание: дни с отметкой «Сделано» (версия 29, шаг 5.49а). */
+    val doneDates: List<LocalDate> = emptyList(),
 )
 
 /** Постоянное расписание. Клиенты ПТ, сплита и СПТ — в [SeriesClientEntity], группа — в [groupId]. */

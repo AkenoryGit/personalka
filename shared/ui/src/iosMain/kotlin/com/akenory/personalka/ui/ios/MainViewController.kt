@@ -14,7 +14,9 @@ import com.akenory.personalka.ui.components.ProvideAvatarPhotos
 import com.akenory.personalka.ui.reminders.AppLink
 import com.akenory.personalka.ui.settings.BackupTools
 import com.akenory.personalka.ui.settings.SyncTools
+import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import platform.Foundation.NSURL
 import platform.UIKit.UIApplication
 import platform.UIKit.UIViewController
@@ -42,6 +44,21 @@ fun setWidgetReloader(block: () -> Unit) {
 /** Ссылка из уведомления (`userInfo["link"]`, у кнопки «Дневник» — `userInfo["diary"]`). */
 fun openLink(code: String?) {
     AppLink.parse(code)?.let { link = it }
+}
+
+/**
+ * «Сделано» в уведомлении напоминания (шаг 5.49б): отметка в базе без открытия приложения; [done] — когда записано
+ * (система ждёт его, прежде чем снова усыпить приложение).
+ */
+fun markReminderDone(mark: String?, done: () -> Unit) {
+    if (mark == null) return done()
+    MainScope().launch {
+        try {
+            runCatching { IosApp.reminders.markDone(mark) }
+        } finally {
+            done()
+        }
+    }
 }
 
 /** Файл, открытый в «Персоналке» из почты или «Файлов»: PDF — отчёт 1С в «Сверках». */

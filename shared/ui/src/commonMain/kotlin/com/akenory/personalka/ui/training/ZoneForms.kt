@@ -757,6 +757,17 @@ internal fun PersonalFields(
                 error = problems[RestrictionField.TITLE],
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             )
+            // Заметка (шаг 5.49а): видна в окне дела или напоминания по нажатию, не в календаре.
+            Field(
+                label = PersonalFormat.NOTE,
+                value = current.note,
+                onValueChange = { text -> update { it.copy(note = text) } },
+                modifier = Modifier.fillMaxWidth().padding(top = Dimens.space3),
+                tag = FORM_NOTE_TAG,
+                placeholder = PersonalFormat.NOTE_PLACEHOLDER,
+                singleLine = false,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            )
         }
         FormStep(2, "Когда", TrainingFormat.date(current.date) + " · " + DateFormat.time(current.start)) {
             PickBox(
@@ -877,6 +888,7 @@ internal fun PersonalFields(
 const val FORM_PERSONAL_TASK_TAG = "form-personal-task"
 const val FORM_PERSONAL_REMINDER_TAG = "form-personal-reminder"
 const val FORM_PERSONAL_ALLOW_TAG = "form-personal-allow"
+const val FORM_NOTE_TAG = "form-note"
 fun formTravelTag(minutes: Int) = "form-travel-$minutes"
 
 /** Место чипами, как в форме тренировки; [allPlaces] — первым чип «Все места», когда мест больше одного (запрет). */

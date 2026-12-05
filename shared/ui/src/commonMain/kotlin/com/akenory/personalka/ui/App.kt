@@ -226,8 +226,12 @@ fun App(
         val confirm by remember(clients, hasCoach, now) {
             if (hasCoach == true) clients.reliability.confirm(now) else flowOf(emptyList())
         }.collectAsState(initial = emptyList())
-        val todos = remember(home, backupState, now, noDiary, followup, waiting, syncTodo, consentDue, sptWaiting, advance, notices, report1c, groupAbsent, confirm) {
-            homeTodos(home, backupState, now, noDiary, followup, waiting, syncTodo, consentDue, sptWaiting, advance, notices, report1c, groupAbsent, confirm)
+        // Напоминания без отметки (шаг 5.49б): через час после своего времени — в «Нужно сделать».
+        val overdue by remember(calendar, hasCoach, now) {
+            if (hasCoach == true) calendar.restrictions.overdue(now) else flowOf(emptyList())
+        }.collectAsState(initial = emptyList())
+        val todos = remember(home, backupState, now, noDiary, followup, waiting, syncTodo, consentDue, sptWaiting, advance, notices, report1c, groupAbsent, confirm, overdue) {
+            homeTodos(home, backupState, now, noDiary, followup, waiting, syncTodo, consentDue, sptWaiting, advance, notices, report1c, groupAbsent, confirm, overdue)
         }
         // Счётчик дел — и на часы (шаг 5.3т): его считает только приложение.
         LaunchedEffect(watch, todos.size) { watch?.todoCount(todos.size) }

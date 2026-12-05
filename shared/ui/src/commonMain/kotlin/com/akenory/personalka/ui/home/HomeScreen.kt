@@ -102,6 +102,8 @@ import com.akenory.personalka.domain.format.WaitFormat
 import com.akenory.personalka.domain.home.HomeRules
 import com.akenory.personalka.domain.home.HomeSlot
 import com.akenory.personalka.domain.home.TodoKind
+import com.akenory.personalka.domain.format.PersonalFormat
+import com.akenory.personalka.domain.restriction.OverdueReminder
 import com.akenory.personalka.domain.model.ParticipationStatus
 import com.akenory.personalka.domain.model.ReconcileResolution
 import com.akenory.personalka.domain.model.TrainingKind
@@ -234,7 +236,19 @@ fun homeTodos(
     report1c: List<ReconciliationItemEntity> = emptyList(),
     absent: List<AbsentMember> = emptyList(),
     confirm: List<ConfirmVisit> = emptyList(),
+    reminders: List<OverdueReminder> = emptyList(),
 ): List<HomeTodo> = buildList {
+    if (reminders.isNotEmpty()) {
+        // Напоминания без отметки (шаг 5.49б): нажатие — окно со списком, у каждого «Сделано» и «Перенести».
+        add(
+            HomeTodo(
+                kind = TodoKind.REMINDERS,
+                title = PersonalFormat.OVERDUE_TODO,
+                note = PersonalFormat.overdueNote(reminders.map { it.start to it.title }, now.date),
+                count = reminders.size,
+            ),
+        )
+    }
     if (confirm.isNotEmpty()) {
         // Сегодня придут клиенты с красной надёжностью (шаг 3.14): нажатие — карточка первого, там «Позвонить» и Макс.
         add(
@@ -845,6 +859,7 @@ private fun iconOf(kind: TodoKind): ImageVector = when (kind) {
     TodoKind.ADVANCE -> PIcons.Payments
     TodoKind.VACATION_NOTICE -> PIcons.Call
     TodoKind.RECONCILE -> PIcons.FactCheck
+    TodoKind.REMINDERS -> PIcons.Notifications
     else -> PIcons.Info
 }
 

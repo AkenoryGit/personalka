@@ -60,7 +60,6 @@ import com.akenory.personalka.ui.calendar.CALENDAR_GRID_TAG
 import com.akenory.personalka.ui.calendar.COPY_TRAINING
 import com.akenory.personalka.ui.calendar.CalendarBlocks
 import com.akenory.personalka.ui.calendar.DayBlocks
-import com.akenory.personalka.ui.calendar.DELETE_ZONE
 import com.akenory.personalka.ui.calendar.EDIT_ZONE
 import com.akenory.personalka.ui.calendar.calendarDayTag
 import com.akenory.personalka.ui.components.MessageState
@@ -627,11 +626,19 @@ class TrainingFormUiTest {
         calendar.restrictions.save(null, if (daily) RestrictionFormRules.withRepeat(draft, ReminderRepeat.DAILY) else draft)
     }
 
-    /** Нажать на черту напоминания — окно «Напоминание». */
+    /** Нажать на черту напоминания — окно напоминания: название, день и время (шаг 5.49б). */
     private fun ComposeUiTest.openReminder() {
         awaitZones(1)
         tapDay(150f, day().zones.single().y + 5f)
-        onNodeWithText("17:00 Скинуть часы").assertIsDisplayed()
+        onNodeWithText(s("вт_20.10 · 17:00")).assertIsDisplayed()
+        onNodeWithText("Скинуть часы").assertIsDisplayed()
+    }
+
+    /** «Удалить» у напоминания — внизу формы (шаг 5.49б: в окне «Сделано», «Перенести», «Изменить»). */
+    private fun ComposeUiTest.deleteFromForm() {
+        onNodeWithText(EDIT_ZONE).performClick()
+        awaitNode(hasText(PersonalFormat.EDIT_REMINDER_TITLE))
+        onNodeWithText(PersonalFormat.DELETE_REMINDER).performScrollTo().performClick()
     }
 
     @Test
@@ -641,7 +648,7 @@ class TrainingFormUiTest {
         openReminder()
 
         // «Удалить» — без второго окна и без «Удалить запрет?»: сразу «Напоминание удалено» с «Отменить».
-        onNodeWithText(DELETE_ZONE).performClick()
+        deleteFromForm()
         awaitNode(hasText(PersonalFormat.REMINDER_DELETED))
         onNodeWithText(ZoneFormat.RESTRICTION_DELETE_TITLE).assertDoesNotExist()
         onNodeWithText(ZoneFormat.deleteTitle(BlockKind.REMINDER)).assertDoesNotExist()
@@ -656,12 +663,10 @@ class TrainingFormUiTest {
         openCalendar()
         openReminder()
 
-        // Окно — про напоминание: что удаляют, как повторяется, «Только этот день — вт 20.10».
-        onNodeWithText(DELETE_ZONE).performClick()
+        // Окно — про напоминание: что удаляют, «Только этот день — вт 20.10».
+        deleteFromForm()
         onNodeWithText(ZoneFormat.deleteTitle(BlockKind.REMINDER)).assertIsDisplayed()
         onNodeWithText(ZoneFormat.RESTRICTION_DELETE_TITLE).assertDoesNotExist()
-        onNodeWithText(s("вт_20.10 · 17:00 Скинуть часы")).assertIsDisplayed()
-        onNodeWithText("Каждый день").assertIsDisplayed()
         onNodeWithText(ZoneFormat.onlyThisDay(today)).performClick()
         awaitNode(hasText(ZoneFormat.skipped(BlockKind.REMINDER, today)))
         awaitZones(0)

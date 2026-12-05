@@ -293,6 +293,7 @@ private fun MonthCell(
     moneyOn: Boolean = false,
 ) {
     val colors = PersonalkaTheme.colors
+    val overdue = date in LocalOverdueDays.current
     Column(
         modifier = modifier
             .padding(start = 2.dp, end = 2.dp, top = 3.dp, bottom = 2.dp)
@@ -311,12 +312,13 @@ private fun MonthCell(
                 contentDescription = CalendarFormat.monthDay(date, summary.count) + CalendarMoneyFormat.cellDescription(money)
                 monthMoney = money
                 monthSummary = summary
+                if (overdue) overdueDay = true
             }
             .padding(top = 1.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
-            modifier = Modifier.size(28.dp).clip(CircleShape).then(if (isToday) Modifier.background(AuroraBrush) else Modifier),
+            modifier = Modifier.size(28.dp).overdueDot(date).clip(CircleShape).then(if (isToday) Modifier.background(AuroraBrush) else Modifier),
             contentAlignment = Alignment.Center,
         ) {
             Text(

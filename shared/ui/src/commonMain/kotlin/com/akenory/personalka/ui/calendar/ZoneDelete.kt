@@ -75,7 +75,8 @@ internal fun ZoneDelete(
     val count by produceState<Int?>(null, key) {
         if (duty && !zone.done) value = calendar.cards.followingCount(zone.id)
     }
-    val head = DateFormat.short(zone.date) + " · " + zone.text
+    // У напоминания текст окна — уже «вт 20.10 · 17:00» (шаг 5.49б): название — после него.
+    val head = if (zone.kind == ZoneKind.REMINDER) zone.text + " " + zone.reason else DateFormat.short(zone.date) + " · " + zone.text
 
     fun dutyDone(result: CardResult?) {
         onDismiss()

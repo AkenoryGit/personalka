@@ -19,17 +19,20 @@ class ReminderReceiver : BroadcastReceiver() {
         val title = intent.getStringExtra(AndroidReminders.EXTRA_TITLE).orEmpty()
         val text = intent.getStringExtra(AndroidReminders.EXTRA_TEXT).orEmpty()
         val link = intent.getStringExtra(AndroidReminders.EXTRA_LINK)
+        val mark = intent.getStringExtra(AndroidReminders.EXTRA_MARK)
         when (intent.action) {
             AndroidReminders.ACTION_DONE -> {
                 NotificationManagerCompat.from(context).cancel(id)
+                // Напоминание (шаг 5.49б): «Сделано» — отметка в календаре, в «Нужно сделать» оно не попадёт.
+                if (mark != null) markDone(context, mark)
                 return
             }
             AndroidReminders.ACTION_SNOOZE -> {
-                AndroidReminders.snooze(context, id, title, text, link)
+                AndroidReminders.snooze(context, id, title, text, link, mark)
                 return
             }
             AndroidReminders.ACTION_SHOW -> {
-                AndroidReminders.showAgain(context, id, title, text, link)
+                AndroidReminders.showAgain(context, id, title, text, link, mark)
                 return
             }
         }
@@ -43,6 +46,20 @@ class ReminderReceiver : BroadcastReceiver() {
                 AndroidReminders.schedule(app, check.next)
             } catch (_: Exception) {
                 // Не вышло (база занята восстановлением копии) — будильник поставит следующий запуск приложения.
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    private fun markDone(context: Context, mark: String) {
+        val app = context.applicationContext as PersonalkaApplication
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.Default).launch {
+            try {
+                app.reminders.markDone(mark)
+            } catch (_: Exception) {
+                // База занята — отметку тренер поставит сам: напоминание придёт в «Нужно сделать».
             } finally {
                 pending.finish()
             }

@@ -34,6 +34,8 @@ data class RestrictionDraft(
     val notifyMinutes: Int? = null,
     /** Напоминание «каждый месяц» — в число [date]. */
     val monthly: Boolean = false,
+    /** Заметка к делу или напоминанию (шаг 5.49а); у запрета не пишется. */
+    val note: String = "",
 ) {
     val personal: Boolean get() = kind == BlockKind.PERSONAL || kind == BlockKind.REMINDER
 
@@ -204,6 +206,7 @@ object RestrictionFormRules {
         blocksTrainings = draft.kind != BlockKind.PERSONAL || draft.blocksTrainings,
         monthly = draft.monthly,
         notifyMinutes = if (draft.personal) draft.notifyMinutes else null,
+        note = if (draft.personal) draft.note.trim() else "",
     )
 
     /**
@@ -236,6 +239,14 @@ object RestrictionFormRules {
         return stored.copy(start = to.time, end = time(end), date = date)
     }
 
+    /**
+     * Перенесённое напоминание (шаг 5.49а): разовое на [to] — то же название, заметка и уведомление. У разового
+     * прежнее просто переезжает, у повторяющегося день [to] — новая запись, а прежний день пропускается.
+     */
+    fun postponed(r: Restriction, to: LocalDateTime): RestrictionDraft = reminderEnd(
+        draftOf(r).copy(weekly = false, monthly = false, weekdays = emptySet(), validTo = null, date = to.date, start = to.time),
+    )
+
     /** Нужно ли спрашивать «только этот день или и следующие»: дело повторяется, день известен и что-то поменяли. */
     fun asksScope(stored: RestrictionDraft?, draft: RestrictionDraft, date: LocalDate?): Boolean =
         stored != null && date != null && (stored.weekly || stored.monthly) && stored != draft
@@ -263,6 +274,7 @@ object RestrictionFormRules {
         blocksTrainings = restriction.blocksTrainings,
         notifyMinutes = restriction.notifyMinutes,
         monthly = restriction.monthly,
+        note = restriction.note,
     )
 
     /**

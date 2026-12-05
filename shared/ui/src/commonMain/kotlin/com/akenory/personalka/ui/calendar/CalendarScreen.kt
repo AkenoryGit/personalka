@@ -11,6 +11,10 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.width
 import com.akenory.personalka.domain.calendar.SearchHit
+import com.akenory.personalka.domain.calendar.SearchKind
+import com.akenory.personalka.domain.format.PersonalFormat
+import com.akenory.personalka.domain.restriction.PersonalRules
+import com.akenory.personalka.domain.restriction.PostponeChoice
 import kotlinx.coroutines.delay
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -35,6 +39,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -108,6 +113,7 @@ import kotlinx.coroutines.launch
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.LocalTime
 import kotlinx.datetime.minus
 import kotlinx.datetime.plus
 import kotlinx.datetime.yearMonth
@@ -118,6 +124,8 @@ internal const val TODAY_LABEL = "Сегодня"
 internal const val EDIT_ZONE = "Изменить"
 internal const val SKIP_DAY = "Пропустить этот день"
 internal const val DELETE_ZONE = "Удалить"
+internal const val ZONE_NOTE_TAG = "zone-note"
+internal const val ZONE_MARKED_TAG = "zone-marked"
 
 /** Меню по длительному нажатию на тренировку (ТЗ 5.3, макет «Удержание на тренировке»). */
 internal const val NEW_AT_THIS_TIME = "Новая тренировка на это время"
@@ -316,6 +324,12 @@ fun CalendarScreen(
         grid.show(hit.start)
         flash = GridFlash(hit.date, hit.id, hit.start, hit.end)
         flashes++
+        // Дело и напоминание (шаг 5.49б): сразу их окно — с заметкой, «Сделано» и «Перенести».
+        zoneKey = when (hit.kind) {
+            SearchKind.TASK -> "${ZoneKind.PERSONAL}/${hit.id}/${hit.date}"
+            SearchKind.REMINDER -> "${ZoneKind.REMINDER}/${hit.id}/${hit.date}"
+            SearchKind.TRAINING -> null
+        }
         if (!wide) {
             if (view != CalendarView.Day) select(CalendarView.Day)
             onSearch(false)
@@ -434,6 +448,10 @@ fun CalendarScreen(
     val hours = CalendarGrid.hours(work.start, work.end, settledDays.flatMap { date -> itemsOf(date).map { it.span() } } + duties)
     val shownDays = (0 until view.columns).map { dateOfPage(pager.currentPage + it) }
 
+    // Напоминания без отметки (шаг 5.49б): коралловая точка у их дней в неделе, над колонками и в «Месяце».
+    val overdueDays by remember(calendar, now) { calendar.restrictions.overdue(now).map(PersonalRules::overdueDays) }
+        .collectAsState(initial = emptySet())
+
     TrainingCardHost(
         key = card,
         wide = wide,
@@ -449,6 +467,7 @@ fun CalendarScreen(
         onCopy = { id -> scope.launch { if (calendar.copy(id)) messages.show(COPIED) } },
         onDiary = onDiary,
     ) {
+      CompositionLocalProvider(LocalOverdueDays provides overdueDays) {
         Row(Modifier.fillMaxSize()) {
         if (search) {
             CalendarSearchPane(
@@ -649,6 +668,24 @@ fun CalendarScreen(
                         zoneKey = null
                         if (zone.deletesAtOnce) deleteAtOnce(zone, calendar.restrictions, messages, scope) else zoneDeleteKey = zoneKeyOf(zone)
                     },
+                    onMark = {
+                        zoneKey = null
+                        scope.launch {
+                            calendar.restrictions.markDone(zone.id, zone.date, !zone.marked)?.let { (message, undo) ->
+                                messages.showUndo(message) { scope.launch { calendar.restrictions.undo(undo) } }
+                            }
+                        }
+                    },
+                    onPostpone = { choice ->
+                        zoneKey = null
+                        val start = LocalDateTime(zone.date, LocalTime(zone.start / 60, zone.start % 60))
+                        val to = PersonalRules.postponeTo(choice, start, now)
+                        scope.launch {
+                            calendar.restrictions.postpone(zone.id, zone.date, to)?.let { (message, undo) ->
+                                messages.showUndo(message) { scope.launch { calendar.restrictions.undo(undo) } }
+                            }
+                        }
+                    },
                 )
             }
             val deleting = zoneDeleteKey?.let { key -> zonesOf(zoneDateOf(key)).firstOrNull { zoneKeyOf(it) == key } }
@@ -700,6 +737,7 @@ fun CalendarScreen(
             }
         }
         }
+      }
     }
 }
 
@@ -823,6 +861,7 @@ private fun WeekRow(monday: LocalDate, day: LocalDate, today: LocalDate, onSelec
                 Box(
                     modifier = Modifier
                         .size(32.dp)
+                        .overdueDot(date)
                         .clip(CircleShape)
                         .then(if (isToday) Modifier.background(AuroraBrush) else Modifier),
                     contentAlignment = Alignment.Center,
@@ -863,11 +902,48 @@ private fun ZonePanel(
     onEdit: () -> Unit,
     onSkip: () -> Unit,
     onDelete: () -> Unit,
+    onMark: () -> Unit = {},
+    onPostpone: (PostponeChoice) -> Unit = {},
 ) {
     val colors = PersonalkaTheme.colors
+    // «Перенести» у напоминания (шаг 5.49а): вместо кнопок окна — «Через час» и «Завтра в это время».
+    var postponing by rememberSaveable(zone.id, zone.date) { mutableStateOf(false) }
     Panel(title = zone.title, onDismiss = onDismiss) {
         Text(text = zone.text, style = MaterialTheme.typography.bodyLarge.tabular(), color = colors.text)
         zone.repeat?.let { Text(text = it, style = MaterialTheme.typography.bodyMedium, color = colors.textMuted) }
+        if (zone.note.isNotEmpty()) {
+            Text(
+                text = zone.note,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.text,
+                modifier = Modifier.fillMaxWidth().testTag(ZONE_NOTE_TAG),
+            )
+        }
+        if (zone.kind == ZoneKind.REMINDER) {
+            // Шаг 5.49а: «Сделано», «Перенести», «Изменить»; «Удалить» — внизу формы (10.7: не больше трёх кнопок).
+            if (zone.marked) {
+                Text(
+                    text = PersonalFormat.CHECK + PersonalFormat.DONE_LABEL,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.textMuted,
+                    modifier = Modifier.testTag(ZONE_MARKED_TAG),
+                )
+            }
+            if (postponing) {
+                PrimaryButton(PersonalFormat.POSTPONE_HOUR, { onPostpone(PostponeChoice.HOUR) }, Modifier.fillMaxWidth())
+                SecondaryButton(PersonalFormat.POSTPONE_TOMORROW, { onPostpone(PostponeChoice.TOMORROW) }, Modifier.fillMaxWidth(), icon = PIcons.Schedule)
+                SecondaryButton(EDIT_ZONE, onEdit, Modifier.fillMaxWidth())
+            } else {
+                if (zone.marked) {
+                    SecondaryButton(PersonalFormat.MARK_UNDONE, onMark, Modifier.fillMaxWidth())
+                } else {
+                    PrimaryButton(PersonalFormat.MARK_DONE, onMark, Modifier.fillMaxWidth())
+                }
+                if (!zone.marked) SecondaryButton(PersonalFormat.POSTPONE, { postponing = true }, Modifier.fillMaxWidth(), icon = PIcons.Schedule)
+                SecondaryButton(EDIT_ZONE, onEdit, Modifier.fillMaxWidth())
+            }
+            return@Panel
+        }
         if (zone.editable) PrimaryButton(EDIT_ZONE, onEdit, Modifier.fillMaxWidth())
         if (canSkip) SecondaryButton(SKIP_DAY, onSkip, Modifier.fillMaxWidth(), icon = PIcons.EventBusy)
         if (zone.editable) SecondaryButton(DELETE_ZONE, onDelete, Modifier.fillMaxWidth(), icon = PIcons.Delete)

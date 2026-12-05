@@ -32,6 +32,7 @@ object ReminderFormat {
         TodoKind.CONFIRM_VISIT -> "уточнить, придёт ли " + RuText.count(n, "клиент", "клиента", "клиентов")
         TodoKind.UNMARKED_GROUPS ->
             if (n == 1) "группа не отмечена" else RuText.count(n, "группа", "группы", "групп") + " не отмечены"
+        TodoKind.REMINDERS -> RuText.count(n, "напоминание", "напоминания", "напоминаний") + " без отметки"
         TodoKind.VACATION_NOTICE -> "предупредить об отпуске " + RuText.count(n, "клиента", "клиентов", "клиентов")
         TodoKind.NO_DIARY -> RuText.digits(n.toLong()) + NBSP + "без дневника"
         TodoKind.FREED_TIME -> "освободилось время"

@@ -52,6 +52,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         let info = response.notification.request.content.userInfo
+        // «Сделано» у напоминания (шаг 5.49б): отметка в фоне, приложение не открывается.
+        if response.actionIdentifier == "done" {
+            MainViewControllerKt.markReminderDone(mark: info["mark"] as? String) { completionHandler() }
+            return
+        }
         // Кнопка «Дневник» у сводки — первая тренировка без дневника, само уведомление — его экран.
         let key = response.actionIdentifier == "diary" ? "diary" : "link"
         MainViewControllerKt.openLink(code: info[key] as? String)

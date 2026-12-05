@@ -33,6 +33,8 @@ fun ScheduleBlockEntity.toRestriction(): Restriction = Restriction(
     blocksTrainings = blocksTrainings,
     monthly = monthly,
     notifyMinutes = notifyMinutes,
+    note = note,
+    doneDates = doneDates.toSet(),
 )
 
 /**

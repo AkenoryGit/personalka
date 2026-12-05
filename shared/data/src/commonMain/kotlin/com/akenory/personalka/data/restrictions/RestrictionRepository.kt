@@ -15,7 +15,12 @@ import com.akenory.personalka.domain.restriction.RestrictionDraft
 import com.akenory.personalka.domain.restriction.RestrictionField
 import com.akenory.personalka.domain.restriction.RestrictionFormRules
 import com.akenory.personalka.domain.restriction.RestrictionRules
+import com.akenory.personalka.domain.restriction.OverdueReminder
+import com.akenory.personalka.domain.restriction.PersonalRules
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
 
 /**
  * «Отменить» после записи запрета (5.20): каким был каждый запрет до неё (id → запрет); `null` — его не было.
@@ -84,6 +89,8 @@ class RestrictionRepository internal constructor(private val db: PersonalkaDatab
                     blocksTrainings = r.blocksTrainings,
                     monthly = r.monthly,
                     notifyMinutes = r.notifyMinutes,
+                    note = r.note,
+                    doneDates = before?.doneDates.orEmpty(),
                 )
                 schedule.upsertBlock(entity)
                 undo[newId] = before
@@ -141,6 +148,7 @@ class RestrictionRepository internal constructor(private val db: PersonalkaDatab
                     blocksTrainings = r.blocksTrainings,
                     monthly = r.monthly,
                     notifyMinutes = r.notifyMinutes,
+                    note = r.note,
                 ),
             )
             db.recalcRestrictionFlags(now)
@@ -211,6 +219,85 @@ class RestrictionRepository internal constructor(private val db: PersonalkaDatab
         }
         return result
     }
+
+    /**
+     * «Сделано» у напоминания в день [date] (шаг 5.49а) или снять отметку ([done] `false`). Отметка — день в
+     * `doneDates`: у повторяющегося каждый день отмечается сам. Возвращает сообщение и «Отменить»; `null` — напоминания
+     * нет, это не напоминание или отметка уже такая.
+     */
+    suspend fun markDone(id: String, date: LocalDate, done: Boolean = true): Pair<String, RestrictionUndo>? {
+        val now = clock()
+        var result: Pair<String, RestrictionUndo>? = null
+        db.withWriteTransaction {
+            val before = own(id)?.takeIf { it.kind == BlockKind.REMINDER } ?: return@withWriteTransaction
+            if ((date in before.doneDates) == done) return@withWriteTransaction
+            val dates = if (done) (before.doneDates + date).distinct().sorted() else before.doneDates - date
+            schedule.upsertBlock(before.copy(doneDates = dates, sync = before.sync.touched(now)))
+            result = PersonalFormat.marked(done) to RestrictionUndo(mapOf(id to before))
+        }
+        return result
+    }
+
+    /**
+     * «Перенести» напоминание дня [date] на [to] (шаг 5.49а): разовое переезжает; у повторяющегося этот день
+     * пропускается, а на [to] появляется разовое с тем же названием, заметкой и уведомлением. Одно «Отменить».
+     */
+    suspend fun postpone(id: String, date: LocalDate, to: LocalDateTime): Pair<String, RestrictionUndo>? {
+        val now = clock()
+        var result: Pair<String, RestrictionUndo>? = null
+        db.withWriteTransaction {
+            val coach = coaches.currentCoach() ?: return@withWriteTransaction
+            val before = own(id)?.takeIf { it.kind == BlockKind.REMINDER } ?: return@withWriteTransaction
+            val draft = RestrictionFormRules.postponed(before.toRestriction(), to)
+            val undo = mutableMapOf<String, ScheduleBlockEntity?>(id to before)
+            if (before.weekdays.isEmpty() && !before.monthly) {
+                schedule.upsertBlock(
+                    before.copy(
+                        date = draft.date, validFrom = draft.date, startTime = draft.start, endTime = draft.end,
+                        doneDates = emptyList(), sync = before.sync.touched(now),
+                    ),
+                )
+            } else {
+                schedule.upsertBlock(before.copy(skipDates = (before.skipDates + date).distinct().sorted(), sync = before.sync.touched(now)))
+                val newId = Ids.newId(now)
+                val r = RestrictionFormRules.toRestriction(newId, draft)
+                schedule.upsertBlock(
+                    ScheduleBlockEntity(
+                        id = newId,
+                        sync = SyncFields.new(coach.id, now),
+                        scope = Scope.COACH,
+                        locationId = r.locationId,
+                        reason = r.reason,
+                        date = r.date,
+                        startTime = r.startTime,
+                        endTime = r.endTime,
+                        validFrom = r.validFrom,
+                        kind = r.kind,
+                        blocksTrainings = r.blocksTrainings,
+                        notifyMinutes = r.notifyMinutes,
+                        note = r.note,
+                    ),
+                )
+                undo[newId] = null
+            }
+            result = PersonalFormat.postponed(to) to RestrictionUndo(undo)
+        }
+        return result
+    }
+
+    /**
+     * Напоминания без отметки на минуту [now] (шаг 5.49а): «Нужно сделать» и точки в календаре. «Личное» выключено —
+     * их нет, как и в календаре.
+     */
+    fun overdue(now: LocalDateTime): Flow<List<OverdueReminder>> =
+        combine(schedule.observeBlocks(), coaches.observeSettings()) { blocks, settings ->
+            if (settings?.personalEnabled != true) {
+                emptyList()
+            } else {
+                val reminders = blocks.filter { it.kind == BlockKind.REMINDER && it.sync.deletedAt == null }.map { it.toRestriction() }
+                PersonalRules.overdue(reminders, now, settings.remindersMarkedFrom)
+            }
+        }
 
     /** «Отменить»: запреты как были до записи — новые удаляются, изменённый и удалённый возвращаются. */
     suspend fun undo(undo: RestrictionUndo) {
