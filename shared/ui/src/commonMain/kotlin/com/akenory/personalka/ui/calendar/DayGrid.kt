@@ -1962,15 +1962,19 @@ private fun DrawScope.drawBlock(block: BlockInfo, training: CalendarTraining, te
         val left = rect.left + TEXT_START.toPx()
         var y = rect.top + TEXT_TOP.toPx()
         val line = text.name.first().size.height.toFloat()
+        // Зачёркивание — явно и у живой тренировки (шаг 5.49б): измеритель текста кэширует раскладку без учёта
+        // зачёркивания, и на Android «09:00» живой тренировки рисовалось зачёркнутым, если под ней лежала
+        // отменённая в то же время (Paint абзаца из кэша помнил зачёркивание, а `null` его не снимает).
+        val strike = if (training.cancelled) TextDecoration.LineThrough else TextDecoration.None
         text.name.forEach {
-            drawText(it, color = ink, topLeft = Offset(left, y))
+            drawText(it, color = ink, topLeft = Offset(left, y), textDecoration = strike)
             y += line
         }
         if (text.inline) {
-            text.meta.forEach { drawMeta(it, left + text.name.first().size.width + TAG_GAP.toPx(), rect.top + TEXT_TOP.toPx(), line, ink, whoTone, colors, block.reliabilityLevel) }
+            text.meta.forEach { drawMeta(it, left + text.name.first().size.width + TAG_GAP.toPx(), rect.top + TEXT_TOP.toPx(), line, ink, whoTone, colors, block.reliabilityLevel, strike) }
         } else {
             text.meta.forEach {
-                drawMeta(it, left, y, line, ink, whoTone, colors, block.reliabilityLevel)
+                drawMeta(it, left, y, line, ink, whoTone, colors, block.reliabilityLevel, strike)
                 y += line
             }
         }
@@ -2007,7 +2011,17 @@ private fun DrawScope.drawBlock(block: BlockInfo, training: CalendarTraining, te
  * Плашка «кто ведёт» — сплошная, своим цветом на каждый случай [who] (шаг 3.9п): своя один, своя вдвоём, группа
  * коллеги, ведёт коллега.
  */
-private fun DrawScope.drawMeta(meta: MetaLine, x: Float, y: Float, line: Float, ink: Color, who: WhoTone?, colors: PersonalkaColors, level: ReliabilityLevel?) {
+private fun DrawScope.drawMeta(
+    meta: MetaLine,
+    x: Float,
+    y: Float,
+    line: Float,
+    ink: Color,
+    who: WhoTone?,
+    colors: PersonalkaColors,
+    level: ReliabilityLevel?,
+    strike: TextDecoration = TextDecoration.None,
+) {
     var left = x
     val gap = TAG_GAP.toPx()
     if (meta.who != null && who != null) {
@@ -2020,7 +2034,7 @@ private fun DrawScope.drawMeta(meta: MetaLine, x: Float, y: Float, line: Float, 
         left += width + gap
     }
     meta.time?.let {
-        drawText(it, color = ink, topLeft = Offset(left, y + (line - it.size.height) / 2))
+        drawText(it, color = ink, topLeft = Offset(left, y + (line - it.size.height) / 2), textDecoration = strike)
         left += it.size.width + gap
     }
     val padX = TAG_PAD_X.toPx()
