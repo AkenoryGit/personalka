@@ -194,8 +194,11 @@ object RateRules {
     /** Тексты полей надбавки ступеней: по полю на порог, надбавки нет — пусто. */
     fun bonusTexts(draft: TierDraft): List<String> = draft.thresholds.indices.map { moneyText(draft.bonuses.getOrNull(it)) }
 
-    /** Пример порога ступени [tier] (2, 3, …) в подсказке поля: 101, 151, дальше — через 50. */
-    fun exampleFrom(tier: Int): Int = T2_FROM + (tier - 2) * (T3_FROM - T2_FROM)
+    /** Пример порога ступени [tier] (2, 3, …) в подсказке поля — как в ступенях-примере: 101, 141, 176, 201, дальше через 25. */
+    fun exampleFrom(tier: Int): Int {
+        val example = ExampleRates.TIER_THRESHOLDS
+        return example.getOrNull(tier - 2) ?: (example.last() + (tier - 1 - example.size) * 25)
+    }
 
     /** Порог из поля: целое от 1 до [MAX_TIER_FROM]. */
     fun threshold(text: String): Int? = text.trim().toIntOrNull()?.takeIf { it in 1..MAX_TIER_FROM }

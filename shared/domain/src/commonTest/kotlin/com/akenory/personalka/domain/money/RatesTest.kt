@@ -157,7 +157,8 @@ class RatesTest {
         assertEquals(listOf("40", "70"), RateRules.bonusTexts(TierDraft(true, listOf(101, 141), emptySet(), listOf(rub(40), rub(70)))))
         assertTrue(RateRules.canAddTier(8))
         assertFalse(RateRules.canAddTier(9))
-        assertEquals(201, RateRules.exampleFrom(4))
+        // Подсказки порогов — как в ступенях-примере, дальше через 25.
+        assertEquals(listOf(101, 141, 176, 201, 226), (2..6).map(RateRules::exampleFrom))
     }
 
     @Test

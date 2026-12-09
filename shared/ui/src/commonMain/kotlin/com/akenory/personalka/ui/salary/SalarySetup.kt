@@ -188,7 +188,7 @@ private fun SalarySetupWizard(
     fun saved(type: Int, place: Int) = RateRules.activeAt(rates.filter { it.rate.typeId == rateTypes[type].first.id }, places[place].id, today)?.amounts
     fun fill(withExample: Boolean): List<String> = rateTypes.indices.flatMap { ti ->
         places.indices.map { pi ->
-            val a = SalarySetupRules.prefill(saved(ti, pi), if (withExample) ExampleRates.amounts(rateTypes[ti].second) else null)
+            val a = SalarySetupRules.prefill(saved(ti, pi), if (withExample) ExampleRates.amounts(rateTypes[ti].second, places[pi].shortName) else null)
             RateRules.moneyText(a?.t1)
         }
     }
@@ -355,11 +355,11 @@ private fun SalarySetupWizard(
                             val key = source ?: return@BottomAction
                             if (fieldsFor != key) {
                                 fields = fill(key == SOURCE_EXAMPLE)
-                                // Пример — со ступенями 101 и 151; свои — без ступеней, пока тренер их не включит.
+                                // Пример — ступени новой мотивации (101 · 141 · 176 · 201); свои — без ступеней, пока тренер их не включит.
                                 if (!hasTiers) {
                                     val on = key == SOURCE_EXAMPLE
                                     tiersOn = on
-                                    thresholds = if (on) listOf(RateRules.T2_FROM.toString(), RateRules.T3_FROM.toString()) else listOf("", "")
+                                    thresholds = if (on) ExampleRates.TIER_THRESHOLDS.map { it.toString() } else listOf("", "")
                                     tierBonuses = if (on) ExampleRates.TIER_BONUSES.map(RateRules::moneyText) else listOf("", "")
                                 }
                                 fieldsFor = key

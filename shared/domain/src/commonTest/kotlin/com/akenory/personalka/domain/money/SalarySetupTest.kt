@@ -95,12 +95,16 @@ class SalarySetupTest {
     fun exampleRatesAndOwnRatesWin() {
         // Пример одинаков для любого места: мест и категорий одного клуба у приложения нет (5.3а).
         val pt = ExampleRates.amounts(ExampleService.PT)
-        // Шаг 5.50: пример — только ставка, надбавка «как в ступенях» (+40 и +80 у ступеней примера 101 и 151).
-        assertEquals(RateAmounts(rub(920), bonuses = null), pt)
-        assertEquals(RateAmounts(rub(1550), bonuses = null), ExampleRates.amounts(ExampleService.SPLIT))
-        assertEquals(RateAmounts(rub(670), bonuses = null), ExampleRates.amounts(ExampleService.INFANT))
-        assertEquals(listOf<Long?>(rub(40), rub(80)), ExampleRates.TIER_BONUSES)
-        assertEquals(rub(1000), PayRate("pt", "bb", d(1, 1), pt.t1, pt.bonuses).amount(3, ExampleRates.TIER_BONUSES))
+        // Шаг 5.50 (решение Дмитрия 09.12.2026): пример — новая мотивация клуба, только ставка, надбавка «как в ступенях».
+        assertEquals(RateAmounts(rub(1080), bonuses = null), pt)
+        assertEquals(RateAmounts(rub(1080), bonuses = null), ExampleRates.amounts(ExampleService.PT, "Зал"))
+        assertEquals(RateAmounts(rub(970), bonuses = null), ExampleRates.amounts(ExampleService.PT, "ДБ"))
+        assertEquals(RateAmounts(rub(1820), bonuses = null), ExampleRates.amounts(ExampleService.SPLIT, "ББ"))
+        assertEquals(RateAmounts(rub(1640), bonuses = null), ExampleRates.amounts(ExampleService.SPLIT, "дб"))
+        assertEquals(RateAmounts(rub(790), bonuses = null), ExampleRates.amounts(ExampleService.INFANT, "ББ"))
+        assertEquals(listOf(101, 141, 176, 201), ExampleRates.TIER_THRESHOLDS)
+        assertEquals(listOf<Long?>(rub(40), rub(70), rub(90), rub(110)), ExampleRates.TIER_BONUSES)
+        assertEquals(rub(1190), PayRate("pt", "bb", d(1, 1), pt.t1, pt.bonuses).amount(5, ExampleRates.TIER_BONUSES))
         assertEquals(ExampleService.PT, ExampleRates.service("pt", "ПТ", isSplit = false, ptTypeId = "pt"))
         assertEquals(ExampleService.SPLIT, ExampleRates.service("s", "Сплит", isSplit = true, ptTypeId = "pt"))
         assertEquals(ExampleService.INFANT, ExampleRates.service("b", "Грудничковое", isSplit = false, ptTypeId = "pt"))

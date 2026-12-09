@@ -96,21 +96,27 @@ class SalarySetupUiTest {
         onNodeWithTag(SETUP_SALARY_DAY_TAG).performTextReplacement("5")
         onNodeWithText(SalarySetupFormat.NEXT).performClick()
 
-        // Без открытой «налог 6,5 %» шага схемы нет. Ступени примера — 101 и 151, надбавка +40 и +80.
+        // Без открытой «налог 6,5 %» шага схемы нет. Ступени примера — новая мотивация клуба (шаг 5.50, решение Дмитрия
+        // 09.12.2026): 101 · 141 · 176 · 201 с надбавкой +40 · +70 · +90 · +110.
         awaitNode(hasText(SalarySetupFormat.TIERS_TITLE))
         onNodeWithTag(SETUP_TIERS_ON_TAG).assertIsOn()
         onNodeWithTag(SETUP_T2_TAG).assertTextContains("101")
-        onNodeWithTag(setupTierBonusTag(1)).assertTextContains("80")
+        onNodeWithTag(SETUP_T3_TAG).assertTextContains("141")
+        onNodeWithTag(setupTierFromTag(3)).assertTextContains("201")
+        onNodeWithTag(setupTierBonusTag(1)).assertTextContains("70")
+        onNodeWithTag(setupTierBonusTag(3)).assertTextContains("110")
         onNodeWithTag(setupAsPtTag("Кинезио")).performScrollTo().performClick()
         onNodeWithText(SalarySetupFormat.NEXT).performClick()
 
-        // Пример одинаков для всех мест тренера и помечен «сверьте».
+        // Пример помечен «сверьте»; одно поле на место — ставка, надбавка «как в ступенях»; в ДБ — свои цены.
         awaitNode(hasText(SalarySetupFormat.EXAMPLE_TEXT))
-        // Шаг 5.50: одно поле на место — ставка; надбавка «как в ступенях».
-        onNodeWithTag(setupRateTag("ПТ", "ББ", 0)).assertTextContains("920")
+        onNodeWithTag(setupRateTag("ПТ", "ББ", 0)).assertTextContains("1080")
+        onNodeWithTag(setupRateTag("ПТ", "ДБ", 0)).assertTextContains("970")
+        onNodeWithTag(setupRateTag("ПТ", "Зал", 0)).assertTextContains("1080")
         onNodeWithTag(setupRateTag("ПТ", "ДБ", 1)).assertDoesNotExist()
-        onNodeWithTag(setupRateTag("Сплит", "Зал", 0)).performScrollTo().assertTextContains("1550")
-        onNodeWithTag(setupRateTag("Груд", "ББ", 0)).performScrollTo().assertTextContains("670")
+        onNodeWithTag(setupRateTag("Сплит", "ДБ", 0)).performScrollTo().assertTextContains("1640")
+        onNodeWithTag(setupRateTag("Сплит", "Зал", 0)).performScrollTo().assertTextContains("1820")
+        onNodeWithTag(setupRateTag("Груд", "ББ", 0)).performScrollTo().assertTextContains("790")
         onNodeWithTag(setupRateTag("ПТ", "ДБ", 0)).performScrollTo().performTextReplacement("850")
         onNodeWithText(SalarySetupFormat.DONE).performClick()
 
@@ -131,9 +137,10 @@ class SalarySetupUiTest {
         val tiers = runBlocking { settings.rates.tiers.first() }.single()
         assertEquals(jan, tiers.validFrom)
         assertTrue(tiers.enabled)
-        assertEquals(listOf(101, 151), tiers.thresholds)
-        assertEquals(listOf<Long?>(rub(40), rub(80)), tiers.bonuses)
-        assertEquals(rub(1000), pt.single { it.locationId == placeId("ББ") }.amount(3, tiers.bonuses))
+        assertEquals(listOf(101, 141, 176, 201), tiers.thresholds)
+        assertEquals(listOf<Long?>(rub(40), rub(70), rub(90), rub(110)), tiers.bonuses)
+        // 150 ПТ — ступень 3: 1 080 + 70 (пример 31 ТЗ 12).
+        assertEquals(rub(1150), pt.single { it.locationId == placeId("ББ") }.amount(3, tiers.bonuses))
         assertEquals(setOf("ПТ", "Сплит", "Грудничковое", "Гидрореабилитация").map(::typeId).toSet(), tiers.ptTypeIds)
     }
 
