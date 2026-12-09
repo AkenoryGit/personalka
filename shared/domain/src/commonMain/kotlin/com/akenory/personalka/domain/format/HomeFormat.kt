@@ -218,13 +218,14 @@ object HomeFormat {
 
     /**
      * Плашка ступени у заголовка «Денег» (5.2, шаг 3.9с): «Ступень 1 · до бонуса 61 ПТ» — сколько ПТ до 101-й по
-     * проведённым; «Ступень 2 · бонус»; «Ступень 3 · максимум». Ступени выключены ([tiers] `null`) — плашки нет.
+     * проведённым; между первой и последней — «Ступень 2 · бонус»; последняя — «Ступень 5 · максимум» (шаг 5.50:
+     * ступеней сколько угодно). Ступени выключены ([tiers] `null`) — плашки нет.
      */
-    fun tierChip(tiers: TierProgress?): String? = when (tiers?.tier) {
-        null -> null
-        1 -> "Ступень 1" + DOT + "до бонуса " + RuText.digits((tiers.t2From - tiers.count).toLong()) + NBSP + "ПТ"
-        2 -> "Ступень 2" + DOT + "бонус"
-        else -> "Ступень " + tiers.tier + DOT + "максимум"
+    fun tierChip(tiers: TierProgress?): String? = when {
+        tiers == null -> null
+        tiers.tier <= 1 -> "Ступень 1" + DOT + "до бонуса " + RuText.digits((tiers.firstFrom - tiers.count).toLong()) + NBSP + "ПТ"
+        tiers.top -> "Ступень " + tiers.tier + DOT + "максимум"
+        else -> "Ступень " + tiers.tier + DOT + "бонус"
     }
 
     /**

@@ -96,18 +96,20 @@ class SalarySetupUiTest {
         onNodeWithTag(SETUP_SALARY_DAY_TAG).performTextReplacement("5")
         onNodeWithText(SalarySetupFormat.NEXT).performClick()
 
-        // Без открытой «налог 6,5 %» шага схемы нет. Ступени примера — 101 и 151.
+        // Без открытой «налог 6,5 %» шага схемы нет. Ступени примера — 101 и 151, надбавка +40 и +80.
         awaitNode(hasText(SalarySetupFormat.TIERS_TITLE))
         onNodeWithTag(SETUP_TIERS_ON_TAG).assertIsOn()
         onNodeWithTag(SETUP_T2_TAG).assertTextContains("101")
+        onNodeWithTag(setupTierBonusTag(1)).assertTextContains("80")
         onNodeWithTag(setupAsPtTag("Кинезио")).performScrollTo().performClick()
         onNodeWithText(SalarySetupFormat.NEXT).performClick()
 
         // Пример одинаков для всех мест тренера и помечен «сверьте».
         awaitNode(hasText(SalarySetupFormat.EXAMPLE_TEXT))
+        // Шаг 5.50: одно поле на место — ставка; надбавка «как в ступенях».
         onNodeWithTag(setupRateTag("ПТ", "ББ", 0)).assertTextContains("920")
-        onNodeWithTag(setupRateTag("ПТ", "ДБ", 1)).assertTextContains("960")
-        onNodeWithTag(setupRateTag("Сплит", "Зал", 1)).performScrollTo().assertTextContains("1600")
+        onNodeWithTag(setupRateTag("ПТ", "ДБ", 1)).assertDoesNotExist()
+        onNodeWithTag(setupRateTag("Сплит", "Зал", 0)).performScrollTo().assertTextContains("1550")
         onNodeWithTag(setupRateTag("Груд", "ББ", 0)).performScrollTo().assertTextContains("670")
         onNodeWithTag(setupRateTag("ПТ", "ДБ", 0)).performScrollTo().performTextReplacement("850")
         onNodeWithText(SalarySetupFormat.DONE).performClick()
@@ -123,11 +125,15 @@ class SalarySetupUiTest {
         val pt = rates.filter { it.typeId == typeId("ПТ") }
         assertEquals(3, pt.size)
         assertEquals(rub(850), pt.single { it.locationId == placeId("ДБ") }.amountT1)
+        assertTrue(pt.all { it.fromTiers })
         assertEquals(setOf(jan), rates.map { it.validFrom }.toSet())
         assertEquals(3, rates.count { it.typeId == typeId("Грудничковое") })
         val tiers = runBlocking { settings.rates.tiers.first() }.single()
         assertEquals(jan, tiers.validFrom)
         assertTrue(tiers.enabled)
+        assertEquals(listOf(101, 151), tiers.thresholds)
+        assertEquals(listOf<Long?>(rub(40), rub(80)), tiers.bonuses)
+        assertEquals(rub(1000), pt.single { it.locationId == placeId("ББ") }.amount(3, tiers.bonuses))
         assertEquals(setOf("ПТ", "Сплит", "Грудничковое", "Гидрореабилитация").map(::typeId).toSet(), tiers.ptTypeIds)
     }
 
@@ -159,7 +165,7 @@ class SalarySetupUiTest {
         val rates = runBlocking { settings.rates.rates.first() }.map { it.rate }
         val bb = rates.single()
         assertEquals(rub(900), bb.amountT1)
-        assertEquals(null, bb.amountT2)
+        assertEquals(emptyList(), bb.bonuses)
         assertEquals(placeId("ББ"), bb.locationId)
         assertFalse(runBlocking { settings.rates.tiers.first() }.single().enabled)
         assertEquals(10, runBlocking { settings.salary.schemes.first() }.single().scheme.salaryDay)

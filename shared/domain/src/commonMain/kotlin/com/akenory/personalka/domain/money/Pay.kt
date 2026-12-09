@@ -37,32 +37,91 @@ data class PayType(
     val roundUpHours: Boolean = false,
 )
 
-/** Версия ставки тренера (ТЗ 3.3). [locationId] пусто — для любого места; [sptCloseBonus] — только у СПТ. */
+/**
+ * Версия ставки тренера (ТЗ 3.3). [locationId] пусто — для любого места; [sptCloseBonus] — только у СПТ.
+ * [amountT1] — базовая ставка (до первого порога ступеней). [bonuses] — своя надбавка к базе на ступенях 2, 3, …
+ * (копейки, `null` в списке — как ступень ниже); `null` вместо списка — надбавка «как в ступенях»: из версии ступеней
+ * месяца (шаг 5.50, просьба Дмитрия 09.12.2026: в новой мотивации клуба надбавка одна на все виды и места).
+ */
 data class PayRate(
     val typeId: String,
     val locationId: String?,
     val validFrom: LocalDate,
     val amountT1: Long,
-    val amountT2: Long? = null,
-    val amountT3: Long? = null,
+    val bonuses: List<Long?>? = emptyList(),
     val sptCloseBonus: Long? = null,
 ) {
-    /** Ставка ступени [tier]; у ступени нет своей суммы — сумма ступени ниже. */
-    fun amount(tier: Int): Long = when (tier) {
-        3 -> amountT3 ?: amountT2 ?: amountT1
-        2 -> amountT2 ?: amountT1
-        else -> amountT1
+    /** Надбавка «как в ступенях», а не своя. */
+    val fromTiers: Boolean get() = bonuses == null
+
+    /** Ставка ступени [tier]: база + надбавка ступени — своя или [tierBonuses] из ступеней месяца (ТЗ 4.7). */
+    fun amount(tier: Int, tierBonuses: List<Long?> = emptyList()): Long = amountT1 + TierRules.bonus(bonuses ?: tierBonuses, tier)
+
+    companion object {
+        /**
+         * Ставка суммами ступеней 1–3, как она вносилась и хранилась до шага 5.50 (версия базы 29): своя надбавка —
+         * разницы с базой, «920 / 960 / 1 000» → 920, +40, +80. Ступень без суммы — как ступень ниже, как и было.
+         */
+        operator fun invoke(
+            typeId: String,
+            locationId: String?,
+            validFrom: LocalDate,
+            amountT1: Long,
+            amountT2: Long?,
+            amountT3: Long? = null,
+            sptCloseBonus: Long? = null,
+        ): PayRate = PayRate(typeId, locationId, validFrom, amountT1, TierRules.legacyBonuses(amountT1, amountT2, amountT3), sptCloseBonus)
     }
 }
 
-/** Версия ступеней (ТЗ 3.3, TierSchemeVersion): с 1-го числа месяца. */
+/**
+ * Версия ступеней (ТЗ 3.3, TierSchemeVersion): с 1-го числа месяца. [thresholds] — пороги ступеней 2, 3, … по
+ * возрастанию; [bonuses] — надбавка к ставке на этих ступенях у ставок «как в ступенях» (шаг 5.50).
+ */
 data class TierScheme(
     val validFrom: LocalDate,
     val enabled: Boolean = true,
-    val t2From: Int = 101,
-    val t3From: Int = 151,
+    val thresholds: List<Int> = listOf(TierRules.T2_FROM, TierRules.T3_FROM),
     val ptTypeIds: Set<String>,
-)
+    val bonuses: List<Long?> = emptyList(),
+) {
+    /** Надбавки ступеней для ставок «как в ступенях»: выключенная схема — без надбавок. */
+    val activeBonuses: List<Long?> get() = if (enabled) bonuses else emptyList()
+}
+
+/** Ступени любого числа и надбавка (ТЗ 4.6, 4.7, шаг 5.50). */
+object TierRules {
+    /** Пороги-пример (5.3а): ступень 2 — со 101-й ПТ, ступень 3 — со 151-й. */
+    const val T2_FROM = 101
+    const val T3_FROM = 151
+
+    /** Порогов не больше 9 — ступеней не больше 10. */
+    const val MAX_THRESHOLDS = 9
+
+    /** Ступень по счётчику [n]: 1 + сколько порогов он достиг. */
+    fun tierOf(thresholds: List<Int>, n: Int): Int = 1 + thresholds.count { n >= it }
+
+    /**
+     * Надбавка ступени [tier] по списку надбавок ступеней 2, 3, …: у ступени нет своей — ближайшей ниже, нет ни одной —
+     * 0. Ступень 1 — без надбавки.
+     */
+    fun bonus(bonuses: List<Long?>, tier: Int): Long =
+        (minOf(tier, bonuses.size + 1) downTo 2).firstNotNullOfOrNull { bonuses[it - 2] } ?: 0
+
+    /**
+     * Своя надбавка по суммам ступеней 1–3 (до шага 5.50): ступень 2 без суммы — без надбавки, ступень 3 без суммы —
+     * как ступень 2. Обе пусто — надбавки нет.
+     */
+    fun legacyBonuses(t1: Long, t2: Long?, t3: Long?): List<Long?> = when {
+        t2 == null && t3 == null -> emptyList()
+        t3 == null -> listOf(t2!! - t1)
+        else -> listOf(t2?.minus(t1), t3 - t1)
+    }
+
+    /** Сумма ступени 2 или 3 по базе и своей надбавке — для телефонов на прежней сборке (3.3); надбавки нет — `null`. */
+    fun legacyAmount(t1: Long, bonuses: List<Long?>?, tier: Int): Long? =
+        if (bonuses.isNullOrEmpty()) null else t1 + bonus(bonuses, tier)
+}
 
 /**
  * Версия схемы выплат владельца группы (ТЗ 3.2, 3.6) — для его доли налога w (4.8). У коллеги хранится только вид
@@ -286,19 +345,16 @@ object PayRules {
     fun ptCount(trainings: List<PayTraining>, ptTypeIds: Set<String>, forecast: Boolean = false): Int =
         trainings.count { it.typeId in ptTypeIds && paidClients(it, forecast) > 0 }
 
-    /** Ступень по счётчику [n] (ТЗ 4.6): выключенная схема или её нет — всегда 1. */
-    fun tier(scheme: TierScheme?, n: Int): Int = when {
-        scheme == null || !scheme.enabled -> 1
-        n >= scheme.t3From -> 3
-        n >= scheme.t2From -> 2
-        else -> 1
-    }
+    /** Ступень по счётчику [n] (ТЗ 4.6): 1 + сколько порогов достигнуто; выключенная схема или её нет — всегда 1. */
+    fun tier(scheme: TierScheme?, n: Int): Int =
+        if (scheme == null || !scheme.enabled) 1 else TierRules.tierOf(scheme.thresholds, n)
 
     /**
      * Оплата одной тренировки по ступени месяца [tier] (ТЗ 4.7). Ставка — по типу, месту и дню тренировки (3.3),
      * ступень — только у типов с `tier_dependent`. Округление — до копейки по каждой тренировке, половина вверх.
      * Дежурство и `OTHER` без клиентов оплачиваются, когда проведены (в прогнозе — когда не отменены).
-     * Группа делится с коллегами по 4.8 ([share]); G считается по ставкам тренера.
+     * Группа делится с коллегами по 4.8 ([share]); G считается по ставкам тренера. [tierBonuses] — надбавка ступеней
+     * месяца для ставок «как в ступенях» (шаг 5.50).
      */
     fun pay(
         training: PayTraining,
@@ -308,6 +364,7 @@ object PayRules {
         forecast: Boolean = false,
         owners: OwnerSchemes = OwnerSchemes(),
         expected: ExpectedKids? = null,
+        tierBonuses: List<Long?> = emptyList(),
     ): TrainingPay {
         val type = types[training.typeId]
         val p = paidClients(training, forecast, expected?.total)
@@ -321,7 +378,7 @@ object PayRules {
         if (type == null) return missing
 
         fun amountOf(of: PayType): Long? =
-            rateOf(of.id, training, rates)?.amount(if (of.tierDependent) tier else 1)
+            rateOf(of.id, training, rates)?.amount(if (of.tierDependent) tier else 1, tierBonuses)
 
         return when (type.kind) {
             TrainingKind.PERSONAL, TrainingKind.SPT ->
@@ -448,6 +505,7 @@ object PayRules {
         val ofMonth = inMonth(trainings, month)
         val scheme = Versions.activeIn(schemes, month) { it.validFrom }
         val ptIds = ptTypeIds(scheme, types)
+        val bonuses = scheme?.activeBonuses.orEmpty()
         val byId = types.associateBy { it.id }
         // Шаг 5.10в: с [shownOnly] запланированные типы без «В прогнозе» идут в прогноз как в факт — только отмеченные.
         val off = { t: PayTraining -> shownOnly && t.status == TrainingStatus.PLANNED && byId[t.typeId]?.inForecast == false }
@@ -457,7 +515,7 @@ object PayRules {
         val nForecast = countForecast(ofMonth)
         val tier = tier(scheme, n)
         val forecastTier = tier(scheme, nForecast)
-        val pays = ofMonth.map { pay(it, byId, rates, tier, owners = owners) }
+        val pays = ofMonth.map { pay(it, byId, rates, tier, owners = owners, tierBonuses = bonuses) }
         val sptBonus = SptRules.bonusIn(month, spt, rates)
         val adjusted = adjustments.sumOf { it.amount }
         val adjustedInClub = adjustments.filter { it.inClubAccrual }.sumOf { it.amount }
@@ -465,7 +523,7 @@ object PayRules {
         val expectedOf = { t: PayTraining ->
             if (fc(t) && t.status == TrainingStatus.PLANNED && kindOf(t) == TrainingKind.GROUP) expectedChildren(t, trainings, now) else null
         }
-        val forecastPays = ofMonth.map { pay(it, byId, rates, forecastTier, forecast = fc(it), owners = owners, expected = expectedOf(it)) }
+        val forecastPays = ofMonth.map { pay(it, byId, rates, forecastTier, forecast = fc(it), owners = owners, expected = expectedOf(it), tierBonuses = bonuses) }
         val forecast = sptBonus + adjusted + forecastPays.sumOf { it.earned }
         // Прогноз с отменами: запланированные ПТ и сплиты, которые принесут деньги, — со скидкой на обычную долю отмен.
         val discounted = { t: PayTraining -> cancels != null && fc(t) && t.status == TrainingStatus.PLANNED && kindOf(t) in CancelRules.KINDS }
@@ -473,7 +531,7 @@ object PayRules {
         val likelyPtCount = nForecast - plannedPt + (cancels?.keep(plannedPt) ?: plannedPt)
         val likelyTier = tier(scheme, likelyPtCount)
         val likelyPays = if (likelyTier == forecastTier) forecastPays else ofMonth.map {
-            pay(it, byId, rates, likelyTier, forecast = fc(it), owners = owners, expected = expectedOf(it))
+            pay(it, byId, rates, likelyTier, forecast = fc(it), owners = owners, expected = expectedOf(it), tierBonuses = bonuses)
         }
         // Остаток дня (5.2, шаги 5.3ш и 5.3щ): запланированные — по ступени, до которой доведут сегодняшние ПТ:
         // проведено за месяц плюс запланированные на сегодня. Не переваливаем за порог — по ступени «Заработано».
@@ -482,7 +540,7 @@ object PayRules {
         } ?: 0
         val todayTier = tier(scheme, n + todayPlannedPt)
         val plannedNow = ofMonth.filter { it.status == TrainingStatus.PLANNED }
-            .map { pay(it, byId, rates, todayTier, forecast = fc(it), owners = owners, expected = expectedOf(it)) }
+            .map { pay(it, byId, rates, todayTier, forecast = fc(it), owners = owners, expected = expectedOf(it), tierBonuses = bonuses) }
         val (cut, kept) = ofMonth.zip(likelyPays).partition { (t, _) -> discounted(t) }
         val likely = sptBonus + adjusted + kept.sumOf { it.second.earned } +
             cut.sumOf { it.second.earned }.let { cancels?.keep(it) ?: it }

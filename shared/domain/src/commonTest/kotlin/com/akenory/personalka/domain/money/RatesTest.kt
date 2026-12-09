@@ -80,21 +80,42 @@ class RatesTest {
     }
 
     @Test
-    fun tierTwoWithoutTierOneIsAnError() {
-        assertTrue(RateRules.needsT1(null, rub(960), null, null))
-        assertTrue(RateRules.needsT1(null, null, null, rub(140)))
-        assertFalse(RateRules.needsT1(null, null, null, null))
-        assertFalse(RateRules.needsT1(rub(920), null, null, null))
+    fun bonusWithoutBaseIsAnError() {
+        assertTrue(RateRules.needsT1(null, listOf(rub(40)), null))
+        assertTrue(RateRules.needsT1(null, emptyList(), rub(140)))
+        assertFalse(RateRules.needsT1(null, null, null))
+        assertFalse(RateRules.needsT1(null, listOf(null), null))
+        assertFalse(RateRules.needsT1(rub(920), listOf(rub(40)), null))
+    }
+
+    @Test
+    fun ownBonusFromFields() {
+        // Пустое поле — как ступень ниже; пустые в конце не пишутся; «+40, пусто» — то же, что «+40».
+        assertEquals(listOf<Long?>(rub(40), null, rub(90)), RateRules.bonuses(listOf("40", "", "90", "")))
+        assertEquals(emptyList(), RateRules.bonuses(listOf("", "")))
+        assertTrue(RateRules.same(RateAmounts(rub(920), listOf(rub(40), null)), RateAmounts(rub(920), listOf(rub(40)))))
+        assertFalse(RateRules.same(RateAmounts(rub(920), bonuses = null), RateAmounts(rub(920), emptyList())))
+        assertEquals(4, RateRules.bonusFields(4, listOf(rub(40))))
+        assertEquals(2, RateRules.bonusFields(0, listOf(rub(40), rub(80))))
+    }
+
+    @Test
+    fun versionEqualToPreviousIsRemoved() {
+        // Шаг 5.50: правка версии 01.02 так, что она совпала с версией 01.01, — версия 01.02 удаляется.
+        val list = listOf(saved("a", "bb", d(1, 1), 920), saved("b", "bb", d(2, 1), 1080))
+        assertEquals(listOf(RateChange.Remove("b")), RateRules.changes(list, d(2, 1), mapOf("bb" to RateAmounts(rub(920)))))
     }
 
     @Test
     fun bonusesLikePt() {
-        // ТЗ 3.3: ступени 2 и 3 = своя базовая + та же прибавка, что у ПТ в этом месте (ПТ · ББ 920 / 960 / 1 000).
+        // ТЗ 3.3, шаг 5.50: своя надбавка — та же, что у ПТ в этом месте (ПТ · ББ 920 / 960 / 1 000 — это +40, +80).
         val pt = RateAmounts(rub(920), rub(960), rub(1000))
-        assertEquals(rub(790) to rub(830), RateRules.likePt(rub(750), pt))
+        assertEquals(listOf<Long?>(rub(40), rub(80)), RateRules.likePt(pt, emptyList()))
         // У ПТ в ДБ только две ступени — третьей не появляется.
-        assertEquals(rub(1040) to null, RateRules.likePt(rub(1000), RateAmounts(rub(830), rub(870))))
-        assertNull(RateRules.likePt(rub(750), null))
+        assertEquals(listOf<Long?>(rub(40)), RateRules.likePt(RateAmounts(rub(830), rub(870)), emptyList()))
+        // У ПТ надбавка «как в ступенях» — берётся надбавка ступеней.
+        assertEquals(listOf<Long?>(rub(40), rub(70)), RateRules.likePt(RateAmounts(rub(1080), bonuses = null), listOf(rub(40), rub(70))))
+        assertNull(RateRules.likePt(null, listOf(rub(40))))
         assertTrue(RateRules.canCopyPtBonus(TrainingKind.PERSONAL, tierDependent = true, isPt = false))
         assertFalse(RateRules.canCopyPtBonus(TrainingKind.PERSONAL, tierDependent = true, isPt = true))
         assertFalse(RateRules.canCopyPtBonus(TrainingKind.SPLIT, tierDependent = true, isPt = false))
@@ -112,12 +133,14 @@ class RatesTest {
         val month = YearMonth(2026, 10)
         // Пока ступеней нет — без ступеней, поля порогов пустые (пример 101 и 151 — в подсказке, шаг 5.3а).
         assertEquals(TierDraft(false, 101, 151, setOf("pt", "split")), RateRules.tierDraft(emptyList(), month, setOf("pt", "split")))
-        assertEquals("", RateRules.thresholdText(emptyList(), month, 101))
+        assertEquals(listOf("", ""), RateRules.thresholdTexts(emptyList(), month, RateRules.tierDraft(emptyList(), month, emptySet())))
         assertEquals("например, 101", com.akenory.personalka.domain.format.RateFormat.example(101))
-        val versions = listOf(TierScheme(d(9, 1), enabled = false, ptTypeIds = setOf("pt")), TierScheme(d(11, 1), t2From = 90, t3From = 140, ptTypeIds = setOf("pt", "kin")))
+        val versions = listOf(TierScheme(d(9, 1), enabled = false, ptTypeIds = setOf("pt")), TierScheme(d(11, 1), thresholds = listOf(90, 140), ptTypeIds = setOf("pt", "kin")))
         assertEquals(TierDraft(false, 101, 151, setOf("pt")), RateRules.tierDraft(versions, month, setOf("x")))
         assertEquals(TierDraft(true, 90, 140, setOf("pt", "kin")), RateRules.tierDraft(versions, YearMonth(2026, 11), setOf("x")))
-        assertEquals("90", RateRules.thresholdText(versions, YearMonth(2026, 11), 90))
+        val november = RateRules.tierDraft(versions, YearMonth(2026, 11), setOf("x"))
+        assertEquals(listOf("90", "140"), RateRules.thresholdTexts(versions, YearMonth(2026, 11), november))
+        assertEquals(listOf("", ""), RateRules.bonusTexts(november))
         assertEquals(d(11, 1), RateRules.tierFrom(YearMonth(2026, 11)))
         assertEquals(101, RateRules.threshold(" 101 "))
         assertNull(RateRules.threshold("0"))
@@ -125,20 +148,38 @@ class RatesTest {
         assertNull(RateRules.tierProblem(101, 151))
         assertEquals("Ступень 3 начинается позже ступени 2", RateRules.tierProblem(151, 151))
         assertNotNull(RateRules.tierProblem(null, 151))
+        // Шаг 5.50: ступеней сколько угодно, хотя бы одна; пороги по возрастанию.
+        assertNull(RateRules.tierProblem(listOf(101, 141, 176, 201)))
+        assertEquals("Ступень 4 начинается позже ступени 3", RateRules.tierProblem(listOf(101, 141, 141, 201)))
+        assertEquals("Добавьте хотя бы одну ступень", RateRules.tierProblem(emptyList()))
+        assertNull(RateRules.tierRowsProblem(listOf("101", "141"), listOf("40", "")))
+        assertEquals("Сумма — числом: 920 или 13 546,50", RateRules.tierRowsProblem(listOf("101"), listOf("сорок")))
+        assertEquals(listOf("40", "70"), RateRules.bonusTexts(TierDraft(true, listOf(101, 141), emptySet(), listOf(rub(40), rub(70)))))
+        assertTrue(RateRules.canAddTier(8))
+        assertFalse(RateRules.canAddTier(9))
+        assertEquals(201, RateRules.exampleFrom(4))
     }
 
     @Test
     fun strings() {
-        assertEquals(s("920 / 960 / 1^000"), RateFormat.amounts(RateAmounts(rub(920), rub(960), rub(1000))))
+        assertEquals("920 +40 +80", RateFormat.amounts(RateAmounts(rub(920), rub(960), rub(1000))))
+        // Надбавка «как в ступенях» — только ставка: надбавка видна в строке ступеней.
+        assertEquals(s("1^080"), RateFormat.amounts(RateAmounts(rub(1080), bonuses = null)))
+        // Пустое место своей надбавки — как ступень ниже.
+        assertEquals("920 +40 +40 +90", RateFormat.amounts(RateAmounts(rub(920), listOf(rub(40), null, rub(90)))))
         assertEquals("200 + 140 за блок", RateFormat.amounts(RateAmounts(rub(200), sptBonus = rub(140))))
         assertEquals(
-            s("ББ_920 / 960 / 1^000 · ДБ_830 · Зал_—"),
+            s("ББ_920 +40 +80 · ДБ_830 · Зал_—"),
             RateFormat.summary(listOf("ББ" to RateAmounts(rub(920), rub(960), rub(1000)), "ДБ" to RateAmounts(rub(830)), "Зал" to null), PayUnit.PER_SESSION),
         )
         assertEquals(s("ББ_270 · ДБ_— за_клиента"), RateFormat.summary(listOf("ББ" to RateAmounts(rub(270)), "ДБ" to null), PayUnit.PER_CLIENT))
         assertEquals(s("200_₽ за_час"), RateFormat.summary(listOf(null to RateAmounts(rub(200))), PayUnit.PER_HOUR))
         assertEquals("Нет ставки", RateFormat.summary(listOf("ББ" to null), PayUnit.PER_SESSION))
-        assertEquals(s("Ступень 2 — от 101_ПТ, 3 — от 151 · с_01.10.2026"), RateFormat.tiers(TierDraft(true, 101, 151, emptySet()), d(10, 1)))
+        assertEquals(s("Ступени от 101 · 151_ПТ · с_01.10.2026"), RateFormat.tiers(TierDraft(true, 101, 151, emptySet()), d(10, 1)))
+        val motivation = TierDraft(true, listOf(101, 141, 176, 201), emptySet(), listOf(rub(40), rub(70), rub(90), rub(110)))
+        assertEquals(s("Ступени от 101 · 141 · 176 · 201_ПТ"), RateFormat.tiers(motivation, null))
+        assertEquals("надбавка +40 · +70 · +90 · +110", RateFormat.tierBonuses(motivation))
+        assertNull(RateFormat.tierBonuses(TierDraft(true, 101, 151, emptySet())))
         assertEquals("Без ступеней", RateFormat.tiers(TierDraft(false, 101, 151, emptySet()), null))
         assertEquals(s("Нет ставки у 3_типов"), RateFormat.settingsRow(3, TierDraft(true, 101, 151, emptySet())))
         assertEquals(s("Нет ставки у 1_типа"), RateFormat.settingsRow(1, TierDraft(true, 101, 151, emptySet())))

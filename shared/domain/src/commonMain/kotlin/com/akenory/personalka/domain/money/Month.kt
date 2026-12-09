@@ -229,7 +229,7 @@ object SalaryPlan {
         val reached = withExtra(high)
         if (reached.likelyTier <= base.likelyTier) return Shortfall(missing, high)
         val scheme = Versions.activeIn(input.schemes, input.month) { it.validFrom }
-        val from = scheme?.let { if (reached.likelyTier >= 3) it.t3From else it.t2From }
+        val from = scheme?.thresholds?.getOrNull(reached.likelyTier - 2)
         return Shortfall(missing, high, reached.likelyTier, from)
     }
 

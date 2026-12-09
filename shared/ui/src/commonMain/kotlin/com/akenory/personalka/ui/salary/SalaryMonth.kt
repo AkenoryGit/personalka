@@ -745,19 +745,19 @@ private fun TierCard(t: TierProgress, period: MonthPeriod, data: SalaryMonthData
     val colors = PersonalkaTheme.colors
     SalaryCard {
         CardHeader(SalaryFormat.TIER, SalaryFormat.tierHeader(t, period))
-        val max = maxOf(t.t3From + 9, t.forecastCount, t.count).toFloat()
+        val max = maxOf(t.lastFrom + 9, t.forecastCount, t.count).toFloat()
         val shownForecast = if (period == MonthPeriod.PAST) t.count else t.forecastCount
         BoxWithConstraints(Modifier.fillMaxWidth().padding(top = Dimens.space2)) {
             val width = maxWidth
             Column {
                 TwoPartBar(t.count / max, shownForecast / max, 12.dp)
                 Box(Modifier.fillMaxWidth().height(20.dp)) {
-                    listOf(t.t2From, t.t3From).forEach { from ->
+                    t.thresholds.forEach { from ->
                         Muted("$from", Modifier.offset(x = width * (from / max) - 12.dp).width(24.dp))
                     }
                 }
             }
-            listOf(t.t2From, t.t3From).forEach { from ->
+            t.thresholds.forEach { from ->
                 Box(Modifier.offset(x = width * (from / max) - 1.dp).width(2.dp).height(12.dp).background(colors.text))
             }
         }

@@ -95,9 +95,12 @@ class SalarySetupTest {
     fun exampleRatesAndOwnRatesWin() {
         // Пример одинаков для любого места: мест и категорий одного клуба у приложения нет (5.3а).
         val pt = ExampleRates.amounts(ExampleService.PT)
-        assertEquals(RateAmounts(rub(920), rub(960), rub(1000)), pt)
-        assertEquals(RateAmounts(rub(1550), rub(1600), rub(1650)), ExampleRates.amounts(ExampleService.SPLIT))
-        assertEquals(RateAmounts(rub(670), rub(700), rub(730)), ExampleRates.amounts(ExampleService.INFANT))
+        // Шаг 5.50: пример — только ставка, надбавка «как в ступенях» (+40 и +80 у ступеней примера 101 и 151).
+        assertEquals(RateAmounts(rub(920), bonuses = null), pt)
+        assertEquals(RateAmounts(rub(1550), bonuses = null), ExampleRates.amounts(ExampleService.SPLIT))
+        assertEquals(RateAmounts(rub(670), bonuses = null), ExampleRates.amounts(ExampleService.INFANT))
+        assertEquals(listOf<Long?>(rub(40), rub(80)), ExampleRates.TIER_BONUSES)
+        assertEquals(rub(1000), PayRate("pt", "bb", d(1, 1), pt.t1, pt.bonuses).amount(3, ExampleRates.TIER_BONUSES))
         assertEquals(ExampleService.PT, ExampleRates.service("pt", "ПТ", isSplit = false, ptTypeId = "pt"))
         assertEquals(ExampleService.SPLIT, ExampleRates.service("s", "Сплит", isSplit = true, ptTypeId = "pt"))
         assertEquals(ExampleService.INFANT, ExampleRates.service("b", "Грудничковое", isSplit = false, ptTypeId = "pt"))

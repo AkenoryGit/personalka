@@ -55,6 +55,7 @@ import com.akenory.personalka.ui.components.RowDivider
 import com.akenory.personalka.ui.components.SectionLabel
 import com.akenory.personalka.ui.components.SwitchRow
 import com.akenory.personalka.ui.icons.PIcons
+import com.akenory.personalka.ui.settings.TierRows
 import com.akenory.personalka.ui.shell.TopBar
 import com.akenory.personalka.ui.training.DatePickerPanel
 import com.akenory.personalka.ui.training.PickBox
@@ -81,10 +82,13 @@ internal const val SOURCE_OWN = "own"
 internal fun sourceTag(key: String) = "salary-source-$key"
 internal fun schemeTag(k: PaySchemeKind) = "scheme-${k.name}"
 internal fun setupRateTag(type: String, place: String, tier: Int) = "setup-rate-$type-$place-$tier"
+internal fun setupTierFromTag(index: Int) = when (index) {
+    0 -> SETUP_T2_TAG
+    1 -> SETUP_T3_TAG
+    else -> "salary-setup-t${index + 2}"
+}
+internal fun setupTierBonusTag(index: Int) = "salary-setup-bonus-${index + 2}"
 internal fun setupAsPtTag(name: String) = "setup-as-pt-$name"
-
-/** Ступени 1–3 одной ставки в полях мастера. */
-private const val TIERS = 3
 
 /** Возможности аккаунта, открытые сегодня: «Официально с налогом 6,5 %» видна только с ней (1.5, 4.11). */
 @Composable
@@ -162,8 +166,8 @@ private fun SalarySetupWizard(
     }
     val hasTiers = tierVersions.isNotEmpty()
     var tiersOn by rememberSaveable { mutableStateOf(initialTiers.enabled) }
-    var t2 by rememberSaveable { mutableStateOf(RateRules.thresholdText(tierVersions, tierMonth, initialTiers.t2From)) }
-    var t3 by rememberSaveable { mutableStateOf(RateRules.thresholdText(tierVersions, tierMonth, initialTiers.t3From)) }
+    var thresholds by rememberSaveable { mutableStateOf(RateRules.thresholdTexts(tierVersions, tierMonth, initialTiers)) }
+    var tierBonuses by rememberSaveable { mutableStateOf(RateRules.bonusTexts(initialTiers)) }
     var asPt by rememberSaveable { mutableStateOf(initialTiers.ptTypeIds.toList()) }
 
     val schemes = SalarySetupRules.schemes(open)
@@ -179,37 +183,34 @@ private fun SalarySetupWizard(
     val rateTypes = types.mapNotNull { t -> ExampleRates.service(t.id, t.name, t.kind == TrainingKind.SPLIT, ptId)?.let { t to it } }
         .distinctBy { it.second }
 
-    fun index(type: Int, place: Int, tier: Int) = (type * places.size + place) * TIERS + tier
+    // Ставка — одно поле на место (шаг 5.50): надбавка «как в ступенях» вписывается на шаге ступеней.
+    fun index(type: Int, place: Int) = type * places.size + place
+    fun saved(type: Int, place: Int) = RateRules.activeAt(rates.filter { it.rate.typeId == rateTypes[type].first.id }, places[place].id, today)?.amounts
     fun fill(withExample: Boolean): List<String> = rateTypes.indices.flatMap { ti ->
-        places.indices.flatMap { pi ->
-            val own = RateRules.activeAt(rates.filter { it.rate.typeId == rateTypes[ti].first.id }, places[pi].id, today)?.amounts
-            val a = SalarySetupRules.prefill(own, if (withExample) ExampleRates.amounts(rateTypes[ti].second) else null)
-            listOf(RateRules.moneyText(a?.t1), RateRules.moneyText(a?.t2), RateRules.moneyText(a?.t3))
+        places.indices.map { pi ->
+            val a = SalarySetupRules.prefill(saved(ti, pi), if (withExample) ExampleRates.amounts(rateTypes[ti].second) else null)
+            RateRules.moneyText(a?.t1)
         }
     }
     fun text(i: Int) = fields.getOrElse(i) { "" }
-    // Ступени без ступеней — одно поле «Ставка»: ступени 2–3 не пишутся.
-    val tierCount = if (tiersOn) TIERS else 1
 
     val salaryDayValue = SalarySetupRules.day(salaryDay)
     val advanceDayValue = SalarySetupRules.day(advanceDay)
     val advanceValue = RateRules.money(advance)
     val advanceProblem = RateRules.moneyProblem(advance)
-    val t2From = RateRules.threshold(t2)
-    val t3From = RateRules.threshold(t3)
-    val tierProblem = if (tiersOn) RateRules.tierProblem(t2From, t3From) else null
+    val tierProblem = if (tiersOn) RateRules.tierRowsProblem(thresholds, tierBonuses) else null
 
-    // Введённые ставки: тип → место → суммы; пустые места не пишутся; ступень 2–3 без ступени 1 — ошибка.
+    // Введённые ставки: тип → место → суммы; пустые места не пишутся. Со ступенями надбавка — «как в ступенях»,
+    // а у уже внесённой ставки — её собственная; без ступеней — только ставка.
     val entered = mutableMapOf<String, Map<String, RateAmounts>>()
     val rateProblems = mutableSetOf<Int>()
     rateTypes.forEachIndexed { ti, (type, _) ->
         val byPlace = linkedMapOf<String, RateAmounts>()
         places.forEachIndexed { pi, place ->
-            val values = (0 until TIERS).map { if (it < tierCount) RateRules.money(text(index(ti, pi, it))) else null }
-            (0 until tierCount).forEach { if (RateRules.moneyProblem(text(index(ti, pi, it))) != null) rateProblems += index(ti, pi, it) }
-            val (a1, a2, a3) = values
-            if (RateRules.needsT1(a1, a2, a3, null)) rateProblems += index(ti, pi, 0)
-            if (a1 != null) byPlace[place.id] = RateAmounts(a1, a2, a3)
+            val i = index(ti, pi)
+            if (RateRules.moneyProblem(text(i)) != null) rateProblems += i
+            val base = RateRules.money(text(i)) ?: return@forEachIndexed
+            byPlace[place.id] = RateAmounts(base, if (tiersOn) saved(ti, pi)?.bonuses else emptyList())
         }
         entered[type.id] = byPlace
     }
@@ -297,20 +298,10 @@ private fun SalarySetupWizard(
                         StepTitle(number(3), pages.size, SalarySetupFormat.TIERS_TITLE, SalarySetupFormat.TIERS_TEXT)
                         SwitchRow(RateFormat.TIERS_ON, tiersOn, { tiersOn = it }, Modifier.testTag(SETUP_TIERS_ON_TAG), subtitle = if (tiersOn) null else RateFormat.TIERS_ON_NOTE)
                         if (tiersOn) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(Dimens.space2)) {
-                                val number = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next)
-                                Field(
-                                    RateFormat.T2_FROM, t2, { t2 = it }, Modifier.weight(1f),
-                                    error = if (t2.isNotBlank() && t2From == null) "" else null, keyboardOptions = number, tag = SETUP_T2_TAG,
-                                    placeholder = RateFormat.example(RateRules.T2_FROM),
-                                )
-                                Field(
-                                    RateFormat.T3_FROM, t3, { t3 = it }, Modifier.weight(1f),
-                                    error = if (tierProblem != null && t2From != null && t3.isNotBlank()) "" else null, keyboardOptions = number, tag = SETUP_T3_TAG,
-                                    placeholder = RateFormat.example(RateRules.T3_FROM),
-                                )
-                            }
-                            if (t2.isNotBlank() && t3.isNotBlank()) tierProblem?.let { ErrorText(it) }
+                            TierRows(
+                                thresholds, { thresholds = it }, tierBonuses, { tierBonuses = it }, ::setupTierFromTag, ::setupTierBonusTag,
+                                tierProblem.takeIf { thresholds.all { it.isNotBlank() } },
+                            )
                         }
                         SectionLabel(RateFormat.AS_PT)
                         ListCard {
@@ -331,28 +322,19 @@ private fun SalarySetupWizard(
                         rateTypes.forEachIndexed { ti, (type, _) ->
                             places.forEachIndexed { pi, place ->
                                 SectionLabel("${type.name} · ${place.shortName}")
-                                Row(horizontalArrangement = Arrangement.spacedBy(Dimens.space2)) {
-                                    val labels = if (tiersOn) listOf(RateFormat.TIER_1, RateFormat.TIER_2, RateFormat.TIER_3) else listOf(RateFormat.ONLY)
-                                    labels.forEachIndexed { tier, label ->
-                                        val i = index(ti, pi, tier)
-                                        Field(
-                                            label,
-                                            text(i),
-                                            { value -> if (i < fields.size) fields = fields.toMutableList().also { it[i] = value } },
-                                            Modifier.weight(1f),
-                                            error = if (i in rateProblems) "" else null,
-                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
-                                            tag = setupRateTag(type.shortName, place.shortName, tier),
-                                        )
-                                    }
-                                }
-                                if (index(ti, pi, 0) in rateProblems && RateRules.money(text(index(ti, pi, 0))) == null && RateRules.moneyProblem(text(index(ti, pi, 0))) == null) {
-                                    ErrorText("Впишите ступень 1")
-                                } else if ((0 until tierCount).any { index(ti, pi, it) in rateProblems }) {
-                                    ErrorText("Сумма — числом: 920 или 13 546,50")
-                                }
+                                val i = index(ti, pi)
+                                Field(
+                                    RateFormat.ONLY,
+                                    text(i),
+                                    { value -> if (i < fields.size) fields = fields.toMutableList().also { it[i] = value } },
+                                    Modifier.fillMaxWidth(),
+                                    error = RateRules.moneyProblem(text(i)),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+                                    tag = setupRateTag(type.shortName, place.shortName, 0),
+                                )
                             }
                         }
+                        if (tiersOn) Hint(RateFormat.tierBonuses(TierDraft(true, emptyList(), emptySet(), RateRules.bonuses(tierBonuses))) ?: RateFormat.FROM_TIERS_NONE)
                         Hint(SalarySetupFormat.OTHER_RATES)
                     }
                 }
@@ -377,8 +359,8 @@ private fun SalarySetupWizard(
                                 if (!hasTiers) {
                                     val on = key == SOURCE_EXAMPLE
                                     tiersOn = on
-                                    t2 = if (on) RateRules.T2_FROM.toString() else ""
-                                    t3 = if (on) RateRules.T3_FROM.toString() else ""
+                                    thresholds = if (on) listOf(RateRules.T2_FROM.toString(), RateRules.T3_FROM.toString()) else listOf("", "")
+                                    tierBonuses = if (on) ExampleRates.TIER_BONUSES.map(RateRules::moneyText) else listOf("", "")
                                 }
                                 fieldsFor = key
                             }
@@ -393,7 +375,7 @@ private fun SalarySetupWizard(
                                 advanceDay = advanceDayValue,
                                 salaryDay = salaryDayValue ?: return@BottomAction,
                                 rates = entered,
-                                tiers = TierDraft(tiersOn, t2From ?: initialTiers.t2From, t3From ?: initialTiers.t3From, asPt.toSet()),
+                                tiers = wizardTiers(tiersOn, thresholds, tierBonuses, asPt.toSet(), initialTiers),
                             )
                             scope.launch { settings.salary.finish(draft, today) }
                             messages.show(SalarySetupFormat.SAVED)
@@ -404,6 +386,18 @@ private fun SalarySetupWizard(
         }
         if (pickingMonth) DatePickerPanel(fromMonth.firstDay, { pickingMonth = false; schemeFrom = it.yearMonth.toString() }, { pickingMonth = false })
     }
+}
+
+/** Ступени из полей мастера: пороги неверны (ступени выключены) — прежние; надбавка — по числу порогов. */
+private fun wizardTiers(on: Boolean, thresholds: List<String>, bonuses: List<String>, asPt: Set<String>, initial: TierDraft): TierDraft {
+    val parsed = thresholds.map(RateRules::threshold)
+    val valid = parsed.isNotEmpty() && parsed.all { it != null }
+    return TierDraft(
+        enabled = on,
+        thresholds = if (valid) parsed.filterNotNull() else initial.thresholds,
+        ptTypeIds = asPt,
+        bonuses = if (valid) RateRules.bonuses(bonuses.take(parsed.size)) else initial.bonuses,
+    )
 }
 
 @Composable

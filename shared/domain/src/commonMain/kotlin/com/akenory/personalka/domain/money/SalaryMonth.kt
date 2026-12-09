@@ -57,7 +57,7 @@ data class BreakdownLine(
 data class TierBeyond(val pts: Int, val from: Int, val tier: Int, val gain: Long, val own: Long)
 
 /**
- * Ступень месяца (5.12): проведено [count] и по расписанию [forecastCount] при порогах [t2From] и [t3From].
+ * Ступень месяца (5.12): проведено [count] и по расписанию [forecastCount] при порогах [thresholds] ступеней 2, 3, …
  * [toNext] — сколько ещё ПТ до порога [nextFrom] по проведённым, [perPt] — прибавка к каждой ПТ месяца на нём
  * (по ставке ПТ основного места); [beyond] — что дадут ПТ сверх расписания, если до следующего порога не больше
  * [SalaryMonthRules.MAX_BEYOND]. У прошедшего месяца подсказок нет.
@@ -67,14 +67,22 @@ data class TierProgress(
     val forecastCount: Int,
     val tier: Int,
     val forecastTier: Int,
-    val t2From: Int,
-    val t3From: Int,
+    val thresholds: List<Int>,
     val ptTypeIds: Set<String>,
     val nextFrom: Int? = null,
     val toNext: Int? = null,
     val perPt: Long? = null,
     val beyond: TierBeyond? = null,
-)
+) {
+    /** Первый порог — с него бонус (шаг 5.50: ступеней сколько угодно). */
+    val firstFrom: Int get() = thresholds.first()
+
+    /** Последний порог — полоса ступени тянется чуть дальше него. */
+    val lastFrom: Int get() = thresholds.last()
+
+    /** Ступень [tier] — последняя: дальше порогов нет. */
+    val top: Boolean get() = tier > thresholds.size
+}
 
 /**
  * Всё для вкладок «Месяц» и «Выплаты» месяца [month]. [plan] — свой план месяца или план последнего месяца до него
@@ -235,10 +243,11 @@ object SalaryMonthRules {
     fun tierProgress(input: MonthInput, pay: MonthPay, period: MonthPeriod, ptTypeId: String?, placeId: String?, on: LocalDate): TierProgress? {
         val scheme = Versions.activeIn(input.schemes, input.month) { it.validFrom }
         if (scheme != null && !scheme.enabled) return null
-        val t2 = scheme?.t2From ?: DEFAULT_T2
-        val t3 = scheme?.t3From ?: DEFAULT_T3
+        // Порогов в версии нет (чего не бывает) — пример 101 и 151, чтобы полоса не осталась пустой.
+        val thresholds = scheme?.thresholds?.takeIf { it.isNotEmpty() } ?: listOf(TierRules.T2_FROM, TierRules.T3_FROM)
+        val bonuses = scheme?.activeBonuses.orEmpty()
         val base = TierProgress(
-            pay.ptCount, pay.forecastPtCount, pay.tier, pay.forecastTier, t2, t3, PayRules.ptTypeIds(scheme, input.types),
+            pay.ptCount, pay.forecastPtCount, pay.tier, pay.forecastTier, thresholds, PayRules.ptTypeIds(scheme, input.types),
         )
         // Без версии ступеней всё идёт по ступени 1: подсказывать переход не о чем.
         if (period == MonthPeriod.PAST || scheme == null) return base
@@ -248,22 +257,18 @@ object SalaryMonthRules {
             null
         }
         val tierDependent = input.types.firstOrNull { it.id == ptTypeId }?.tierDependent == true
-        val nextFrom = when (pay.tier) {
-            1 -> t2
-            2 -> t3
-            else -> null
+        val nextFrom = thresholds.getOrNull(pay.tier - 1)
+        val perPt = if (nextFrom != null && rate != null && tierDependent) {
+            rate.amount(pay.tier + 1, bonuses) - rate.amount(pay.tier, bonuses)
+        } else {
+            null
         }
-        val perPt = if (nextFrom != null && rate != null && tierDependent) rate.amount(pay.tier + 1) - rate.amount(pay.tier) else null
-        val target = when (pay.forecastTier) {
-            1 -> t2
-            2 -> t3
-            else -> null
-        }
+        val target = thresholds.getOrNull(pay.forecastTier - 1)
         val beyond = if (target != null && rate != null && ptTypeId != null && placeId != null) {
             val k = target - pay.forecastPtCount
             val extra = SalaryPlan.withExtra(input, k, ptTypeId, placeId, on).pay()
             val newTier = extra.forecastTier
-            TierBeyond(k, target, newTier, extra.scheduled - pay.scheduled, k * rate.amount(if (tierDependent) newTier else 1))
+            TierBeyond(k, target, newTier, extra.scheduled - pay.scheduled, k * rate.amount(if (tierDependent) newTier else 1, bonuses))
                 .takeIf { k in 1..MAX_BEYOND && newTier > pay.forecastTier }
         } else {
             null
@@ -281,6 +286,7 @@ object SalaryMonthRules {
         val typeOrder = input.types.withIndex().associate { it.value.id to it.index }
         val scheme = Versions.activeIn(input.schemes, input.month) { it.validFrom }
         val ptIds = PayRules.ptTypeIds(scheme, input.types)
+        val bonuses = scheme?.activeBonuses.orEmpty()
         val byId = PayRules.inMonth(input.trainings, input.month).associateBy { it.id }
         val lines = LinkedHashMap<Any, BreakdownLine>()
         val single = mutableListOf<BreakdownLine>()
@@ -300,7 +306,7 @@ object SalaryMonthRules {
                     val line = lines[key] ?: BreakdownLine(
                         BreakdownSection.GROUPS, t.typeId, t.locationId, groupCase = case,
                         colleagueId = colleague.takeIf { case != GroupCase.MINE_ALONE }, missing = p.rateMissing,
-                        unit = unitRate(t, type, pay.tier, input.rates),
+                        unit = unitRate(t, type, pay.tier, input.rates, bonuses),
                     )
                     // У «Каждый своих» — только мои дети: по ним заработано n₁ × R (4.8).
                     val children = p.paidClients - p.colleagueClients
@@ -311,7 +317,7 @@ object SalaryMonthRules {
                 }
                 TrainingKind.DUTY -> {
                     if (t.status != TrainingStatus.DONE) return@forEach
-                    val unit = unitRate(t, type, pay.tier, input.rates)
+                    val unit = unitRate(t, type, pay.tier, input.rates, bonuses)
                     // Часы к оплате (шаг 5.44): «24 ч × 200 ₽» сходится с суммой и при «Неполный час — как полный».
                     val minutes = PayRules.paidMinutes(t.durationMin, type.roundUpHours)
                     if (t.coverFor != null) {
@@ -374,9 +380,9 @@ object SalaryMonthRules {
     }
 
     /** Ставка тренировки по ступени месяца: за час у дежурств, за клиента у групп. Нет ставки — `null`. */
-    private fun unitRate(t: PayTraining, type: PayType?, tier: Int, rates: List<PayRate>): Long? =
+    private fun unitRate(t: PayTraining, type: PayType?, tier: Int, rates: List<PayRate>, bonuses: List<Long?>): Long? =
         Versions.rateFor(rates, t.typeId, t.locationId, t.start.date, { it.typeId }, { it.locationId }, { it.validFrom })
-            ?.amount(if (type?.tierDependent == true) tier else 1)
+            ?.amount(if (type?.tierDependent == true) tier else 1, bonuses)
 
     /**
      * Сверенные месяцы (4.1) из записей месяцев: у месяца с двумя записями (два телефона) решает последняя
@@ -389,6 +395,4 @@ object SalaryMonthRules {
     const val MAX_BEYOND = 20
 
     /** Пороги, пока версии ступеней нет (3.3): так их предлагает форма ступеней. */
-    private const val DEFAULT_T2 = 101
-    private const val DEFAULT_T3 = 151
 }

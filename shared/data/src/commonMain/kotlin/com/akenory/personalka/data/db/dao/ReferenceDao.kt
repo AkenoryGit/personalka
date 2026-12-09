@@ -55,6 +55,10 @@ interface ReferenceDao {
     @Query("SELECT * FROM rate_version WHERE deletedAt IS NULL ORDER BY validFrom")
     fun observeRateVersions(): Flow<List<RateVersionEntity>>
 
+    /** Версии ставок по id, и удалённые тоже: «Отменить» после переноса и удаления изменения оплаты (шаг 5.50). */
+    @Query("SELECT * FROM rate_version WHERE id IN (:ids)")
+    suspend fun rateVersionsByIds(ids: List<String>): List<RateVersionEntity>
+
     @Upsert
     suspend fun upsertClubRate(item: ClubRateGridEntity)
 
@@ -69,4 +73,8 @@ interface ReferenceDao {
 
     @Query("SELECT * FROM tier_scheme_version WHERE deletedAt IS NULL ORDER BY validFrom")
     fun observeTierSchemeVersions(): Flow<List<TierSchemeVersionEntity>>
+
+    /** Версии ступеней по id, и удалённые тоже (шаг 5.50). */
+    @Query("SELECT * FROM tier_scheme_version WHERE id IN (:ids)")
+    suspend fun tierSchemeVersionsByIds(ids: List<String>): List<TierSchemeVersionEntity>
 }

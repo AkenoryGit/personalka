@@ -20,7 +20,7 @@ class HomeMoneyFormatTest {
     private fun s(text: String) = text.replace('_', RuText.NBSP)
 
     private fun tiers(count: Int, forecast: Int, tier: Int, forecastTier: Int) =
-        TierProgress(count, forecast, tier, forecastTier, 101, 151, emptySet())
+        TierProgress(count, forecast, tier, forecastTier, listOf(101, 151), emptySet())
 
     @Test
     fun tierChip() {
@@ -30,6 +30,10 @@ class HomeMoneyFormatTest {
         assertEquals("Ступень 2 · бонус", HomeFormat.tierChip(tiers(105, 132, 2, 2)))
         assertEquals("Ступень 3 · максимум", HomeFormat.tierChip(tiers(157, 184, 3, 3)))
         assertNull(HomeFormat.tierChip(null))
+        // Шаг 5.50: ступеней сколько угодно — «максимум» только на последней (новая мотивация: 101 · 141 · 176 · 201).
+        val five = listOf(101, 141, 176, 201)
+        assertEquals("Ступень 4 · бонус", HomeFormat.tierChip(TierProgress(180, 190, 4, 4, five, emptySet())))
+        assertEquals("Ступень 5 · максимум", HomeFormat.tierChip(TierProgress(205, 210, 5, 5, five, emptySet())))
     }
 
     @Test

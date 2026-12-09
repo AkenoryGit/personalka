@@ -23,16 +23,20 @@ enum class ExampleService {
 /**
  * Ставки-пример для мастера (решение Дмитрия 28.10.2026, шаг 5.3а): у приложения нет ставок какого-то клуба и
  * категорий тренера — тренер вписывает свои или берёт пример и правит. Пример одинаков для всех мест тренера и
- * помечен «сверьте со своим расчётным листком»; ступени 1–3 (101 и 151 ПТ — тоже пример).
+ * помечен «сверьте со своим расчётным листком»; ступени — 101 и 151 ПТ с надбавкой +40 и +80 (тоже пример).
+ * Шаг 5.50: у ставки-примера только база, надбавка — «как в ступенях».
  */
 object ExampleRates {
-    private fun rub(t1: Long, t2: Long, t3: Long) = RateAmounts(t1 * 100, t2 * 100, t3 * 100)
+    private fun rub(t1: Long) = RateAmounts(t1 * 100, bonuses = null)
+
+    /** Надбавка ступеней примера: +40 на ступени 2, +80 на ступени 3. */
+    val TIER_BONUSES: List<Long?> = listOf(4_000L, 8_000L)
 
     /** Пример ставки для услуги, одинаковый для любого места. */
     fun amounts(service: ExampleService): RateAmounts = when (service) {
-        ExampleService.PT -> rub(920, 960, 1000)
-        ExampleService.SPLIT -> rub(1550, 1600, 1650)
-        ExampleService.INFANT -> rub(670, 700, 730)
+        ExampleService.PT -> rub(920)
+        ExampleService.SPLIT -> rub(1550)
+        ExampleService.INFANT -> rub(670)
     }
 
     /** Для какой услуги есть пример у типа: ПТ — тип [ptTypeId], сплит — вид «сплит», грудничковое — по названию. */

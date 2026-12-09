@@ -5,6 +5,8 @@ import com.akenory.personalka.data.db.entity.ClientAlias1cEntity
 import com.akenory.personalka.data.db.entity.CompetitionEntity
 import com.akenory.personalka.data.db.entity.CompetitionEntryEntity
 import com.akenory.personalka.data.db.entity.CompetitionStartEntity
+import com.akenory.personalka.data.money.pay
+import com.akenory.personalka.data.money.scheme
 import com.akenory.personalka.domain.model.Owner
 import com.akenory.personalka.domain.model.ParticipationStatus
 import com.akenory.personalka.domain.model.SwimStyle
@@ -974,8 +976,50 @@ class MigrationTest {
     }
 
     @Test
-    fun newDatabaseIsVersion29() {
-        assertEquals(29, PersonalkaDatabase.VERSION)
+    fun version29RatesKeepTheirTierAmounts(): Unit = runBlocking {
+        val file = File.createTempFile("personalka-v29", ".db")
+        file.delete()
+        val path = file.absolutePath
+        try {
+            // База шага 5.49: суммы ступеней 1–3 у ставки и пороги ступеней 2 и 3.
+            BundledSQLiteDriver().open(path).useConnection { raw ->
+                createVersion(raw, 29)
+                raw.exec(
+                    "INSERT INTO rate_version (id, typeId, locationId, validFrom, amountT1, amountT2, amountT3, sptCloseBonus, clubService, " +
+                        "coachId, createdAt, updatedAt, version, deletedAt) VALUES " +
+                        "('r1', 'pt', 'bb', '2026-01-01', 92000, 96000, 100000, NULL, NULL, 'c1', 1, 1, 1, NULL), " +
+                        "('r2', 'spt', 'bb', '2026-01-01', 20000, NULL, NULL, 14000, NULL, 'c1', 1, 1, 1, NULL)",
+                )
+                raw.exec(
+                    "INSERT INTO tier_scheme_version (id, validFrom, enabled, t2From, t3From, ptTypeIds, coachId, createdAt, updatedAt, version, deletedAt) " +
+                        "VALUES ('t1', '2026-01-01', 1, 101, 151, 'pt,split', 'c1', 1, 1, 1, NULL)",
+                )
+            }
+            val db = personalkaDatabase(path)
+            try {
+                val rates = db.referenceDao().allRateVersions().associateBy { it.id }
+                val pt = rates.getValue("r1")
+                assertNull(pt.bonuses, "Своей надбавки списком нет — она из сумм ступеней")
+                assertFalse(pt.bonusFromTiers)
+                val pay = pt.pay()
+                assertEquals(listOf<Long?>(4000, 8000), pay.bonuses, "920 / 960 / 1 000 — своя надбавка +40, +80")
+                assertEquals(100000, pay.amount(4), "Ступени 4 у прежней ставки нет — как ступень 3")
+                assertEquals(emptyList(), rates.getValue("r2").pay().bonuses)
+                assertEquals(14000, rates.getValue("r2").pay().sptCloseBonus)
+                val scheme = db.referenceDao().tierSchemeVersions().single().scheme()
+                assertEquals(listOf(101, 151), scheme.thresholds)
+                assertEquals(emptyList(), scheme.bonuses)
+            } finally {
+                db.close()
+            }
+        } finally {
+            deleteDatabase(path)
+        }
+    }
+
+    @Test
+    fun newDatabaseIsVersion30() {
+        assertEquals(30, PersonalkaDatabase.VERSION)
         assertTrue((1..16).all { schemaFile(it).exists() }, "Схемы версий 1–16 хранятся: по ним строятся переходы")
     }
 }

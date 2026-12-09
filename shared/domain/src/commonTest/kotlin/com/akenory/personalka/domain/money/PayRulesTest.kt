@@ -154,7 +154,7 @@ class PayRulesTest {
 
     @Test
     fun tierTakesSchemeOfFirstDayAndDisabledIsAlways1() {
-        val later = TierScheme(LocalDate(2026, 10, 2), t2From = 50, ptTypeIds = setOf("pt"))
+        val later = TierScheme(LocalDate(2026, 10, 2), thresholds = listOf(50, 151), ptTypeIds = setOf("pt"))
         assertEquals(1, PayRules.month(october, many(60), types, rates, listOf(scheme, later)).tier)
         val off = TierScheme(from, enabled = false, ptTypeIds = setOf("pt"))
         assertEquals(1, PayRules.month(october, many(160), types, rates, listOf(off)).tier)

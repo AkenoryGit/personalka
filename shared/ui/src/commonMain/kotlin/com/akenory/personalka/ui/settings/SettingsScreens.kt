@@ -94,6 +94,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.YearMonth
 
 /** Экраны настроек в стопке раздела «Ещё». */
 object SettingsRoute {
@@ -113,6 +114,8 @@ object SettingsRoute {
     const val SCHEME = "settings/scheme"
     const val FORECAST = "settings/forecast"
     const val COLLEAGUES = "settings/colleagues"
+    private const val CHANGE = "settings/pay-change/"
+    private const val AT = '@'
     const val NEW_COLLEAGUE = "colleague/new"
     const val NEW_PLACE = "place/new"
     const val NEW_TYPE = "type/new"
@@ -124,6 +127,15 @@ object SettingsRoute {
     fun place(id: String) = PLACE + id
     fun type(id: String) = TYPE + id
     fun rate(typeId: String) = RATE + typeId
+
+    /** Ставки типа в изменении оплаты с [date] (шаг 5.50): дата формы не меняется. */
+    fun rateAt(typeId: String, date: LocalDate) = "$RATE$typeId$AT$date"
+
+    /** Изменение оплаты с [date] (шаг 5.50). */
+    fun change(date: LocalDate) = CHANGE + date
+
+    /** Ступени в изменении оплаты с месяца [month]. */
+    fun tiersAt(month: YearMonth) = "$TIERS$AT$month"
     fun colleague(id: String) = COLLEAGUE + id
 
     fun isSettings(route: String): Boolean =
@@ -135,7 +147,13 @@ object SettingsRoute {
 
     internal fun placeId(route: String): String? = route.removePrefix(PLACE).takeIf { route.startsWith(PLACE) && it != "new" }
     internal fun typeId(route: String): String? = route.removePrefix(TYPE).takeIf { route.startsWith(TYPE) && it != "new" }
-    internal fun rateTypeId(route: String): String? = route.removePrefix(RATE).takeIf { route.startsWith(RATE) }
+    internal fun rateTypeId(route: String): String? = route.removePrefix(RATE).substringBefore(AT).takeIf { route.startsWith(RATE) }
+    internal fun rateDate(route: String): LocalDate? =
+        route.substringAfter(AT, "").takeIf { route.startsWith(RATE) && it.isNotEmpty() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    internal fun changeDate(route: String): LocalDate? =
+        route.removePrefix(CHANGE).takeIf { route.startsWith(CHANGE) }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    internal fun tiersMonth(route: String): YearMonth? =
+        route.substringAfter("$TIERS$AT", "").takeIf { route.startsWith("$TIERS$AT") && it.isNotEmpty() }?.let { runCatching { YearMonth.parse(it) }.getOrNull() }
     internal fun colleagueId(route: String): String? = route.removePrefix(COLLEAGUE).takeIf { route.startsWith(COLLEAGUE) && it != "new" }
 }
 
@@ -188,9 +206,13 @@ fun SettingsScreen(
     when {
         route == SettingsRoute.RATES -> RatesScreen(settings.rates, activePlaces, activeTypes, now.date, shell, onBack)
         route == SettingsRoute.TIERS -> TierEditor(settings.rates, loadedTypes, now.date, messages, scope, close)
+        SettingsRoute.tiersMonth(route) != null ->
+            TierEditor(settings.rates, loadedTypes, now.date, messages, scope, close, fixedMonth = SettingsRoute.tiersMonth(route))
+        SettingsRoute.changeDate(route) != null ->
+            PayChangeScreen(settings.rates, SettingsRoute.changeDate(route)!!, activePlaces, activeTypes, now.date, shell, messages, scope, close)
         SettingsRoute.rateTypeId(route) != null -> {
             val type = loadedTypes.firstOrNull { it.id == SettingsRoute.rateTypeId(route) } ?: return
-            RateEditor(settings.rates, type, activePlaces, loadedTypes, now.date, messages, scope, close)
+            RateEditor(settings.rates, type, activePlaces, loadedTypes, now.date, messages, scope, close, fixedDate = SettingsRoute.rateDate(route))
         }
         route == SettingsRoute.COLLEAGUES -> ColleaguesScreen(settings, openFeatures(account, now.date), now.date, shell, onBack)
         route == SettingsRoute.NEW_COLLEAGUE -> ColleagueEditor(settings, null, openFeatures(account, now.date), now.date, messages, scope, close)
