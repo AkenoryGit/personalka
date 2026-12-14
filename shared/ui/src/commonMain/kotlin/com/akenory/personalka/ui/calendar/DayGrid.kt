@@ -181,10 +181,10 @@ data class BlockInfo(
     val type: String,
     val place: String,
     val rows: BlockRows,
-    val x: Float,
-    val y: Float,
-    val width: Float,
-    val height: Float,
+    override val x: Float,
+    override val y: Float,
+    override val width: Float,
+    override val height: Float,
     val cancelled: Boolean,
     val badges: List<CalendarBadge> = emptyList(),
     val who: String = "",
@@ -195,7 +195,7 @@ data class BlockInfo(
     val reliabilityLevel: ReliabilityLevel? = null,
     /** Что лежит под тренировкой (шаг 5.27): дела, запреты, дорога и напоминания в её время — значок и подпись. */
     val under: List<Pair<ZoneKind, String>> = emptyList(),
-) {
+) : GridCard {
     /** Блок словами — для TalkBack и тестов: имя, кто ведёт, время, «тип · место», надёжность, что под ней. */
     val lines: List<String>
         get() = listOfNotNull(
@@ -210,7 +210,14 @@ data class BlockInfo(
 
 /** Метка «+N», как её видит тест: подпись и скрытые тренировки. */
 @Immutable
-data class MoreInfo(val label: String, val ids: List<String>, val x: Float, val y: Float, val width: Float, val height: Float)
+data class MoreInfo(val label: String, val ids: List<String>, override val x: Float, override val y: Float, override val width: Float, override val height: Float) : GridCard
+
+sealed interface GridCard {
+    val x: Float
+    val y: Float
+    val width: Float
+    val height: Float
+}
 
 /**
  * Зона, как её видит тест: подпись, дорожка полоски, минуты суток и место в колонке дня — dp от верхнего края,
@@ -235,7 +242,19 @@ data class DayBlocks(
     val zones: List<ZoneInfo> = emptyList(),
     /** Личные дела и дорога — блоками рядом с тренировками (шаг 5.28). */
     val zoneBlocks: List<ZoneBlockInfo> = emptyList(),
-)
+) {
+    // Canvas рисует снизу вверх, оба жеста выбирают сверху вниз.
+    internal val cards = buildList<GridCard> {
+        blocks.filterTo(this) { it.cancelled }
+        addAll(zoneBlocks)
+        blocks.filterNotTo(this) { it.cancelled }
+        addAll(more)
+    }
+
+    internal fun cardAt(x: Float, y: Float): GridCard? = cards.lastOrNull {
+        x >= it.x && x < it.x + it.width && y >= it.y && y < it.y + it.height
+    }
+}
 
 /**
  * Личное дело или дорога блоком в раскладке дня (шаг 5.28): делит ширину с тренировками, как пересекающиеся
@@ -247,12 +266,12 @@ data class ZoneBlockInfo(
     val id: String,
     val name: String,
     val note: String,
-    val x: Float,
-    val y: Float,
-    val width: Float,
-    val height: Float,
+    override val x: Float,
+    override val y: Float,
+    override val width: Float,
+    override val height: Float,
     val free: Boolean = false,
-)
+) : GridCard
 
 val CalendarBlocks = SemanticsPropertyKey<DayBlocks>("CalendarBlocks")
 var SemanticsPropertyReceiver.calendarBlocks by CalendarBlocks
@@ -440,8 +459,8 @@ internal fun DayGrid(
             val y = (view.top - currentHours.startMinute) * view.dpPerMinute + position.y / density
             val items = currentItems(date)
             val day = dayBlocks(items, currentZones(date), currentWidth, currentHours, grid.hourDp)
-            fun hit(left: Float, top: Float, width: Float, height: Float) = x >= left && x < left + width && y >= top && y < top + height
-            val block = day.blocks.lastOrNull { hit(it.x, it.y, it.width, it.height) }
+            val card = day.cardAt(x, y)
+            val block = card as? BlockInfo
             val training = block?.let { b -> items.firstOrNull { it.id == b.id } }
             if (block != null && training != null) {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -449,9 +468,8 @@ internal fun DayGrid(
                 return true
             }
             // На «+N» — ничего: место занято скрытыми тренировками.
-            if (day.more.any { hit(it.x, it.y, it.width, it.height) }) return false
-            // Шаг 5.28: дело блоком — берётся, как тренировка.
-            val zoneBlock = day.zoneBlocks.lastOrNull { hit(it.x, it.y, it.width, it.height) }
+            if (card is MoreInfo) return false
+            val zoneBlock = (card as? ZoneBlockInfo)
                 ?.let { zb -> currentZones(date).firstOrNull { it.kind == zb.kind && it.id == zb.id } }
                 ?.takeIf { it.editable && it.kind in MOVABLE_ZONES }
             if (zoneBlock != null) {
@@ -1056,14 +1074,11 @@ private fun DayColumn(
                     detectTapGestures { tap ->
                         val x = tap.x / density
                         val y = tap.y / density
-                        val block = currentDay.blocks.lastOrNull { x >= it.x && x < it.x + it.width && y >= it.y && y < it.y + it.height }
-                        val more = currentDay.more.lastOrNull { x >= it.x && x < it.x + it.width && y >= it.y && y < it.y + it.height }
-                        val zoneBlock = currentDay.zoneBlocks.lastOrNull { x >= it.x && x < it.x + it.width && y >= it.y && y < it.y + it.height }
-                        when {
-                            block != null -> currentById[block.id]?.let(currentOpen)
-                            zoneBlock != null -> currentZones[zoneBlock.kind to zoneBlock.id]?.let(currentZone)
-                            more != null -> currentMore(more.ids.mapNotNull { currentById[it] })
-                            else -> {
+                        when (val card = currentDay.cardAt(x, y)) {
+                            is BlockInfo -> currentById[card.id]?.let(currentOpen)
+                            is ZoneBlockInfo -> currentZones[card.kind to card.id]?.let(currentZone)
+                            is MoreInfo -> currentMore(card.ids.mapNotNull { currentById[it] })
+                            null -> {
                                 // Полоски — у самого края, правее — видимая часть зоны.
                                 val strip = Dimens.zoneStrip.value
                                 val lane = if (x < DayZoneRules.LANES * strip) (x / strip).toInt() else null
@@ -1101,22 +1116,26 @@ private fun DayColumn(
                 val text = labels.getOrPut("peek/${zone.kind}/${zone.id}/${zone.height}") { measurePeek(measurer, zone, styles.name) }
                 drawPeek(zone, info, text, colors)
             }
-            day.zoneBlocks.forEach { zb ->
-                val info = zoneById[zb.kind to zb.id] ?: return@forEach
-                drawZoneBlock(zb, info, measurer, styles, colors)
-            }
-            day.blocks.forEach { block ->
-                val training = byId[block.id] ?: return@forEach
-                if (block.id == ghostId) {
-                    drawGhost(block, colors)
-                    return@forEach
+            day.cards.forEach { block ->
+                when (block) {
+                    is MoreInfo -> drawMore(block, measurer, styles.more, colors)
+                    is ZoneBlockInfo -> {
+                        val info = zoneById[block.kind to block.id] ?: return@forEach
+                        drawZoneBlock(block, info, measurer, styles, colors)
+                    }
+                    is BlockInfo -> {
+                        val training = byId[block.id] ?: return@forEach
+                        if (block.id == ghostId) {
+                            drawGhost(block, colors)
+                            return@forEach
+                        }
+                        val lines = blockLines(block, measurer, styles)
+                        val text = texts.getOrPut("${block.id}/$lines/${block.badges.size}/${block.under}/${block.width}") { measureBlock(measurer, block, lines, styles) }
+                        drawBlock(block, training, text, icons, colors)
+                        if (block.id == selectedId) drawSelected(block, colors)
+                    }
                 }
-                val lines = blockLines(block, measurer, styles)
-                val text = texts.getOrPut("${block.id}/$lines/${block.badges.size}/${block.under}/${block.width}") { measureBlock(measurer, block, lines, styles) }
-                drawBlock(block, training, text, icons, colors)
-                if (block.id == selectedId) drawSelected(block, colors)
             }
-            day.more.forEach { drawMore(it, measurer, styles.more, colors) }
             if (flash != null) drawFlash(flash, day, hours, hourDp, flashAlpha(), colors)
             if (date == now.date) drawNow(hours, hourDp, now, colors)
         }
@@ -1360,7 +1379,12 @@ internal fun dayBlocks(
     val asBlocks = zones.filter { it.kind in BLOCK_ZONES && it.end > it.start }
     val freeZones = asBlocks.filter { it.free }
     val laid = asBlocks.filter { !it.free }
-    val zoneByLayout = laid.associateBy { zoneLayoutId(it.kind, it.id) }
+    val zoneByLayout = asBlocks.associateBy { zoneLayoutId(it.kind, it.id) }
+    // Совпадающие дела «можно ставить» делят правую треть.
+    val freeLayout = DayLayoutRules.layout(
+        freeZones.map { DaySpan(zoneLayoutId(it.kind, it.id), it.start, it.end) },
+        maxColumns = maxOf(2, freeZones.size),
+    )
     // Шаг 5.29 (Дмитрий 20.11.2026, вариант А): отменённые колонок не занимают — раскладываются только живые,
     // отменённая ложится под ними во всю ширину и рисуется первой.
     val trainingSpans = items.filter { !it.cancelled }.map { it.span() }
@@ -1388,11 +1412,11 @@ internal fun dayBlocks(
         return (deepest + 1) * ZONE_PEEK.value
     }
     /** Место блока: колонка раскладки, сжатие рядом с делом «можно ставить» и отступ за полосы запретов. */
-    fun place(column: Int, span: Int, columns: Int, start: Int, end: Int): Pair<Float, Float> {
+    fun place(column: Int, span: Int, columns: Int, start: Int, end: Int, cancelled: Boolean = false): Pair<Float, Float> {
         val width = inner / columns
         var x = inset + column * width
         var w = span * width
-        if (freeZones.any { it.start < end && start < it.end }) {
+        if (!cancelled && freeZones.any { it.start < end && start < it.end }) {
             x = inset + (x - inset) * FREE_SHARE
             w *= FREE_SHARE
         }
@@ -1404,7 +1428,7 @@ internal fun dayBlocks(
         val training = byId.getValue(place.id)
         val height = CalendarGrid.heightDp(span.end - span.start, hourDp)
         val rows = CalendarGrid.rows(height)
-        val (x, width) = place(place.column, place.span, place.columns, span.start, span.end)
+        val (x, width) = place(place.column, place.span, place.columns, span.start, span.end, training.cancelled)
         BlockInfo(
             id = place.id,
             name = training.name,
@@ -1438,9 +1462,10 @@ internal fun dayBlocks(
         val z = zoneByLayout[place.id] ?: return@mapNotNull null
         val (x, width) = place(place.column, place.span, place.columns, z.start, z.end)
         zoneBlock(z, x, width, free = false)
-    } + freeZones.mapNotNull { z ->
-        val x = inset + inner * FREE_SHARE
-        zoneBlock(z, x, inner * (1 - FREE_SHARE), free = true)
+    } + freeLayout.blocks.mapNotNull { place ->
+        val z = zoneByLayout.getValue(place.id)
+        val width = inner * (1 - FREE_SHARE) / place.columns
+        zoneBlock(z, inset + inner * FREE_SHARE + place.column * width, width * place.span, free = true)
     }
     val more = layout.more.map { m ->
         val (x, width) = place(m.column, 1, m.columns, m.start, m.end)
