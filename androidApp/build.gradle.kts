@@ -54,6 +54,8 @@ android {
 }
 
 dependencies {
+    implementation(libs.kotlinx.serialization.json)
+    testImplementation("org.jetbrains.kotlin:kotlin-test-junit:${libs.versions.kotlin.get()}")
     implementation(project(":shared:ui"))
     implementation(project(":shared:data"))
     implementation(libs.androidx.activity.compose)

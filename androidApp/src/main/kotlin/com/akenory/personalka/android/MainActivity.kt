@@ -10,6 +10,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -30,11 +31,14 @@ import com.akenory.personalka.ui.reminders.AppLink
 import com.akenory.personalka.ui.settings.BackupTools
 import com.akenory.personalka.ui.settings.CrashReport
 import com.akenory.personalka.ui.settings.SyncTools
+import com.akenory.personalka.ui.theme.PersonalkaTheme
 import kotlinx.coroutines.flow.first
 
 class MainActivity : ComponentActivity() {
     /** Наклон телефона для блика на «Деньгах» (шаг 5.12д). */
     private val tilt by lazy { AndroidTilt(applicationContext, lifecycle) }
+    private val updates by viewModels<UpdatePromptModel>()
+    private val about by lazy { AndroidAbout(applicationContext, (application as PersonalkaApplication).crashLogFile) }
 
     /** Нажатое уведомление (шаг 2.5): приложение открывает нужный экран и сбрасывает ссылку. */
     private var link by mutableStateOf<AppLink?>(null)
@@ -66,7 +70,6 @@ class MainActivity : ComponentActivity() {
         val notifications = AndroidNotifications(this, app.prefs, app::remindersChanged)
         // Пересоздание окна при смене темы не открывает уведомление второй раз.
         if (savedInstanceState == null) link = linkOf(intent)
-        val about = AndroidAbout(applicationContext, app.crashLogFile)
         crash = runCatching { app.crashFile.takeIf { it.exists() }?.readText() }.getOrNull()
         setContent {
             val report = crash
@@ -81,7 +84,11 @@ class MainActivity : ComponentActivity() {
                     crash = null
                 }
             } else {
-                Main(app, backup, sync, cabinets, voice, photos, max, notifications, about)
+                Main(app, backup, sync, cabinets, voice, photos, max, notifications)
+                if (BuildConfig.DEBUG && updates.update != null) {
+                    val theme = AppTheme.of(app.prefs.string(DevicePrefs.APP_THEME))
+                    PersonalkaTheme(dark = theme.isDark(isSystemInDarkTheme())) { UpdatePrompt(updates) }
+                }
             }
         }
     }
@@ -97,7 +104,6 @@ class MainActivity : ComponentActivity() {
         photos: AndroidPhotos,
         max: AndroidMax,
         notifications: AndroidNotifications,
-        about: AndroidAbout,
     ) {
         // Разрешение на уведомления (Android 13+) — один раз, когда первый запуск пройден: сводка включена сразу.
         LaunchedEffect(Unit) {
@@ -145,6 +151,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (BuildConfig.DEBUG) updates.onEntry(about)
         if (shown) (application as PersonalkaApplication).syncRunner.now()
         shown = true
     }

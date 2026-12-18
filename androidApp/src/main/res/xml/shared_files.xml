@@ -2,4 +2,5 @@
 <!-- Файлы для «Поделиться»: копия и календарь .ics кладутся во временную папку и отдаются по ссылке FileProvider (шаг 1.15). -->
 <paths>
     <cache-path name="shared" path="shared/" />
+    <cache-path name="updates" path="updates/" />
 </paths>
