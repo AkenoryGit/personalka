@@ -1,6 +1,7 @@
 package com.akenory.personalka.ui.training
 
 import com.akenory.personalka.domain.format.TrainingFormat
+import com.akenory.personalka.ui.shell.LocalContentBottomPadding
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.Brush
 import com.akenory.personalka.ui.theme.insetLevel
@@ -26,7 +27,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.exclude
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -55,10 +60,13 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -317,6 +325,11 @@ fun TrainingCardHost(
     )
     // Сообщение с «Отменить» стоит внизу поверх экрана: пока оно видно, кнопки карточки поднимаются над ним.
     val messageGap = if (messages.current != null) MESSAGE_GAP else 0.dp
+    // Оболочка уже оставила место под навигацию. Поднимаем только панель гостя на высоту
+    // перекрытия клавиатурой, не меняя размеры календаря под ней.
+    val guestInsets = if (addingGuest) {
+        Modifier.windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets(bottom = LocalContentBottomPadding.current)))
+    } else Modifier
     val pane: @Composable ColumnScope.() -> Unit = {
         if (shown != null) {
             val who = cancelWho
@@ -463,7 +476,8 @@ fun TrainingCardHost(
                             .fillMaxSize()
                             .background(PersonalkaTheme.colors.scrim)
                             .pointerInput(onClose) { detectTapGestures { onClose() } }
-                            .testTag(CARD_SCRIM_TAG),
+                            .testTag(CARD_SCRIM_TAG)
+                            .then(guestInsets),
                         contentAlignment = Alignment.BottomCenter,
                     ) {
                         Column(
@@ -490,6 +504,7 @@ fun TrainingCardHost(
                     Modifier
                         .width(CARD_WIDTH)
                         .fillMaxHeight()
+                        .then(guestInsets)
                         .screenBackground(PersonalkaTheme.colors)
                         .semantics { paneTitle = shown?.title.orEmpty() }
                         .testTag(TRAINING_CARD_TAG),
@@ -1286,10 +1301,11 @@ private fun ColumnScope.GuestBody(
         // Шаг 5.25: в поиске и архивные — ниже действующих, бледно.
         choices.filter { ClientRules.matches(query, it.name) }.sortedWith(compareBy<GuestChoice> { it.archived }.thenBy { ClientRules.sortKey(it.name) })
     }
+    val scroll = rememberScrollState()
     Column(
         Modifier
             .weight(1f, fill = false)
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scroll)
             .padding(horizontal = Dimens.space4)
             .testTag(GUEST_PANEL_TAG),
     ) {
@@ -1338,10 +1354,31 @@ private fun ColumnScope.GuestBody(
         }
         if (creating) {
             Spacer(Modifier.height(Dimens.space3))
+            val focus = LocalFocusManager.current
+            val surnameFocus = remember { FocusRequester() }
+            val nameFocus = remember { FocusRequester() }
+            // При переходе из поиска показываем оба поля. Ввод букв не должен заново менять фокус.
+            LaunchedEffect(Unit) {
+                when {
+                    lastName.isBlank() -> surnameFocus.requestFocus()
+                    firstName.isBlank() -> nameFocus.requestFocus()
+                    else -> focus.clearFocus()
+                }
+            }
+            // Поля в конце списка. После появления клавиатуры область прокрутки становится меньше.
+            LaunchedEffect(scroll.maxValue) {
+                scroll.scrollTo(scroll.maxValue)
+            }
             val words = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next)
             Row(horizontalArrangement = Arrangement.spacedBy(Dimens.space2)) {
-                Field(TrainingCardFormat.LAST_NAME, lastName, onLastName, Modifier.weight(1f), keyboardOptions = words, tag = NEW_GUEST_LAST_TAG)
-                Field(TrainingCardFormat.FIRST_NAME, firstName, onFirstName, Modifier.weight(1f), keyboardOptions = words, tag = NEW_GUEST_FIRST_TAG)
+                Field(
+                    TrainingCardFormat.LAST_NAME, lastName, onLastName, Modifier.weight(1f).focusRequester(surnameFocus),
+                    keyboardOptions = words, tag = NEW_GUEST_LAST_TAG,
+                )
+                Field(
+                    TrainingCardFormat.FIRST_NAME, firstName, onFirstName, Modifier.weight(1f).focusRequester(nameFocus),
+                    keyboardOptions = words.copy(imeAction = ImeAction.Done), tag = NEW_GUEST_FIRST_TAG,
+                )
             }
         }
         Spacer(Modifier.height(Dimens.space4))

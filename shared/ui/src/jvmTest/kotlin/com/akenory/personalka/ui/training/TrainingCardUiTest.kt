@@ -13,6 +13,8 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.click
@@ -24,6 +26,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.performTextInput
@@ -31,6 +34,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import com.akenory.personalka.data.prefs.MemoryPrefs
 import com.akenory.personalka.domain.client.ClientDraft
 import com.akenory.personalka.domain.format.RuText
@@ -58,6 +62,7 @@ import com.akenory.personalka.ui.components.MessageState
 import com.akenory.personalka.ui.components.PANEL_TAG
 import com.akenory.personalka.ui.shell.Section
 import com.akenory.personalka.ui.shell.navTag
+import com.akenory.personalka.ui.theme.Dimens
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlinx.coroutines.flow.first
@@ -102,9 +107,9 @@ class TrainingCardUiTest {
 
     private fun statusOf(id: String, clientId: String) = runBlocking { db.trainingDao().participationRow(id, clientId)!!.status }
 
-    private fun ComposeUiTest.openCalendar(width: () -> Dp = { folded }) {
+    private fun ComposeUiTest.openCalendar(availableHeight: () -> Dp = { height }, width: () -> Dp = { folded }) {
         setContent {
-            Box(Modifier.size(width(), height)) {
+            Box(Modifier.size(width(), availableHeight())) {
                 App("0.1.0", settings, clients, groups, calendar, MemoryPrefs(), clock = TestData.clock)
             }
         }
@@ -294,6 +299,42 @@ class TrainingCardUiTest {
         val t = runBlocking { db.trainingDao().training(id)!! }
         assertEquals(ConductedBy.COLLEAGUE, t.conductedBy)
         assertEquals(lena, t.colleagueId)
+    }
+
+    @Test
+    fun newGuestNamesStayVisibleWithLittleSpace() = runComposeUiTest {
+        val group = runBlocking { groups.create(GroupDraft("Вт 15:30 ББ", typeId("Группа"), placeId("ББ"))) }
+        val kids = listOf(client("Белов", "Артём"), client("Гришин", "Матвей"))
+        runBlocking {
+            kids.forEach { groups.addMember(group, it, LocalDate(2026, 9, 1)) }
+            calendar.forms.create(TrainingDraft(at("15:30"), typeId("Группа"), emptyList(), group, placeId("ББ"), 60))
+        }
+        var space by mutableStateOf(height)
+        var width by mutableStateOf(folded)
+        openCalendar(availableHeight = { space }, width = { width })
+        tapBlock("Вт 15:30 ББ (2)")
+        awaitNode(hasTestTag(ADD_GUEST_TAG))
+        onNodeWithTag(ADD_GUEST_TAG).performScrollTo().performClick()
+        awaitNode(hasTestTag(GUEST_SEARCH_TAG))
+        onNodeWithTag(GUEST_SEARCH_TAG).performTextInput("Ершов")
+        // На JVM нет экранной клавиатуры — уменьшаем доступную высоту ещё в поиске.
+        space = 390.dp
+        onNodeWithTag(NEW_GUEST_TAG).performScrollTo().performClick()
+        awaitNode(hasTestTag(NEW_GUEST_FIRST_TAG))
+        val last = onNodeWithTag(NEW_GUEST_LAST_TAG)
+        val first = onNodeWithTag(NEW_GUEST_FIRST_TAG)
+        first.assertIsFocused().assertIsDisplayed()
+        last.assertIsDisplayed().performClick().performImeAction()
+        first.assertIsFocused().performTextInput("Тимофей")
+        for (size in listOf(folded, unfolded)) {
+            width = size
+            // Оба текстовых поля целиком видны без ручной прокрутки, кнопка доступна.
+            assertEquals(Dimens.field, last.getBoundsInRoot().height)
+            assertEquals(Dimens.field, first.getBoundsInRoot().height)
+            onNodeWithText(TrainingCardFormat.ADD).assertIsDisplayed()
+        }
+        onNodeWithText(TrainingCardFormat.ADD).performClick()
+        awaitNode(hasText("Добавили на раз: Ершов Тимофей"))
     }
 
     @Test

@@ -58,6 +58,9 @@ import androidx.compose.ui.semantics.Role
  */
 val LocalWide = compositionLocalOf { false }
 
+/** Место, уже оставленное под системную и нижнюю панели при расчёте высоты экрана. */
+internal val LocalContentBottomPadding = compositionLocalOf { 0.dp }
+
 const val FAB_TAG = "fab"
 
 /**
@@ -102,7 +105,10 @@ fun AppShell(
 
         // Содержимое — всегда первым и на одном месте: при смене ширины меняется только отступ.
         Box(Modifier.fillMaxSize().padding(contentPadding)) {
-            CompositionLocalProvider(LocalWide provides wide) {
+            CompositionLocalProvider(
+                LocalWide provides wide,
+                LocalContentBottomPadding provides contentPadding.calculateBottomPadding(),
+            ) {
                 holder.SaveableStateProvider(shell.section.name) {
                     content(shell.section)
                 }
