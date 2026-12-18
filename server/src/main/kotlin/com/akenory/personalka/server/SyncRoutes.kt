@@ -29,7 +29,7 @@ import java.sql.Connection
  * - `POST /sync/push` `{schema_version, device_id, changes: [{entity, id, version, updated_at, deleted_at, data}]}` —
  *   до 500 изменений; ответ — `results` по каждому: `accepted` (с `seq`), `stale`, `club_only`;
  * - `GET /sync/pull?since=&limit=&schema_version=` — изменения тренера и клуба после номера: `changes` (с `device_id`
- *   и `seq`), `last_seq`, `has_more`; удалённые после `since` уже стёрты — 410 `full_sync`;
+ *   и `seq`), `last_seq`, `has_more`, `purged_seq` (передать при продолжении полной загрузки); удалённые после `since` уже стёрты — 410 `full_sync`;
  * - `DELETE /account/data` — «Отключиться от сервера»: записи и сессии тренера стираются.
  *
  * Версия схемы: старше предыдущей — 426 `update_required`, новее сервера — 503 `server_outdated`.
@@ -87,10 +87,11 @@ fun Route.sync(database: Database, auth: Auth, sync: Sync) {
             val limit = params["limit"]?.let { it.toIntOrNull()?.takeIf { n -> n > 0 } ?: throw Errors.badRequest("Неверный limit") }
                 ?.coerceAtMost(SyncRules.PULL_MAX) ?: SyncRules.PULL_DEFAULT
             val schemaVersion = params["schema_version"]?.toIntOrNull()
-            val rows = database.tx { c ->
+            val afterPurge = params["purged_seq"]?.toLongOrNull()
+            val (rows, purged) = database.tx { c ->
                 val coach = syncCoach(c, token, schemaVersion)
                 sync.synced(c, coach.id)
-                sync.pull(c, coach.id, since, limit + 1) ?: throw Errors.fullSync()
+                sync.pull(c, coach.id, since, limit + 1, afterPurge) ?: throw Errors.fullSync()
             }
             val page = rows.take(limit)
             call.respondJson(
@@ -109,8 +110,12 @@ fun Route.sync(database: Database, auth: Auth, sync: Sync) {
                             }
                         }
                     }
-                    put("last_seq", page.lastOrNull()?.seq ?: since)
-                    put("has_more", rows.size > limit)
+                    val more = rows.size > limit
+                    val last = page.lastOrNull()?.seq ?: since
+                    // После последней страницы курсор учитывает и уже стёртые записи.
+                    put("last_seq", if (more) last else maxOf(last, purged))
+                    put("has_more", more)
+                    put("purged_seq", purged)
                 },
             )
         }

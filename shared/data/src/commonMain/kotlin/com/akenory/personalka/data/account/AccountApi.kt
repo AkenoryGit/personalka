@@ -22,7 +22,12 @@ import kotlinx.serialization.json.contentOrNull
  * Ошибка сервера или связи: [code] — из ответа (`wrong_code`, `email_not_confirmed`, ТЗ 7.1) или свой
  * ([OFFLINE], [SERVER]); [message] — текст для тренера, по-русски.
  */
-class AccountException(val code: String, override val message: String) : Exception(message) {
+class AccountException(
+    val code: String,
+    override val message: String,
+    val status: Int? = null,
+    val diagnostic: String? = null,
+) : Exception(message) {
     companion object {
         const val OFFLINE = "offline"
         const val SERVER = "server_error"
@@ -86,21 +91,37 @@ internal suspend fun serverCall(request: suspend () -> HttpResponse): JsonObject
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        throw AccountException(AccountException.OFFLINE, AccountFormat.OFFLINE)
+        throw networkError(e, "REQUEST")
     }
     val text = try {
         response.bodyAsText()
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        throw AccountException(AccountException.OFFLINE, AccountFormat.OFFLINE)
+        throw networkError(e, "BODY", response.status.value)
     }
     val json = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()
-    if (response.status.isSuccess()) return json ?: throw AccountException(AccountException.SERVER, AccountFormat.SERVER_ERROR)
+    val status = response.status.value
+    if (response.status.isSuccess()) return json ?: throw AccountException(AccountException.SERVER, AccountFormat.SERVER_ERROR, status, "JSON")
     // Ответ не от «Персоналки» (Caddy, страница ошибки) — без кода: общий текст.
     val code = json?.string("code")
     val message = json?.string("message")
-    throw if (code != null && message != null) AccountException(code, message) else AccountException(AccountException.SERVER, AccountFormat.SERVER_ERROR)
+    throw if (code != null && message != null) AccountException(code, message, status)
+    else AccountException(AccountException.SERVER, AccountFormat.SERVER_ERROR, status, "RESPONSE")
+}
+
+// Не включаем в диагностику адреса, заголовки, токены и текст ответа.
+private fun networkError(e: Exception, stage: String, status: Int? = null): AccountException {
+    val type = e::class.simpleName.orEmpty()
+    val kind = when {
+        "Timeout" in type -> "TIMEOUT"
+        "UnknownHost" in type -> "DNS"
+        "SSL" in type || "Certificate" in type -> "TLS"
+        "Connect" in type -> "CONNECT"
+        "Socket" in type || "EOF" in type -> "RESET"
+        else -> "IO"
+    }
+    return AccountException(AccountException.OFFLINE, AccountFormat.OFFLINE, status, "$stage-$kind")
 }
 
 internal fun JsonObject.string(name: String): String? = (this[name] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull

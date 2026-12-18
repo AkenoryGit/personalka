@@ -10,6 +10,10 @@ import com.akenory.personalka.data.prefs.MemoryPrefs
 import com.akenory.personalka.domain.model.Scope
 import com.akenory.personalka.domain.sync.SyncProblem
 import com.akenory.personalka.domain.sync.SyncRules
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
@@ -323,6 +327,91 @@ class SyncRepositoryTest {
         assertNotNull(b.clients.client(second.id), "Новое пришло, хотя номер планшета устарел")
         assertNull(b.sync.state.value.problem)
         assertTrue(server.liveRows(EMAIL, "client").any { it.id == planned.id }, "Своё планшет сначала отправил")
+    }
+
+    @Test
+    fun newPhoneFinishesLargeRestoreEvenAfterPurge(): Unit = runBlocking {
+        val (old, fresh) = twoPhones()
+        old.db.coachDao().upsertCoach(Samples.coach())
+        repeat(520) { old.clients.upsertClient(Samples.client("Клиент$it", "Имя")) }
+        assertTrue(old.sync.connect())
+        server.purgeDeleted()
+        assertEquals(Attach.Done, fresh.sync.attach(), fresh.sync.state.value.toString())
+        assertEquals(520, fresh.live().size)
+        assertTrue(fresh.outbox().isEmpty())
+        assertTrue(fresh.sync.sync())
+    }
+
+    @Test
+    fun serverAndProtocolFailuresNeverAppearAsOfflineOrErasePhone(): Unit = runBlocking {
+        val (phone, _) = twoPhones()
+        val local = Samples.client("Местная", "Запись")
+        phone.clients.upsertClient(local)
+        suspend fun check(status: HttpStatusCode, body: String, diagnostic: String) {
+            val client = HttpClient(MockEngine { respond(body, status) })
+            try {
+                val api = SyncApi(client) { "https://trener.example.ru" }
+                val sync = SyncRepository(phone.db, api, phone.tokens, phone.prefs) { now }
+                assertFalse(sync.connect(takeFromServer = true))
+                assertEquals(SyncProblem.SERVER_ERROR, sync.state.value.problem)
+                assertEquals(diagnostic, sync.state.value.error)
+                assertEquals(listOf(local), phone.live())
+                assertEquals(1, sync.pendingNow())
+            } finally {
+                client.close()
+            }
+        }
+        check(HttpStatusCode.BadGateway, "<html>секрет</html>", "HTTP-502-RESPONSE")
+        check(HttpStatusCode.Gone, """{"code":"full_sync","message":"секрет"}""", "HTTP-410-FULL_SYNC")
+        check(HttpStatusCode.OK, "{", "HTTP-200-JSON")
+        check(HttpStatusCode.OK, """{"changes":[],"last_seq":0,"has_more":true}""", "PROTOCOL")
+        check(HttpStatusCode.OK, """{"changes":[{}],"last_seq":1,"has_more":false}""", "PROTOCOL")
+    }
+
+    @Test
+    fun interruptedRestoreKeepsOldDatabaseAndRetriesWithoutSendingIt(): Unit = runBlocking {
+        val (old, fresh) = twoPhones()
+        val local = Samples.client("Местная", "Запись")
+        fresh.clients.upsertClient(local)
+        old.db.coachDao().upsertCoach(Samples.coach())
+        repeat(510) { old.clients.upsertClient(Samples.client("Запись$it", "Имя")) }
+        assertTrue(old.sync.connect())
+        val original = server.rows.toMap()
+        var calls = 0
+        server.beforePull = {
+            if (++calls > 1) throw java.net.SocketTimeoutException("секрет")
+        }
+        assertFalse(fresh.sync.connect(takeFromServer = true))
+        assertEquals(3, calls)
+        assertEquals("REQUEST-TIMEOUT", fresh.sync.state.value.error)
+        assertFalse(fresh.sync.state.value.connected)
+        assertNull(fresh.prefs.string(SyncRepository.SINCE))
+        assertNull(fresh.db.coachDao().currentCoach())
+        assertEquals(listOf(local), fresh.live())
+        assertEquals(1, fresh.sync.pendingNow())
+
+        // Сбой SQLite в последней строке также откатывает всю замену.
+        server.beforePull = null
+        val key = original.filterKeys { it.second == "client" }.maxBy { it.value.seq }.key
+        val row = original.getValue(key)
+        server.rows[key] = row.copy(data = JsonObject(row.data - "lastName"))
+        assertFalse(fresh.sync.connect(takeFromServer = true))
+        assertEquals(SyncProblem.FAILED, fresh.sync.state.value.problem)
+        assertEquals(listOf(local), fresh.live())
+        assertEquals(1, fresh.sync.pendingNow())
+        assertNull(fresh.db.coachDao().currentCoach())
+
+        server.rows[key] = row
+        calls = 0
+        server.beforePull = {
+            if (++calls == 1) throw java.net.SocketTimeoutException()
+        }
+        assertTrue(fresh.sync.connect(takeFromServer = true))
+        assertTrue(calls > 3, "После таймаута загружаем меньшими страницами")
+        assertEquals(510, fresh.live().size)
+        assertEquals(0, fresh.sync.pendingNow())
+        assertNull(fresh.sync.state.value.error)
+        assertEquals(original, server.rows)
     }
 
     @Test

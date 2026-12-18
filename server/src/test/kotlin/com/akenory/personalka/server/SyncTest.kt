@@ -1,6 +1,20 @@
 package com.akenory.personalka.server
 
+import com.akenory.personalka.data.account.AccountApi
+import com.akenory.personalka.data.account.AccountRepository
+import com.akenory.personalka.data.account.AccountResult
+import com.akenory.personalka.data.account.MemoryTokens
+import com.akenory.personalka.data.db.SyncFields
+import com.akenory.personalka.data.db.entity.ClientEntity
+import com.akenory.personalka.data.db.entity.CoachEntity
+import com.akenory.personalka.data.db.entity.CoachSettingsEntity
+import com.akenory.personalka.data.db.inMemoryPersonalkaDatabase
+import com.akenory.personalka.data.prefs.MemoryPrefs
+import com.akenory.personalka.data.sync.Attach
+import com.akenory.personalka.data.sync.SyncApi
+import com.akenory.personalka.data.sync.SyncRepository
 import com.akenory.personalka.domain.sync.SyncRules
+import kotlinx.coroutines.flow.first
 import io.ktor.client.HttpClient
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
@@ -112,8 +126,8 @@ class SyncTest {
             )
         }
 
-    private suspend fun HttpClient.pull(token: String?, since: Long = 0, limit: Int? = null, schema: Int? = SyncRules.SCHEMA_VERSION) =
-        get("/api/v1/sync/pull?since=$since" + (limit?.let { "&limit=$it" } ?: "") + (schema?.let { "&schema_version=$it" } ?: "")) {
+    private suspend fun HttpClient.pull(token: String?, since: Long = 0, limit: Int? = null, schema: Int? = SyncRules.SCHEMA_VERSION, purged: Long? = null) =
+        get("/api/v1/sync/pull?since=$since" + (purged?.let { "&purged_seq=$it" } ?: "") + (limit?.let { "&limit=$it" } ?: "") + (schema?.let { "&schema_version=$it" } ?: "")) {
             token?.let { header(HttpHeaders.Authorization, "Bearer $it") }
         }
 
@@ -223,6 +237,71 @@ class SyncTest {
         assertEquals(HttpStatusCode.Gone, gone.status)
         assertEquals("full_sync", gone.code())
         assertEquals(emptyList(), client.pull(token).rows())
+    }
+
+    @Test
+    fun newPhoneLogsInAndRestoresOldCopyFromPostgres() = withServer { db ->
+        val email = "restore@example.ru"
+        val token = signUp(db, email)
+        val api = SyncApi(client) { "http://localhost" }
+        val stamp = SyncFields.new("coach-id", clock)
+        val coach = CoachEntity(stamp.coachId, stamp, "Петров", "Иван")
+        val settings = CoachSettingsEntity("settings", stamp)
+        val clients = List(520) { ClientEntity("id-$it", stamp, "Клиент$it", "Имя") }
+        val old = inMemoryPersonalkaDatabase()
+        try {
+            old.coachDao().upsertCoach(coach)
+            old.coachDao().upsertSettings(settings)
+            for (row in clients) old.clientDao().upsertClient(row)
+            val sync = SyncRepository(old, api, MemoryTokens(token), MemoryPrefs(), { email }) { clock }
+            assertTrue(sync.connect(), sync.state.value.toString())
+        } finally {
+            old.close()
+        }
+        // Настройки записаны до появления новых полей, затем на сервере прошла очистка.
+        db.tx { c ->
+            assertEquals(1, c.update("UPDATE sync_row SET data = data - 'groupRareBelow' - 'groupAbsentDays' WHERE entity = 'coach_settings'"))
+        }
+        client.push(token, change("deleted", deletedAt = clock - 91 * day))
+        assertEquals(1, db.tx { Sync { clock }.purge(it) })
+
+        val fresh = inMemoryPersonalkaDatabase()
+        try {
+            val tokens = MemoryTokens()
+            val prefs = MemoryPrefs()
+            val account = AccountRepository(AccountApi(client) { "http://localhost" }, tokens, prefs, "Android") { null }
+            assertEquals(AccountResult.Done, account.login(email, password))
+            val sync = SyncRepository(fresh, api, tokens, prefs, { account.account.value?.email }) { clock }
+            assertEquals(Attach.Done, sync.attach(), sync.state.value.toString())
+            assertEquals(coach, fresh.coachDao().currentCoach())
+            assertEquals(settings, fresh.coachDao().observeSettings().first())
+            assertEquals(clients.toSet(), fresh.clientDao().observeAllClients().first().toSet())
+            assertEquals(0, sync.pendingNow())
+            assertTrue(sync.sync())
+        } finally {
+            fresh.close()
+        }
+    }
+
+    @Test
+    fun fullDownloadCanContinueAcrossPurgeBoundary() = withServer { db ->
+        val token = signUp(db)
+        client.push(token, change("a"), change("b"), change("c"), change("d", deletedAt = clock))
+        clock += 91 * day
+        assertEquals(1, db.tx { Sync { clock }.purge(it) })
+        val first = client.pull(token, limit = 1).obj()
+        val since = first["last_seq"]!!.jsonPrimitive.long
+        val purged = first["purged_seq"]!!.jsonPrimitive.long
+        assertEquals(HttpStatusCode.Gone, client.pull(token, since).status)
+        val rest = client.pull(token, since, purged = purged)
+        assertEquals(listOf("b", "c"), rest.rows().map { it["id"]!!.jsonPrimitive.content })
+        assertEquals(purged, rest.obj()["last_seq"]!!.jsonPrimitive.long)
+        assertEquals(emptyList(), client.pull(token, purged).rows())
+
+        client.push(token, change("e", deletedAt = clock))
+        clock += 91 * day
+        assertEquals(1, db.tx { Sync { clock }.purge(it) })
+        assertEquals(HttpStatusCode.Gone, client.pull(token, since, purged = purged).status)
     }
 
     @Test

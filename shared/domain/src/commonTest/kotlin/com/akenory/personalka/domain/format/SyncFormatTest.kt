@@ -38,7 +38,12 @@ class SyncFormatTest {
         val text = SyncFormat.firstLoadProblem(SyncProblem.FAILED, raw)
         assertEquals("SQLiteException · 1299 · coach.lastName", text.substringAfterLast('\n'))
         assertTrue("Личные данные" !in text)
-        assertEquals(SyncFormat.problem(SyncProblem.OFFLINE), SyncFormat.firstLoadProblem(SyncProblem.OFFLINE, raw))
+        for (reason in SyncProblem.entries - SyncProblem.FAILED) {
+            val problem = SyncFormat.firstLoadProblem(reason, raw)
+            assertTrue("Код ошибки ${reason.name}" in problem)
+            assertTrue("Личные данные" !in problem)
+        }
+        assertTrue("HTTP-502" in SyncFormat.firstLoadProblem(SyncProblem.SERVER_ERROR, "HTTP-502"))
     }
 
     @Test

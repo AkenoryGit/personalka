@@ -84,6 +84,7 @@ object SyncFormat {
     /** Почему обмен не идёт — строкой под состоянием. */
     fun problem(problem: SyncProblem): String = when (problem) {
         SyncProblem.OFFLINE -> "Нет связи с сервером — обмен повторится сам"
+        SyncProblem.SERVER_ERROR -> "Не удалось получить данные с сервера"
         SyncProblem.SERVER_OUTDATED -> "Сервер обновляется — обмен повторится сам"
         SyncProblem.UPDATE_REQUIRED -> "Обновите приложение — до тех пор сервер не принимает изменения. В телефоне всё работает"
         SyncProblem.CLOSED -> "Копия на сервере не открыта у аккаунта — данные в телефоне целы"
@@ -95,13 +96,27 @@ object SyncFormat {
 
     /** В первой загрузке нет экрана «Данные». Не показываем содержимое записей и полный текст исключения. */
     fun firstLoadProblem(reason: SyncProblem, error: String?): String {
-        if (reason != SyncProblem.FAILED) return problem(reason)
+        if (reason != SyncProblem.FAILED) {
+            val text = when (reason) {
+                SyncProblem.OFFLINE -> "Соединение прервалось. Проверьте интернет и повторите загрузку."
+                SyncProblem.SERVER_OUTDATED -> "Сервер обновляется. Повторите загрузку через несколько минут."
+                SyncProblem.SERVER_ERROR -> "Сервер ответил, но загрузить данные не удалось. Повторите загрузку."
+                SyncProblem.SIGNED_OUT -> "Срок входа истёк. Войдите заново."
+                else -> problem(reason)
+            }
+            return "$text\nКод ошибки ${diagnostic(reason, error)}"
+        }
+        return "Вы вошли в аккаунт, но загрузить данные не удалось. Повторите загрузку. Если ошибка повторится, пришлите разработчику код ошибки.\n${diagnostic(reason, error)}"
+    }
+
+    /** В коде только метки приложения, HTTP-статус или тип ошибки и поле SQLite. */
+    fun diagnostic(reason: SyncProblem, error: String?): String {
+        if (reason != SyncProblem.FAILED) return error?.takeIf { it.matches(Regex("[A-Z0-9_-]{1,80}")) } ?: reason.name
         val message = error.orEmpty()
         val kind = Regex("""^[A-Za-z0-9_]+Exception""").find(message)?.value ?: "SyncError"
         val code = Regex("""Error code: (\d+)""").find(message)?.groupValues?.get(1)
         val field = Regex("""NOT NULL constraint failed: ([a-z_0-9]+\.[a-zA-Z_0-9]+)""").find(message)?.groupValues?.get(1)
-        val detail = listOfNotNull(kind, code, field).joinToString(DOT)
-        return "Вы вошли в аккаунт, но загрузить данные не удалось. Повторите загрузку. Если ошибка повторится, пришлите разработчику код ошибки.\n$detail"
+        return listOfNotNull(kind, code, field).joinToString(DOT)
     }
 
     /** Подпись пункта «Нужно сделать»: «последняя синхронизация — 22.10.2026» или «синхронизации ещё не было». */

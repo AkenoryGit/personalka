@@ -34,7 +34,6 @@ import com.akenory.personalka.domain.account.AccountRules
 import com.akenory.personalka.domain.account.Feature
 import com.akenory.personalka.domain.format.AccountFormat
 import com.akenory.personalka.domain.format.SyncFormat
-import com.akenory.personalka.domain.sync.SyncProblem
 import com.akenory.personalka.ui.components.CheckBox
 import com.akenory.personalka.ui.components.MessageState
 import com.akenory.personalka.ui.components.OutlineButton
@@ -90,6 +89,12 @@ internal fun syncVisible(connected: Boolean, account: Account?, now: LocalDateTi
 internal fun copyOpen(account: Account?, now: LocalDateTime): Boolean =
     account != null && Feature.SERVER_COPY in AccountRules.open(account.features, now.date)
 
+private fun showSyncProblem(sync: SyncRepository, messages: MessageState) {
+    val state = sync.state.value
+    val problem = state.problem ?: return
+    messages.show(SyncFormat.problem(problem) + "\n" + SyncFormat.diagnostic(problem, state.error))
+}
+
 /**
  * Вход = копия на сервере (шаг 5.1а, ТЗ 1.5): включить копию и, если нужен выбор, открыть окно ([SyncPanels]).
  */
@@ -98,7 +103,7 @@ internal suspend fun turnOnCopy(sync: SyncRepository, messages: MessageState, on
         Attach.Done -> messages.show(SyncFormat.CONNECTED)
         Attach.ServerHasData -> onPanel(SyncPanel.ServerHasData)
         is Attach.OtherAccount -> onPanel(SyncPanel.OtherAccount(result.email, result.complete))
-        Attach.Failed -> sync.state.value.problem?.let { messages.show(SyncFormat.problem(it)) }
+        Attach.Failed -> showSyncProblem(sync, messages)
     }
 }
 
@@ -162,9 +167,7 @@ internal fun SyncSection(
                     color = colors.error,
                     modifier = Modifier.padding(top = Dimens.space1).testTag(SYNC_PROBLEM_TAG),
                 )
-            }
-            state.error?.takeIf { state.problem == SyncProblem.FAILED }?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = colors.textMuted, modifier = Modifier.padding(top = Dimens.space1))
+                Text(SyncFormat.diagnostic(it, state.error), style = MaterialTheme.typography.bodySmall, color = colors.textMuted, modifier = Modifier.padding(top = Dimens.space1))
             }
             Column(Modifier.padding(top = Dimens.space3), verticalArrangement = Arrangement.spacedBy(Dimens.space2)) {
                 OutlineButton(SyncFormat.SYNC_NOW, onSyncNow, Modifier.fillMaxWidth().testTag(SYNC_NOW_TAG))
@@ -202,7 +205,7 @@ internal fun SyncPanels(
             if (sync.connect(takeFromServer = true)) {
                 messages.show(SyncFormat.CONNECTED)
             } else {
-                sync.state.value.problem?.let { messages.show(SyncFormat.problem(it)) }
+                showSyncProblem(sync, messages)
             }
         }
     }
@@ -234,7 +237,7 @@ internal fun SyncPanels(
                             account.logout()
                             messages.show(SyncFormat.DISCONNECTED)
                         } else {
-                            sync.state.value.problem?.let { messages.show(SyncFormat.problem(it)) }
+                            showSyncProblem(sync, messages)
                         }
                     }
                 },

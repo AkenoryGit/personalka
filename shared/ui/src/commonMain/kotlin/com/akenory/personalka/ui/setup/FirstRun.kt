@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.akenory.personalka.data.account.AccountRepository
 import com.akenory.personalka.data.settings.SettingsRepository
+import com.akenory.personalka.domain.sync.SyncProblem
 import com.akenory.personalka.data.sync.Attach
 import com.akenory.personalka.data.sync.SyncRepository
 import com.akenory.personalka.domain.ClubTime
@@ -351,6 +352,7 @@ private fun SignInPage(
     var loading by remember { mutableStateOf(false) }
     var empty by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
+    var expired by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.systemBars))) {
         TopBar(SyncFormat.FIRST_SIGN_IN, onBack = onBack)
         Column(
@@ -370,6 +372,7 @@ private fun SignInPage(
                     if (loading) return
                     loading = true
                     problem = null
+                    expired = false
                     scope.launch {
                         try {
                             // Телефон пустой — данные приходят с сервера (шаг 5.1а).
@@ -378,7 +381,8 @@ private fun SignInPage(
                                 if (settings.coach.first() == null) empty = true
                             } else {
                                 val state = sync.state.value
-                                problem = state.problem?.let { SyncFormat.firstLoadProblem(it, state.error) }
+                                expired = state.problem == SyncProblem.SIGNED_OUT
+                                problem = SyncFormat.firstLoadProblem(state.problem ?: SyncProblem.OTHER_ACCOUNT, state.error)
                             }
                         } finally {
                             loading = false
@@ -396,8 +400,14 @@ private fun SignInPage(
                     else -> {
                         problem?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.error) }
                         PrimaryButton(
-                            text = if (loading) SyncFormat.LOADING else SyncFormat.LOAD,
-                            onClick = ::load,
+                            text = when {
+                                loading -> SyncFormat.LOADING
+                                expired -> SyncFormat.FIRST_SIGN_IN
+                                else -> SyncFormat.LOAD
+                            },
+                            onClick = {
+                                if (expired) scope.launch { account.logout() } else load()
+                            },
                             modifier = Modifier.fillMaxWidth().testTag(FIRST_LOAD_TAG),
                             enabled = !loading,
                         )

@@ -71,7 +71,7 @@ data class SyncState(
     val lastSync: Long? = null,
     val problem: SyncProblem? = null,
     val failures: Int = 0,
-    /** Текст ошибки при [SyncProblem.FAILED] — чтобы тренер мог его прислать. */
+    /** Технический код ответа или сведения об ошибке локальной записи. */
     val error: String? = null,
     /** Обменов, закончившихся удачно, с запуска приложения: по нему экраны узнают о каждом обмене (шаг 5.3з). */
     val completed: Int = 0,
@@ -123,7 +123,7 @@ class SyncRepository(
      * Подключить сервер на этом телефоне (1.5, 7.2, п. 5). Обычно — первая выгрузка: вся база ложится в очередь
      * и уходит на сервер с полосой прогресса, потом приходит то, что на сервере новее. [takeFromServer] — новое
      * устройство: данные этого телефона заменяются данными с сервера (полное получение с нуля). Телефон стирается,
-     * только когда сервер ответил первой страницей, — без связи и без открытой копии данные остаются.
+     * только когда получена и успешно применена вся копия.
      *
      * `true` — обмен прошёл до конца; иначе причина — в [state], а сервер остаётся подключённым и обмен продолжится сам,
      * кроме отказа сервера ([SyncProblem.CLOSED], [SyncProblem.SUSPENDED], [SyncProblem.SIGNED_OUT]) — тогда не подключается.
@@ -131,30 +131,23 @@ class SyncRepository(
     suspend fun connect(takeFromServer: Boolean = false): Boolean = busy.withLock {
         val token = tokens.read() ?: return@withLock fail(SyncProblem.SIGNED_OUT)
         if (takeFromServer) {
-            val first = try {
-                api.pull(token, SyncRules.SCHEMA_VERSION, since = 0, limit = SyncRules.PULL_DEFAULT)
-            } catch (e: AccountException) {
-                return@withLock failed(e)
-            }
-            // Страница не легла в базу — транзакция откатилась, телефон не стёрт и сервер не подключён.
-            try {
-                db.useWriterConnection<Unit> { connection ->
-                    connection.immediateTransaction {
-                        SyncOutbox.clearAll(this)
-                        apply(this, first)
-                    }
-                }
+            val buffer = RestoreBuffer(db)
+            val last = try {
+                receive(token, buffer)
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: AccountException) {
+                return@withLock failed(e)
             } catch (e: Exception) {
                 return@withLock broken(e)
+            } finally {
+                buffer.clear()
             }
-            setConnected(true)
             rememberOwner()
             prefs.putString(SENT, "")
             prefs.pullFromStart()
-            prefs.putString(SINCE, lastSeq(first, 0).toString())
-            if (first.flag("has_more")) return@withLock exchange(token, push = false)
+            prefs.putString(SINCE, last.toString())
+            setConnected(true)
             return@withLock done()
         }
         db.useWriterConnection { connection -> connection.immediateTransaction { SyncOutbox.requeueAll(this) } }
@@ -164,7 +157,7 @@ class SyncRepository(
         prefs.putString(SENT, "")
         val total = db.syncDao().pending()
         _state.update { it.copy(progress = SyncProgress(0, total)) }
-        val ok = exchange(token, push = true)
+        val ok = exchange(token)
         if (!ok && _state.value.problem in REFUSED) setConnected(false)
         ok
     }
@@ -249,7 +242,7 @@ class SyncRepository(
             failed(e)
             return@withLock ServerData.FAILED
         }
-        _state.update { it.copy(problem = null) }
+        _state.update { it.copy(problem = null, error = null) }
         val changes = (page["changes"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
         val coach = changes.any { change ->
             val data = change["data"] as? JsonObject
@@ -268,7 +261,7 @@ class SyncRepository(
         if (!_state.value.connected) return@withLock false
         val token = tokens.read() ?: return@withLock fail(SyncProblem.SIGNED_OUT)
         if (otherAccount()) return@withLock false
-        exchange(token, push = true)
+        exchange(token)
     }
 
     /**
@@ -305,15 +298,15 @@ class SyncRepository(
         setConnected(false)
         prefs.putString(SENT, "")
         prefs.pullFromStart()
-        _state.update { it.copy(problem = null, failures = 0, progress = null) }
+        _state.update { it.copy(problem = null, failures = 0, progress = null, error = null) }
         true
     }
 
-    private suspend fun exchange(token: String, push: Boolean): Boolean {
+    private suspend fun exchange(token: String): Boolean {
         _state.update { it.copy(running = true) }
         try {
-            if (push) push(token)
-            pull(token)
+            push(token)
+            receive(token)
         } catch (e: CancellationException) {
             throw e
         } catch (e: AccountException) {
@@ -385,22 +378,47 @@ class SyncRepository(
      * Приложение обновилось (версия схемы новее той, с которой получали, шаг 5.38) — тоже с начала, один раз:
      * прежняя версия пропускала строки незнакомых таблиц и столбцов, а номер ушёл дальше.
      */
-    private suspend fun pull(token: String) {
-        if (prefs.string(SCHEMA)?.toIntOrNull() != SyncRules.SCHEMA_VERSION) prefs.pullFromStart()
+    private suspend fun receive(token: String, restore: RestoreBuffer? = null): Long {
+        if (restore == null && prefs.string(SCHEMA)?.toIntOrNull() != SyncRules.SCHEMA_VERSION) prefs.pullFromStart()
+        var since = if (restore == null) prefs.string(SINCE)?.toLongOrNull() ?: 0L else 0L
+        var purged: Long? = null
         var restarted = false
+        var limit = SyncRules.PULL_DEFAULT
         while (true) {
-            val since = prefs.string(SINCE)?.toLongOrNull() ?: 0
             val page = try {
-                api.pull(token, SyncRules.SCHEMA_VERSION, since, SyncRules.PULL_DEFAULT)
+                api.pull(token, SyncRules.SCHEMA_VERSION, since, limit, purged)
             } catch (e: AccountException) {
-                if (e.code != SyncApi.FULL_SYNC || restarted) throw e
-                restarted = true
-                prefs.pullFromStart()
-                continue
+                if (e.code == SyncApi.FULL_SYNC && !restarted && since > 0) {
+                    restarted = true
+                    if (restore == null) prefs.pullFromStart() else restore.clear()
+                    since = 0
+                    purged = null
+                    continue
+                }
+                // Только GET: при обрыве повторяем тот же участок меньшей страницей.
+                val interrupted = e.code == AccountException.OFFLINE || e.diagnostic == "JSON" ||
+                    (e.code == AccountException.SERVER && e.status in setOf(502, 503, 504))
+                if (interrupted && limit == SyncRules.PULL_DEFAULT) {
+                    limit = RETRY_LIMIT
+                    continue
+                }
+                throw e
             }
-            db.useWriterConnection { connection -> connection.immediateTransaction { apply(this, page) } }
-            prefs.putString(SINCE, lastSeq(page, since).toString())
-            if (!page.flag("has_more")) return
+            val more = (page["has_more"] as? JsonPrimitive)?.booleanOrNull ?: throw serverError()
+            val next = (page["last_seq"] as? JsonPrimitive)?.longOrNull ?: throw serverError()
+            val changes = page["changes"] as? JsonArray ?: throw serverError()
+            if (next < since || (changes.isNotEmpty() && next == since) || (more && changes.isEmpty())) throw serverError()
+            if (since == 0L) purged = (page["purged_seq"] as? JsonPrimitive)?.longOrNull
+            if (restore == null) {
+                db.useWriterConnection { connection -> connection.immediateTransaction { apply(this, page) } }
+                prefs.putString(SINCE, next.toString())
+            } else if (more) {
+                restore.append(page)
+            } else {
+                restore.commit(page, ::apply)
+            }
+            if (!more) return next
+            since = next
         }
     }
 
@@ -410,32 +428,30 @@ class SyncRepository(
         val columns = mutableMapOf<String, Set<String>>()
         val me = device
         for (item in changes) {
-            val change = item as? JsonObject ?: continue
-            val entity = change.string("entity") ?: continue
-            val id = change.string("id") ?: continue
+            val change = item as? JsonObject ?: throw serverError()
+            val entity = change.string("entity") ?: throw serverError()
+            val id = change.string("id") ?: throw serverError()
             if (entity !in SyncRules.ENTITIES) continue
-            val updatedAt = (change["updated_at"] as? JsonPrimitive)?.longOrNull ?: continue
+            val updatedAt = (change["updated_at"] as? JsonPrimitive)?.longOrNull ?: throw serverError()
             val stamp = SyncStamp(updatedAt, change.string("device_id").orEmpty())
             val pending = SyncOutbox.pending(connection, entity, id)
             // Своя запись стёрта совсем и удаление ещё не ушло — оно новее всего, что придёт.
             val local = SyncOutbox.updatedAt(connection, entity, id) ?: if (pending) Long.MAX_VALUE else null
             if (!SyncRules.applyIncoming(stamp, local, pending, me)) continue
-            val data = change["data"]
-            if (data.isEmptyRow()) {
+            val data = change["data"] as? JsonObject ?: throw serverError()
+            if (data.isEmpty()) {
                 SyncOutbox.delete(connection, entity, id)
             } else {
                 val known = columns.getOrPut(entity) { SyncOutbox.columns(connection, entity) }
-                SyncOutbox.write(connection, entity, data as JsonObject, known)
+                SyncOutbox.write(connection, entity, data, known)
             }
             SyncOutbox.forget(connection, entity, id)
         }
     }
 
-    private fun lastSeq(page: JsonObject, since: Long) = (page["last_seq"] as? JsonPrimitive)?.longOrNull ?: since
-
     private fun JsonObject.flag(name: String) = (this[name] as? JsonPrimitive)?.booleanOrNull == true
 
-    private fun serverError() = AccountException(AccountException.SERVER, AccountFormat.SERVER_ERROR)
+    private fun serverError() = AccountException(AccountException.SERVER, AccountFormat.SERVER_ERROR, diagnostic = "PROTOCOL")
 
     private fun setConnected(on: Boolean) {
         prefs.putBoolean(CONNECTED, on)
@@ -456,8 +472,13 @@ class SyncRepository(
             SyncApi.FEATURE_CLOSED -> SyncProblem.CLOSED
             SyncApi.SUSPENDED -> SyncProblem.SUSPENDED
             AccountException.UNAUTHORIZED -> SyncProblem.SIGNED_OUT
-            else -> SyncProblem.OFFLINE
+            AccountException.OFFLINE -> SyncProblem.OFFLINE
+            else -> SyncProblem.SERVER_ERROR
         },
+        listOfNotNull(
+            e.status?.let { "HTTP-$it" },
+            e.diagnostic ?: if (e.code == SyncApi.FULL_SYNC) "FULL_SYNC" else null,
+        ).joinToString("-").ifEmpty { null },
     )
 
     /** Сбой в телефоне: обмен стоит до следующего раза, текст — для тренера ([SyncState.error]). */
@@ -467,9 +488,9 @@ class SyncRepository(
         return false
     }
 
-    private fun fail(problem: SyncProblem): Boolean {
+    private fun fail(problem: SyncProblem, error: String? = null): Boolean {
         _state.update {
-            it.copy(problem = problem, failures = if (problem in RETRIED) it.failures + 1 else it.failures, progress = null)
+            it.copy(problem = problem, error = error, failures = if (problem in RETRIED) it.failures + 1 else it.failures, progress = null)
         }
         return false
     }
@@ -496,6 +517,9 @@ class SyncRepository(
         /** Id этого устройства для сервера. */
         const val DEVICE = "sync.device"
 
+        /** Страница повторного запроса после обрыва связи. */
+        private const val RETRY_LIMIT = 50
+
         /** Длина текста ошибки, не больше. */
         private const val ERROR_MAX = 600
 
@@ -503,7 +527,7 @@ class SyncRepository(
         private val DONE_STATUSES = setOf("accepted", "stale", "club_only")
 
         /** Повторяются с нарастающей паузой: связь, сбой или обновление сервера. */
-        val RETRIED = setOf(SyncProblem.OFFLINE, SyncProblem.SERVER_OUTDATED)
+        val RETRIED = setOf(SyncProblem.OFFLINE, SyncProblem.SERVER_ERROR, SyncProblem.SERVER_OUTDATED)
 
         /** Сервер отказал: при подключении — не подключаться. */
         private val REFUSED = setOf(SyncProblem.CLOSED, SyncProblem.SUSPENDED, SyncProblem.SIGNED_OUT)

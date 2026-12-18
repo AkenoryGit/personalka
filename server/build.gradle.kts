@@ -34,6 +34,7 @@ dependencies {
     implementation(libs.flyway.core)
     implementation(libs.flyway.postgresql)
     implementation(libs.logback.classic)
+    testImplementation(project(":shared:data"))
     testImplementation(libs.kotlin.test)
     testImplementation(libs.ktor.server.test.host)
 }

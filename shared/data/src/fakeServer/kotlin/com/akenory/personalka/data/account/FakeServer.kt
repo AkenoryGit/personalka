@@ -326,7 +326,7 @@ class FakeServer {
     private fun MockRequestHandleScope.pull(coach: Coach, request: HttpRequestData): HttpResponseData {
         val since = request.url.parameters["since"]?.toLong() ?: 0
         val limit = request.url.parameters["limit"]?.toInt() ?: SyncRules.PULL_DEFAULT
-        if (since in 1 until purgedSeq) return error(HttpStatusCode.Gone, "full_sync", "Нужна полная синхронизация")
+        if (since in 1 until purgedSeq && request.url.parameters["purged_seq"]?.toLongOrNull() != purgedSeq) return error(HttpStatusCode.Gone, "full_sync", "Нужна полная синхронизация")
         val all = rows.values.filter { (it.owner == coach.id || it.owner == "") && it.seq > since }.sortedBy { it.seq }
         val page = all.take(limit)
         return respondJson(buildJsonObject {
@@ -342,7 +342,9 @@ class FakeServer {
                     put("seq", r.seq)
                 }
             }
-            put("last_seq", page.lastOrNull()?.seq ?: since)
+            val last = page.lastOrNull()?.seq ?: since
+            put("last_seq", if (all.size > limit) last else maxOf(last, purgedSeq))
+            put("purged_seq", purgedSeq)
             put("has_more", all.size > limit)
         })
     }

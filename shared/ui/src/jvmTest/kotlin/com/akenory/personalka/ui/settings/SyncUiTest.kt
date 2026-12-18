@@ -309,6 +309,26 @@ class SyncUiTest {
     }
 
     @Test
+    fun firstLoadShowsNetworkCodeAndRetriesFromSameScreen() = runComposeUiTest {
+        coach()
+        val old = Phone(TestData.ready())
+        old.signIn()
+        assertTrue(runBlocking { old.sync.connect() })
+        val phone = Phone(TestData.fresh())
+        phone.signIn()
+        server.offline = true
+        show(phone)
+        awaitNode(hasTestTag(FIRST_SIGN_IN_TAG))
+        onNodeWithTag(FIRST_SIGN_IN_TAG).performClick()
+        awaitNode(hasText("Код ошибки REQUEST-IO", substring = true))
+        assertEquals(null, runBlocking { phone.settings.coach.first() })
+        server.offline = false
+        onNodeWithTag(FIRST_LOAD_TAG).performClick()
+        awaitNode(hasTestTag(navTag(Section.HOME)))
+        assertEquals(TestData.coach.lastName, runBlocking { phone.settings.coach.first()?.lastName })
+    }
+
+    @Test
     fun firstLoadShowsFailureAndCanRetryWithoutSigningInAgain() = runComposeUiTest {
         coach()
         val old = Phone(TestData.ready())

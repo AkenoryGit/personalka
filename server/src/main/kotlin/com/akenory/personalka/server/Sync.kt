@@ -88,13 +88,18 @@ class Sync(val now: () -> Long = System::currentTimeMillis) {
         }
     }
 
+    data class Page(val rows: List<StoredRow>, val purged: Long)
+
     /**
      * Изменения тренера и клуба после номера [since], не больше [limit], по порядку. null — удалённые записи после
      * [since] уже стёрты: устройству нужна полная синхронизация (7.2, п. 6).
      */
-    fun pull(c: Connection, coachId: String, since: Long, limit: Int): List<StoredRow>? {
-        if (since > 0 && since < purgedSeq(c)) return null
-        return c.query(
+    fun pull(c: Connection, coachId: String, since: Long, limit: Int, afterPurge: Long?): Page? {
+        // При полной загрузке и вторая страница может начинаться до границы очистки.
+        // Если за время загрузки была ещё одна очистка, старый маркер больше не подходит.
+        val purged = purgedSeq(c)
+        if (since in 1 until purged && afterPurge != purged) return null
+        val rows = c.query(
             """
             SELECT entity, id, version, updated_at, deleted_at, device_id, data::text, seq FROM sync_row
             WHERE owner IN (?, ?) AND seq > ? ORDER BY seq LIMIT ?
@@ -112,6 +117,7 @@ class Sync(val now: () -> Long = System::currentTimeMillis) {
                 seq = rs.getLong(8),
             )
         }
+        return Page(rows, purged)
     }
 
     /**

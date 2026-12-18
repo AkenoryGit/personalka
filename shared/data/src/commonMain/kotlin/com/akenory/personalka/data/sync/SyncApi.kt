@@ -40,11 +40,12 @@ class SyncApi(private val client: HttpClient, private val baseUrl: suspend () ->
     }
 
     /** Изменения после номера [since]: `changes`, `last_seq`, `has_more`. */
-    suspend fun pull(token: String, schemaVersion: Int, since: Long, limit: Int): JsonObject = serverCall {
+    suspend fun pull(token: String, schemaVersion: Int, since: Long, limit: Int, purged: Long? = null): JsonObject = serverCall {
         client.get(url("/sync/pull")) {
             bearerAuth(token)
             parameter("since", since)
             parameter("limit", limit)
+            if (purged != null) parameter("purged_seq", purged)
             parameter("schema_version", schemaVersion)
         }
     }
