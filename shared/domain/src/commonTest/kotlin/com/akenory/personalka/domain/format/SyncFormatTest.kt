@@ -33,6 +33,15 @@ class SyncFormatTest {
     }
 
     @Test
+    fun firstLoadOnlyShowsTechnicalDetails() {
+        val raw = "SQLiteException: Error code: 1299, message: NOT NULL constraint failed: coach.lastName. Личные данные"
+        val text = SyncFormat.firstLoadProblem(SyncProblem.FAILED, raw)
+        assertEquals("SQLiteException · 1299 · coach.lastName", text.substringAfterLast('\n'))
+        assertTrue("Личные данные" !in text)
+        assertEquals(SyncFormat.problem(SyncProblem.OFFLINE), SyncFormat.firstLoadProblem(SyncProblem.OFFLINE, raw))
+    }
+
+    @Test
     fun everyProblemHasText() {
         SyncProblem.entries.forEach { assertTrue(SyncFormat.problem(it).isNotBlank()) }
         assertEquals("Нет связи с сервером — обмен повторится сам", SyncFormat.problem(SyncProblem.OFFLINE))

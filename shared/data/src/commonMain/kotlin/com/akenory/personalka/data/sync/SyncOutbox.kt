@@ -5,9 +5,11 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteStatement
 import com.akenory.personalka.data.backup.bind
 import com.akenory.personalka.data.backup.value
+import com.akenory.personalka.domain.reference.ReferenceRules
 import com.akenory.personalka.domain.sync.SyncRules
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Очередь изменений на уровне SQLite (ТЗ 7.2, п. 1): у каждой синхронизируемой таблицы — три триггера, которые
@@ -64,11 +66,47 @@ internal object SyncOutbox {
         connection.single("SELECT 1 FROM sync_outbox WHERE entity = ? AND rowId = ?", table, id) { true } ?: false
 
     /**
+     * Сервер хранит каждую строку в том виде, в каком её последний раз отправили. При обновлении
+     * на старом телефоне ALTER TABLE задаёт DEFAULT, а в новой базе Room у этих столбцов его нет.
+     * Для отсутствующих полей повторяем значения из Migrations.kt. Явный null не подменяем.
+     */
+    private val legacyDefaults = mapOf(
+        "coach_settings" to mapOf(
+            "reliabilityEnabled" to JsonPrimitive(1),
+            "cabinetGroupDiary" to JsonPrimitive(0),
+            "personalEnabled" to JsonPrimitive(0),
+            "personalColor" to JsonPrimitive("mustard"),
+            "personalColor2" to JsonPrimitive(""),
+            "confirmEnabled" to JsonPrimitive(1),
+            "confirmBelow" to JsonPrimitive(75),
+            "dutyRoundUp" to JsonPrimitive(0),
+            "dutyOnHome" to JsonPrimitive(0),
+            "groupAbsentEnabled" to JsonPrimitive(1),
+            "groupAbsentDays" to JsonPrimitive(30),
+            "groupRareEnabled" to JsonPrimitive(1),
+            "groupRareBelow" to JsonPrimitive(50),
+        ),
+        "location" to mapOf("color" to JsonPrimitive(ReferenceRules.FALLBACK_COLOR), "color2" to JsonPrimitive("")),
+        "training_type" to mapOf("shade" to JsonPrimitive(ReferenceRules.SHADE_LIGHT), "dutyColor2" to JsonPrimitive("")),
+        "group_member" to mapOf("coach" to JsonPrimitive("SELF")),
+        "participation" to mapOf("coach" to JsonPrimitive("SELF")),
+        "schedule_block" to mapOf(
+            "kind" to JsonPrimitive("RESTRICTION"),
+            "travelMinutes" to JsonPrimitive(0),
+            "blocksTrainings" to JsonPrimitive(1),
+            "monthly" to JsonPrimitive(0),
+            "note" to JsonPrimitive(""),
+            "doneDates" to JsonPrimitive(""),
+        ),
+    )
+
+    /**
      * Записать пришедшую с сервера запись: только столбцы, которые есть в таблице сейчас, остальные — по умолчанию
      * (как при восстановлении копии). Триггер кладёт её в очередь — её тут же убирает [forget]: своё не отправляется назад.
      */
     suspend fun write(connection: PooledConnection, table: String, data: JsonObject, columns: Set<String>) {
-        val used = data.entries.filter { it.key in columns }
+        val missing = legacyDefaults[table].orEmpty().entries.filter { it.key !in data && it.key in columns }
+        val used = data.entries.filter { it.key in columns } + missing
         val sql = "INSERT OR REPLACE INTO `$table` (${used.joinToString { "`${it.key}`" }}) VALUES (${used.joinToString { "?" }})"
         connection.usePrepared(sql) { s ->
             used.forEachIndexed { i, (_, value) -> s.bind(i + 1, value) }

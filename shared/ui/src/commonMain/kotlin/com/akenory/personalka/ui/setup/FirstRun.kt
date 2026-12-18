@@ -377,7 +377,8 @@ private fun SignInPage(
                                 // Тренер пришёл — приложение уже открывается; не пришёл — на сервере пусто.
                                 if (settings.coach.first() == null) empty = true
                             } else {
-                                problem = sync.state.value.problem?.let(SyncFormat::problem)
+                                val state = sync.state.value
+                                problem = state.problem?.let { SyncFormat.firstLoadProblem(it, state.error) }
                             }
                         } finally {
                             loading = false

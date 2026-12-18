@@ -93,6 +93,17 @@ object SyncFormat {
         SyncProblem.FAILED -> "Обмен с сервером не удался — данные в телефоне целы. Пришлите разработчику текст ошибки ниже"
     }
 
+    /** В первой загрузке нет экрана «Данные». Не показываем содержимое записей и полный текст исключения. */
+    fun firstLoadProblem(reason: SyncProblem, error: String?): String {
+        if (reason != SyncProblem.FAILED) return problem(reason)
+        val message = error.orEmpty()
+        val kind = Regex("""^[A-Za-z0-9_]+Exception""").find(message)?.value ?: "SyncError"
+        val code = Regex("""Error code: (\d+)""").find(message)?.groupValues?.get(1)
+        val field = Regex("""NOT NULL constraint failed: ([a-z_0-9]+\.[a-zA-Z_0-9]+)""").find(message)?.groupValues?.get(1)
+        val detail = listOfNotNull(kind, code, field).joinToString(DOT)
+        return "Вы вошли в аккаунт, но загрузить данные не удалось. Повторите загрузку. Если ошибка повторится, пришлите разработчику код ошибки.\n$detail"
+    }
+
     /** Подпись пункта «Нужно сделать»: «последняя синхронизация — 22.10.2026» или «синхронизации ещё не было». */
     fun lateNote(last: LocalDateTime?): String =
         if (last == null) "синхронизации ещё не было" else "последняя синхронизация — " + DateFormat.full(last.date)

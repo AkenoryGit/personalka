@@ -7,6 +7,7 @@ import com.akenory.personalka.data.db.Samples
 import com.akenory.personalka.data.db.entity.SyncOutboxEntity
 import com.akenory.personalka.data.db.inMemoryPersonalkaDatabase
 import com.akenory.personalka.data.prefs.MemoryPrefs
+import com.akenory.personalka.domain.model.Scope
 import com.akenory.personalka.domain.sync.SyncProblem
 import com.akenory.personalka.domain.sync.SyncRules
 import kotlinx.coroutines.flow.first
@@ -114,6 +115,50 @@ class SyncRepositoryTest {
         assertEquals("Ева", b.clients.client(skipped.id)?.firstName, "После обновления пропущенное пришло")
         assertEquals(SyncRules.SCHEMA_VERSION.toString(), b.prefs.string(SyncRepository.SCHEMA))
         assertEquals(0, b.db.syncDao().pending(), "Пришедшее заново назад не отправляется")
+    }
+
+    @Test
+    fun firstSignInRestoresRowsUploadedBeforeNewColumnsExisted(): Unit = runBlocking {
+        val (old, fresh) = twoPhones()
+        val coach = Samples.coach()
+        val settings = Samples.settings().copy(confirmBelow = 82)
+        val place = Samples.location("ББ", "Большой бассейн", 0).copy(scope = Scope.COACH)
+        val type = Samples.personalType()
+        val block = Samples.block(place.id).copy(scope = Scope.COACH)
+        val member = Samples.member("group", "client", block.validFrom)
+        val participation = Samples.participation("training", "client")
+        old.db.referenceDao().upsertLocation(place)
+        old.db.referenceDao().upsertTrainingType(type)
+        old.db.clientDao().upsertGroupMember(member)
+        old.db.trainingDao().upsertParticipation(participation)
+        old.db.coachDao().upsertCoach(coach)
+        old.db.coachDao().upsertSettings(settings)
+        old.db.scheduleDao().upsertBlock(block)
+        assertTrue(old.sync.connect())
+
+        // В копии у каждой строки свой возраст: настройки до версии 28, ограничение до 29.
+        fun omit(table: String, vararg fields: String) {
+            val key = server.rows.keys.single { it.second == table }
+            val row = server.rows.getValue(key)
+            server.rows[key] = row.copy(data = JsonObject(row.data - fields.toSet()))
+        }
+        omit("coach_settings", "groupAbsentEnabled", "groupAbsentDays", "groupRareEnabled", "groupRareBelow")
+        omit("schedule_block", "note", "doneDates")
+        omit("location", "color2")
+        omit("training_type", "dutyColor2")
+        omit("group_member", "coach")
+        omit("participation", "coach")
+        val original = server.rows.toMap()
+        assertEquals(Attach.Done, fresh.sync.attach(), fresh.sync.state.value.error)
+        assertEquals(coach, fresh.db.coachDao().currentCoach())
+        assertEquals(settings, fresh.db.coachDao().observeSettings().first())
+        assertEquals(block, fresh.db.scheduleDao().block(block.id))
+        assertEquals(place, fresh.db.referenceDao().location(place.id))
+        assertEquals(type, fresh.db.referenceDao().trainingType(type.id))
+        assertEquals(member, fresh.db.clientDao().groupMember(member.id))
+        assertEquals(participation, fresh.db.trainingDao().participationRow("training", "client"))
+        assertEquals(0, fresh.sync.pendingNow())
+        assertEquals(original, server.rows)
     }
 
     @Test

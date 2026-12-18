@@ -40,6 +40,7 @@ import com.akenory.personalka.ui.home.SyncTodo
 import com.akenory.personalka.ui.home.homeTodos
 import com.akenory.personalka.ui.screens.MoreItem
 import com.akenory.personalka.ui.screens.moreRowTag
+import com.akenory.personalka.ui.setup.FIRST_LOAD_TAG
 import com.akenory.personalka.ui.setup.FIRST_SIGN_IN_TAG
 import com.akenory.personalka.ui.setup.FIRST_START_TAG
 import com.akenory.personalka.ui.shell.Section
@@ -52,6 +53,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
 
 /**
  * Синхронизация на экранах (шаги 2.10а, 5.1а; ТЗ 7.2, 1.5, 5.18): вход сам включает копию, «Выйти» отправляет правки
@@ -304,6 +306,29 @@ class SyncUiTest {
         awaitNode(hasTestTag(navTag(Section.HOME)))
         assertEquals(TestData.coach.lastName, runBlocking { phone.settings.coach.first()?.lastName })
         assertTrue(phone.sync.state.value.connected)
+    }
+
+    @Test
+    fun firstLoadShowsFailureAndCanRetryWithoutSigningInAgain() = runComposeUiTest {
+        coach()
+        val old = Phone(TestData.ready())
+        old.signIn()
+        assertTrue(runBlocking { old.sync.connect() })
+        val key = server.rows.keys.single { it.second == "coach" }
+        val row = server.rows.getValue(key)
+        // Настоящее повреждение: обязательная фамилия отсутствует. Придумывать её нельзя.
+        server.rows[key] = row.copy(data = JsonObject(row.data - "lastName"))
+        val phone = Phone(TestData.fresh())
+        phone.signIn()
+        show(phone)
+        awaitNode(hasTestTag(FIRST_SIGN_IN_TAG))
+        onNodeWithTag(FIRST_SIGN_IN_TAG).performClick()
+        awaitNode(hasText("coach.lastName", substring = true))
+        assertEquals(null, runBlocking { phone.settings.coach.first() })
+        server.rows[key] = row
+        onNodeWithTag(FIRST_LOAD_TAG).performClick()
+        awaitNode(hasTestTag(navTag(Section.HOME)))
+        assertEquals(TestData.coach.lastName, runBlocking { phone.settings.coach.first()?.lastName })
     }
 
     @Test
