@@ -94,6 +94,29 @@ class ClientFollowupTest {
     }
 
     @Test
+    fun followupAcrossAllIndividualAndGroupFormats(): Unit = runBlocking {
+        val types = db.referenceDao().trainingTypes().associate { it.shortName to it.id }
+        val individual = listOf("ПТ", "Сплит", "СПТ")
+        val formats = individual + listOf("Мини", "Группа")
+        val expected = mutableSetOf<String>()
+        val cases = mutableMapOf<String, String>()
+        for ((i, past) in formats.withIndex()) {
+            for ((j, future) in (formats + "нет").withIndex()) {
+                val id = create("Тестов", "Клиент")
+                cases[id] = "$past → $future"
+                training(LocalDateTime(2026, 10, 19, 9 + i, j), types.getValue(past), id, done = true)
+                if (future != "нет") {
+                    training(LocalDateTime(2026, 10, 26, 9 + i, j), types.getValue(future), id, done = false)
+                }
+                if (past in individual && future !in individual) expected += id
+            }
+        }
+        val result = followup()
+        assertEquals(expected.map { cases.getValue(it) }.toSet(), result.rows.map { cases.getValue(it.client.id) }.toSet())
+        assertEquals(expected, result.noBooking)
+    }
+
+    @Test
     fun bookingRemovesAndArchiveRemoves(): Unit = runBlocking {
         val a = create("Захаров", "Никита")
         val b = create("Соколова", "Вера")

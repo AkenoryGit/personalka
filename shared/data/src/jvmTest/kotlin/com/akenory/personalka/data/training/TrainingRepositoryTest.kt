@@ -307,6 +307,67 @@ class TrainingRepositoryTest {
     }
 
     @Test
+    fun oneOffSplitInWeeklyMiniGroupLeavesTwoWithoutIndividualBooking(): Unit = runBlocking {
+        val mini = typeId("Мини")
+        val split = typeId("Сплит")
+        val place = placeId("ББ")
+        val group = groups.create(GroupDraft("Вт 16:00 ББ", mini, place))
+        val kids = listOf(client("Луговая", "Ева"), client("Клёнов", "Борис"), client("Ветров", "Ян"))
+        kids.forEach { groups.addMember(group, it, tuesday) }
+        val weekly = TrainingDraft(at(tuesday, 16), mini, emptyList(), group, place, 50, Repeat(setOf(DayOfWeek.TUESDAY)))
+        saved(forms.create(weekly))
+        val today = all().first()
+        val next = all().single { it.start == at(day(7), 16) }
+        assertEquals(kids.toSet(), clientsOf(today.id).toSet())
+        val pair = kids.take(2)
+        val change = forms.stored(today.id)!!.draft.copy(typeId = split, groupId = null, clientIds = pair)
+        saved(forms.update(today.id, change, EditScope.ONLY_THIS))
+        assertEquals(split, db.trainingDao().training(today.id)!!.typeId)
+        assertEquals(pair.toSet(), clientsOf(today.id).toSet())
+        assertTrue(clients.followup.observe(now).first().rows.isEmpty())
+
+        val after = at(tuesday, 17)
+        millis = ClubTime.toMillis(after)
+        assertTrue(calendar.cards.markDone(today.id) != null)
+        assertEquals(next, db.trainingDao().training(next.id))
+        assertEquals(mini, next.typeId)
+        assertEquals(group, next.groupId)
+        assertEquals(TrainingStatus.PLANNED, next.status)
+        assertEquals(kids.toSet(), clientsOf(next.id).toSet())
+        assertTrue(db.trainingDao().participationsOf(next.id).all { it.status == ParticipationStatus.EXPECTED })
+        val list = clients.followup.observe(after).first()
+        assertEquals(pair.toSet(), list.rows.map { it.client.id }.toSet())
+        assertEquals(pair.toSet(), list.noBooking)
+
+        // Отдельная ПТ снимает напоминание только у записанного ребёнка. Мини-группа остаётся в календаре.
+        saved(forms.create(pt(at(day(2), 17), pair.first())))
+        assertEquals(pair.last(), clients.followup.observe(after).first().rows.single().client.id)
+        assertEquals(kids.toSet(), clientsOf(next.id).toSet())
+    }
+
+    @Test
+    fun futureSplitCoversBothPersonalClientsAndALaterPersonalBookingOnlyOne(): Unit = runBlocking {
+        val first = client("Клёнов", "Борис")
+        val second = client("Ветров", "Ян")
+        saved(forms.create(pt(at(tuesday, 16), first)))
+        saved(forms.create(pt(at(tuesday, 17), second)))
+        val afterPersonal = at(tuesday, 18)
+        millis = ClubTime.toMillis(afterPersonal)
+        all().forEach { assertTrue(calendar.cards.markDone(it.id) != null) }
+        val both = listOf(first, second)
+        assertEquals(both.toSet(), clients.followup.observe(afterPersonal).first().noBooking)
+
+        saved(forms.create(TrainingDraft(at(day(2), 16), typeId("Сплит"), both, null, placeId("ББ"))))
+        assertTrue(clients.followup.observe(afterPersonal).first().rows.isEmpty())
+        val afterSplit = at(day(2), 17)
+        millis = ClubTime.toMillis(afterSplit)
+        assertTrue(calendar.cards.markDone(all().last().id) != null)
+        assertEquals(both.toSet(), clients.followup.observe(afterSplit).first().noBooking)
+        saved(forms.create(pt(at(day(7), 16), second)))
+        assertEquals(first, clients.followup.observe(afterSplit).first().rows.single().client.id)
+    }
+
+    @Test
     fun singleEditMovesAndChangesClients(): Unit = runBlocking {
         val morozov = client("Морозов", "Даниил")
         val belova = client("Белова", "Ева")
