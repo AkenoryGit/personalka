@@ -17,6 +17,8 @@
   :androidApp:assembleDebug :shared:data:compileKotlinIosArm64
 ```
 
+**Проверки GitHub.** В [сборке 612](https://github.com/AkenoryGit/personalka/actions/runs/50427549998) для `52d9d6e7` прошли 1 564 теста, схема базы совпала с репозиторием. APK 0.1.612 собран в ветке исправления. По правилам [build.yml](.github/workflows/build.yml) обновление `latest-build` происходит только при отправке в `main`. Для ветки `fix/*` [ios.yml](.github/workflows/ios.yml) автоматически не запускается.
+
 **Публикация.** Изменения и проверки в отдельной ветке [fix/report1c-duplicates](https://github.com/AkenoryGit/personalka/tree/fix/report1c-duplicates). В `main` не переносили. На реальном устройстве не проверяли. Для ручной проверки загрузить отчёт с полным именем, выбрать короткое имя в уже заполненной группе, повторить загрузку и проверить число карточек и участников. Затем проверить «Нет такого клиента» для другого ребёнка с той же фамилией. Изменения ещё не выпускались.
 
 ### Передача работы между разработчиками и ИИ · 18.12.2026
@@ -33,6 +35,8 @@
 | [609](https://github.com/AkenoryGit/personalka/actions/runs/50294414876) · `8e07beba` | При разовом добавлении клиента в группу панель учитывает высоту клавиатуры и прокручивается к полям имени и фамилии. См. `TrainingCard.kt`, `AppShell.kt` и тест `newGuestNamesStayVisibleWithLittleSpace`. |
 | [610](https://github.com/AkenoryGit/personalka/actions/runs/50302881055) · `26240328` | `SyncOutbox.kt` заполняет отсутствующие обязательные поля старых строк. На первом входе появилась диагностика ошибок SQLite. На Xiaomi загрузка всё ещё не завершалась, код для других ошибок отсутствовал. |
 | [611](https://github.com/AkenoryGit/personalka/actions/runs/50308024909) · `0a84ad28` | Исправлена многостраничная загрузка, добавлены повтор меньшей страницей и отдельные коды ошибок связи, ответа сервера и записи. [Выкладка сервера](https://github.com/AkenoryGit/personalka/actions/runs/50310184115) подтвердила версию 0.1.611 через `/health`. |
+
+**iPhone.** При выпуске Android 609 GitHub [выгрузил в App Store Connect сборку 0.1.0 (529)](https://github.com/AkenoryGit/personalka/actions/runs/50294414918). Для 610 [запуск отменён](https://github.com/AkenoryGit/personalka/actions/runs/50302881042). Для 611 [GitHub не выделил машину macOS](https://github.com/AkenoryGit/personalka/actions/runs/50308024804), сборка не начиналась. Результат публикации iOS проверять отдельно по шагу «Выгрузка в TestFlight» и отметке о номере сборки.
 
 **Как воспроизвести исправленный сбой.** Если после очистки старых удалений первая страница полной копии заканчивалась до границы очистки, сервер мог снова вернуть HTTP 410 на следующей странице. Телефон показывал «Нет связи». С 611 `SyncRoutes.kt` и `SyncRepository.kt` передают `purged_seq` между страницами. `RestoreBuffer.kt` собирает копию во временной таблице. Замена данных происходит одной транзакцией после получения последней страницы. Подробности в [ТЗ 7.2](docs/tz/7.2.md).
 
