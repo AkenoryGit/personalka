@@ -32,6 +32,9 @@ interface ClientDao {
     @Query("SELECT * FROM client WHERE deletedAt IS NULL")
     fun observeAllClients(): Flow<List<ClientEntity>>
 
+    @Query("SELECT * FROM client WHERE deletedAt IS NULL")
+    suspend fun allClients(): List<ClientEntity>
+
     @Query("SELECT * FROM client WHERE id = :id")
     fun observeClient(id: String): Flow<ClientEntity?>
 

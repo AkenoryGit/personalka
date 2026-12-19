@@ -390,6 +390,12 @@ class ClientRepository(private val db: PersonalkaDatabase, private val clock: ()
             val gone = clients.client(goneId) ?: return@withWriteTransaction
             clients.upsertClient(keep.mergedWith(gone, ClubTime.today(now)).copy(sync = keep.sync.touched(now)))
 
+            // Переносим только действующие пары. Старая запись с другого телефона не должна перекрыть более новый выбор.
+            val report = db.report1cDao()
+            report.aliases().associateBy { it.nameKey }.values.filter { it.clientId == goneId }.forEach { alias ->
+                report.upsertAlias(alias.copy(clientId = keepId, sync = alias.sync.touched(now)))
+            }
+
             trainings.participationRowsOf(goneId).filter { it.sync.deletedAt == null }.forEach { p ->
                 val mine = trainings.participationRow(p.trainingId, keepId)
                 when {

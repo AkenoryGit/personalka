@@ -82,30 +82,42 @@ class Report1cUiTest {
     }
 
     @Test
-    fun loadAsksServicesAndNamesOnce() = runComposeUiTest {
+    fun loadRemembersConfirmedNameAndKeepsOtherChildrenSeparate() = runComposeUiTest {
         client("egor", "Пестов", "Егор")
         // «Ганиева Кира» — на букву отличается от «Ганеевой Киры» в 1С: спросит, она ли это.
         client("kira", "Ганиева", "Кира")
+        client("short", "Ганеева", "Кирочка")
         val files = Files(SharedFile(name, pdf))
         show(files)
         onNodeWithTag(REPORT1C_LOAD_TAG).press()
 
         // Шесть услуг, подсказка уже выбрана; у «Стартовой тренировки бассейн» места нет — выбираем ДБ.
-        awaitNode(hasText(ReconcileFormat.step(1, 7)))
+        awaitNode(hasText(ReconcileFormat.step(1, 10)))
         onNodeWithText(ReconcileFormat.serviceQuestion("Персональная тренировка. ББ")).assertExists()
         val db1 = runBlocking { settings.places.first() }.single { it.shortName == "ДБ" }.id
         repeat(6) { i ->
-            awaitNode(hasText(ReconcileFormat.step(i + 1, 7)))
+            awaitNode(hasText(ReconcileFormat.step(i + 1, 10)))
             if (runCatching { onNodeWithText(ReconcileFormat.serviceQuestion("Стартовая тренировка бассейн")).assertExists() }.isSuccess) {
                 onNodeWithTag(report1cPlaceTag(db1)).performClick()
             }
             next()
         }
 
-        // Имя: похожая «Ганиева Кира» — это она.
-        awaitNode(hasText(ReconcileFormat.step(7, 7)))
+        // Выбираем короткое имя, хотя в списке есть и похожая фамилия с точным именем.
+        awaitNode(hasText(ReconcileFormat.step(7, 10)))
         onNodeWithText(ReconcileFormat.nameQuestion("Ганеева Кира Олеговна")).assertExists()
-        onNodeWithTag(report1cClientTag("kira")).performClick()
+        onNodeWithTag(report1cClientTag("kira")).assertExists()
+        onNodeWithTag(report1cClientTag("short")).performClick()
+        // В том же отчёте ещё трое детей с такими фамилиями. Отказ не сохраняет связь.
+        fun skipOthers(offset: Int) {
+            listOf("short", "egor", "egor").forEachIndexed { index, candidate ->
+                awaitNode(hasText(ReconcileFormat.step(offset + index + 1, offset + 3)))
+                awaitNode(hasTestTag(report1cClientTag(candidate)))
+                onNodeWithText(ReconcileFormat.nameQuestion("Ганеева Кира Олеговна")).assertDoesNotExist()
+                onNodeWithTag(REPORT1C_SKIP_TAG).press()
+            }
+        }
+        skipOthers(7)
 
         waitUntil(timeoutMillis = 5_000) { runBlocking { settings.report1c.history().first() }.isNotEmpty() }
         val rec = runBlocking { settings.report1c.history().first() }.single()
@@ -114,13 +126,16 @@ class Report1cUiTest {
         assertEquals(6, runBlocking { db.report1cDao().services() }.size)
         val spt = runBlocking { db.report1cDao().services() }.single { it.name1c == "Стартовая тренировка бассейн" }
         assertEquals("ДБ", runBlocking { settings.places.first() }.single { it.id == spt.locationId }.shortName)
-        assertEquals("kira", runBlocking { db.report1cDao().aliases() }.single().clientId)
+        assertEquals("short", runBlocking { db.report1cDao().aliases() }.single().clientId)
         assertEquals("Тренеров Иван Петрович", runBlocking { db.coachDao().currentCoach() }!!.name1c, "ФИО в 1С — из первой сверки")
 
-        // Второй раз — без вопросов, та же сверка периода.
+        // Второй раз спрашиваем только неподтверждённые имена, та же сверка периода.
         onNodeWithTag(REPORT1C_LOAD_TAG).press()
+        skipOthers(0)
         waitUntil(timeoutMillis = 5_000) { runBlocking { settings.report1c.history().first() }.single().sync.version > rec.sync.version }
         assertEquals(1, runBlocking { settings.report1c.history().first() }.size)
+        assertEquals(setOf("egor", "kira", "short"), runBlocking { db.clientDao().allClients() }.map { it.id }.toSet())
+        assertEquals(0, runBlocking { db.trainingDao().allTrainings() }.size)
         onNodeWithTag(PANEL_TAG).assertDoesNotExist()
     }
 

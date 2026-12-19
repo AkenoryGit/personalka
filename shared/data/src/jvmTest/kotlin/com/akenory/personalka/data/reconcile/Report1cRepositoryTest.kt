@@ -1,5 +1,6 @@
 package com.akenory.personalka.data.reconcile
 
+import com.akenory.personalka.data.clients.ClientRepository
 import com.akenory.personalka.data.db.PersonalkaDatabase
 import com.akenory.personalka.data.db.Samples
 import com.akenory.personalka.data.db.inMemoryPersonalkaDatabase
@@ -25,6 +26,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -75,6 +77,142 @@ class Report1cRepositoryTest {
         db.trainingDao().upsertTraining(t)
         db.trainingDao().upsertParticipation(Samples.participation(t.id, clientId).copy(status = status))
         return t.id
+    }
+
+    private suspend fun counts() = Triple(
+        db.clientDao().observeAllClients().first().size,
+        db.trainingDao().allTrainings().size,
+        db.trainingDao().allParticipations().size,
+    )
+
+    @Test
+    fun confirmationAndRepeatKeepOneClientOneTrainingAndOneVisit() = runBlocking {
+        val id = client("Клёнов", "Лёня")
+        val at = LocalDateTime(2026, 10, 8, 9, 0)
+        val training = visit(id, at, ParticipationStatus.ATTENDED)
+        val full = "Кленов Леонид Игоревич"
+        val r = report(row(at, full))
+        repo.saveService(ptName, pt, bb)
+        repo.saveAlias(full, id)
+        repeat(2) {
+            val result = repo.check(r, file).second
+            assertEquals(1, result.matched)
+            assertTrue(result.diffs.isEmpty())
+            assertEquals(Triple(1, 1, 1), counts())
+            assertEquals("Лёня", db.clientDao().client(id)!!.firstName)
+            assertEquals(training, db.trainingDao().trainingsOfClient(id).single().id)
+        }
+    }
+
+    @Test
+    fun shortNameNeedsConfirmationBeforeAddingASecondClient() = runBlocking {
+        val id = client("Клёнов", "Лёня")
+        val at = LocalDateTime(2026, 10, 8, 9, 0)
+        visit(id, at, ParticipationStatus.ATTENDED)
+        repo.saveService(ptName, pt, bb)
+        val r = report(row(at, "Кленов Леонид Игоревич"))
+        val q = repo.questions(r).names.single()
+        assertEquals(NameMatch.Ask(listOf(id)), q.match)
+        repo.saveAlias(q.name1c, id)
+        assertTrue(repo.questions(r).none)
+        assertEquals(1, repo.check(r, file).second.matched)
+        assertEquals(Triple(1, 1, 1), counts())
+    }
+
+    @Test
+    fun decliningSameSurnameCanStillCreateAnotherChild() = runBlocking {
+        val first = client("Клёнов", "Лёня")
+        repo.saveService(ptName, pt, bb)
+        val r = report(row(LocalDateTime(2026, 10, 8, 9, 0), "Кленов Артём"))
+        assertEquals(NameMatch.Ask(listOf(first)), repo.questions(r).names.single().match)
+        // «Нет такого клиента» — выбор не сохраняется.
+        val rec = repo.check(r, file).first
+        val item = repo.items(rec).first().single()
+        assertTrue(repo.addFromReport(item.id))
+        assertFalse(repo.addFromReport(item.id))
+        assertEquals(Triple(2, 1, 1), counts())
+        assertTrue(db.trainingDao().trainingsOfClient(first).isEmpty())
+    }
+
+    @Test
+    fun multipleRowsForNewClientCreateOneProfile() = runBlocking {
+        repo.saveService(ptName, pt, bb)
+        val r = report(
+            row(LocalDateTime(2026, 10, 8, 9, 0), "Клёнов Леонид"),
+            row(LocalDateTime(2026, 10, 9, 9, 0), "Кленов Леонид Игоревич"),
+        )
+        val rec = repo.check(r, file).first
+        val items = repo.items(rec).first()
+        assertEquals(2, items.size)
+        assertTrue(repo.addFromReport(items.first().id))
+        val remaining = repo.view(rec).first().single { it.item.id == items.last().id }
+        assertEquals(ReconcileItemKind.ONLY_1C, remaining.item.kind)
+        assertEquals(db.clientDao().allClients().single().id, remaining.item.clientId)
+        assertTrue(repo.addFromReport(remaining.item.id))
+        assertEquals(Triple(1, 2, 2), counts())
+        assertEquals(1, db.report1cDao().aliases().size)
+        assertEquals(2, repo.check(r, file).second.matched)
+    }
+
+    @Test
+    fun olderReportHonoursConfirmationSavedAfterCheck() = runBlocking {
+        val id = client("Клёнов", "Лёня")
+        val at = LocalDateTime(2026, 10, 8, 9, 0)
+        visit(id, at, ParticipationStatus.ATTENDED)
+        repo.saveService(ptName, pt, bb)
+        val full = "Кленов Леонид"
+        val rec = repo.check(report(row(at, full)), file).first
+        val unknown = repo.items(rec).first().single { it.kind == ReconcileItemKind.UNKNOWN_CLIENT }
+        repo.saveAlias(full, id)
+        assertFalse(repo.addFromReport(unknown.id))
+        assertEquals(Triple(1, 1, 1), counts())
+        assertEquals(1, repo.check(report(row(at, full)), file).second.matched)
+        assertEquals(id, db.report1cDao().aliases().single().clientId)
+    }
+
+    @Test
+    fun lateConfirmationAndDifferentTimeNeedFreshComparison() = runBlocking {
+        val id = client("Клёнов", "Лёня")
+        visit(id, LocalDateTime(2026, 10, 8, 9, 0), ParticipationStatus.ATTENDED)
+        repo.saveService(ptName, pt, bb)
+        val r = report(row(LocalDateTime(2026, 10, 8, 9, 15), "Кленов Леонид"))
+        val rec = repo.check(r, file).first
+        val unknown = repo.items(rec).first().single { it.kind == ReconcileItemKind.UNKNOWN_CLIENT }
+        repo.saveAlias("Кленов Леонид", id)
+        assertFalse(repo.addFromReport(unknown.id))
+        assertEquals(1, repo.check(r, file).second.matched)
+        assertEquals(Triple(1, 1, 1), counts())
+    }
+
+    @Test
+    fun clientCreatedManuallySinceCheckIsReused() = runBlocking {
+        repo.saveService(ptName, pt, bb)
+        val r = report(row(LocalDateTime(2026, 10, 8, 9, 0), "Кленов Леонид"))
+        val rec = repo.check(r, file).first
+        val id = client("Клёнов", "Леонид")
+        assertTrue(repo.addFromReport(repo.items(rec).first().single().id))
+        assertEquals(id, db.trainingDao().allParticipations().single().clientId)
+        assertEquals(Triple(1, 1, 1), counts())
+    }
+
+    @Test
+    fun manualMergeKeepsConfirmedNameAndOneGroupVisit() = runBlocking {
+        val keep = client("Клёнов", "Лёня")
+        val duplicate = client("Клёнов", "Леонид")
+        val at = LocalDateTime(2026, 10, 8, 9, 0)
+        val training = visit(keep, at, ParticipationStatus.ATTENDED, group, db1)
+        db.trainingDao().upsertParticipation(Samples.participation(training, duplicate).copy(status = ParticipationStatus.ATTENDED))
+        val full = "Кленов Леонид"
+        repo.saveAlias(full, duplicate)
+        repo.saveService(groupName, group, db1)
+        assertEquals(Triple(2, 1, 2), counts())
+
+        ClientRepository(db) { millis }.merge(keep, duplicate)
+        assertEquals(Triple(1, 1, 1), counts())
+        assertEquals(keep, repo.mappings().first().names.single().clientId)
+        val r = report(row(at, full, service = groupName))
+        assertTrue(repo.questions(r).none)
+        assertEquals(1, repo.check(r, file).second.matched)
     }
 
     @Test

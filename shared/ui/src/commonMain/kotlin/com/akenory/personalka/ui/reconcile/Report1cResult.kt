@@ -181,7 +181,7 @@ internal fun Report1cResultScreen(
                 openId = null
                 scope.launch {
                     val message = when (action) {
-                        Action.ADD -> if (repo.addFromReport(chosen.item.id)) ReconcileFormat.ADDED else null
+                        Action.ADD -> if (repo.addFromReport(chosen.item.id)) ReconcileFormat.ADDED else ReconcileFormat.RECHECK_BEFORE_ADD
                         Action.FIX -> if (repo.fixInApp(chosen.item.id)) ReconcileFormat.FIXED else null
                         Action.ASKED -> repo.resolve(chosen.item.id, ReconcileResolution.ASKED_ADMIN).let { ReconcileFormat.ASKED_DONE }
                         Action.IGNORE -> repo.resolve(chosen.item.id, ReconcileResolution.IGNORED).let { ReconcileFormat.IGNORED_DONE }
