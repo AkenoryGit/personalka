@@ -94,17 +94,20 @@ class Report1cResultUiTest {
                 "08.10 09:00, группа, Пестов Егор — был(а) на тренировке, в 1С «Отменил». Прошу исправить",
             sent.single(),
         )
-        awaitNode(hasTestTag(REPORT1C_SEND_TAG).not())
+        // Обновление базы опережает перерисовку. Ждём исчезновения самой кнопки, иначе строки ещё смещаются.
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag(REPORT1C_SEND_TAG)).fetchSemanticsNodes().isEmpty() }
 
         // «Исправить в приложении» у статуса — пункт уходит из списка.
         onNodeWithTag(report1cItemTag(status.item.id)).performClick()
+        awaitNode(hasTestTag(REPORT1C_FIX_TAG))
         onNodeWithTag(REPORT1C_FIX_TAG).performClick()
         waitUntil(timeoutMillis = 5_000) { runBlocking { db.trainingDao().participationRow("g1", "egor") }!!.status == ParticipationStatus.CANCELLED }
-        awaitNode(hasTestTag(report1cItemTag(status.item.id)).not())
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag(report1cItemTag(status.item.id))).fetchSemanticsNodes().isEmpty() }
         awaitNode(hasText(ReconcileFormat.summary(0, 1)))
 
         // «Игнорировать» — и второй уходит.
         onNodeWithTag(report1cItemTag(onlyApp.item.id)).performClick()
+        awaitNode(hasTestTag(REPORT1C_IGNORE_TAG))
         onNodeWithTag(REPORT1C_IGNORE_TAG).performClick()
         waitUntil(timeoutMillis = 5_000) { runBlocking { repo.unresolved().first() }.isEmpty() }
     }
