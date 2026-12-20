@@ -57,6 +57,8 @@ class PeriodCancelTest {
         assertEquals(s("Отменить 1_тренировку"), PeriodCancelFormat.button(1))
         assertEquals(s("Отменить 3_тренировки"), PeriodCancelFormat.button(3))
         assertEquals(s("Отменено 6_тренировок: 02.11–15.11"), PeriodCancelFormat.done(6, today, LocalDate(2026, 11, 15)))
+        assertEquals(s("Возвращены 3_тренировки"), PeriodCancelFormat.restored(3))
+        assertEquals(s("Возвращено 5_тренировок"), PeriodCancelFormat.restored(5))
         assertEquals(s("Отменена 1_тренировка: 02.11"), PeriodCancelFormat.done(1, today, today))
     }
 }

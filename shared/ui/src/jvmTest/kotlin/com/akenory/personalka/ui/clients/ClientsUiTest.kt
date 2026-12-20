@@ -35,10 +35,13 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import com.akenory.personalka.domain.client.ClientDraft
 import com.akenory.personalka.domain.client.RelationRole
+import com.akenory.personalka.domain.format.PeriodCancelFormat
 import com.akenory.personalka.domain.format.RuText
 import com.akenory.personalka.domain.model.ClientStatus
 import com.akenory.personalka.domain.model.RelationKind
 import com.akenory.personalka.domain.model.Sex
+import com.akenory.personalka.domain.model.TrainingStatus
+import com.akenory.personalka.domain.training.TrainingDraft
 import com.akenory.personalka.ui.App
 import com.akenory.personalka.ui.TestData
 import com.akenory.personalka.ui.awaitNode
@@ -47,6 +50,7 @@ import com.akenory.personalka.ui.shell.navTag
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -85,6 +89,35 @@ class ClientsUiTest {
     private fun ComposeUiTest.menu(item: String) {
         onNodeWithTag(CARD_MENU_TAG).performClick()
         onNodeWithText(item).performClick()
+    }
+
+    @Test
+    fun restoreWholePeriodFromClientCard() = runComposeUiTest {
+        val id = seed("Ветров", "Ян")
+        val dao = TestData.dbOf(settings).trainingDao()
+        runBlocking {
+            val forms = TestData.calendarOf(settings).forms
+            val pt = settings.types.first().single { it.shortName == "ПТ" }.id
+            val place = settings.places.first().single { it.shortName == "ББ" }.id
+            for (day in listOf(21, 23)) {
+                forms.create(TrainingDraft(LocalDateTime(2026, 10, day, 17, 0), pt, listOf(id), null, place))
+            }
+        }
+        show()
+        awaitNode(hasTestTag(clientRowTag("Ветров Ян")))
+        onNodeWithTag(clientRowTag("Ветров Ян")).performClick()
+        awaitNode(hasTestTag(CARD_MENU_TAG))
+        onNodeWithTag(CARD_MENU_TAG).performClick()
+        awaitNode(hasText(PeriodCancelFormat.MENU))
+        onNodeWithText(PeriodCancelFormat.MENU).performScrollTo().performClick()
+        awaitNode(hasText(PeriodCancelFormat.button(2)))
+        onNodeWithText(PeriodCancelFormat.button(2)).performScrollTo().performClick()
+        awaitNode(hasText(PeriodCancelFormat.RESTORE_ALL))
+        assertEquals(List(2) { TrainingStatus.CANCELLED }, runBlocking { dao.trainingsOfClient(id).map { it.status } })
+        onNodeWithText(PeriodCancelFormat.RESTORE_ALL).performClick()
+        awaitNode(hasText(PeriodCancelFormat.restored(2)))
+        assertEquals(List(2) { TrainingStatus.PLANNED }, runBlocking { dao.trainingsOfClient(id).map { it.status } })
+        onNodeWithTag(CARD_MENU_TAG).assertIsDisplayed()
     }
 
     @Test

@@ -180,11 +180,6 @@ data class TrainingCard(
  */
 data class CardSharing(val sharing: Sharing, val names: Map<String, String>, val choices: List<Pair<String, String>>)
 
-/**
- * Что вышло из действия карточки: [message] — для сообщения с «Отменить» (5.20). `null` у действия — ничего не сделано.
- * [carry] или [uncarry] — сначала вопрос о плане (4.3), сообщение — после ответа ([TrainingCardRepository.carry],
- * [TrainingCardRepository.uncarry]).
- */
 /** Что отменит «Не будет на период»: [charged] — сколько из [count] со списанием (начинаются слишком скоро). */
 data class PeriodPreview(val count: Int, val first: LocalDate?, val last: LocalDate?, val charged: Int) {
     companion object {
@@ -192,6 +187,14 @@ data class PeriodPreview(val count: Int, val first: LocalDate?, val last: LocalD
     }
 }
 
+/** Число действительно отменённых занятий и одно действие для возврата всего периода. */
+data class PeriodCancellation(val count: Int, val message: String, val undo: Undo)
+
+/**
+ * Что вышло из действия карточки: [message] — для сообщения с «Отменить» (5.20). `null` у действия — ничего не сделано.
+ * [carry] или [uncarry] — сначала вопрос о плане (4.3), сообщение — после ответа ([TrainingCardRepository.carry],
+ * [TrainingCardRepository.uncarry]).
+ */
 data class CardResult(val message: String, val undo: Undo, val carry: CarryAsk? = null, val uncarry: UncarryAsk? = null)
 
 /**
@@ -757,11 +760,11 @@ class TrainingCardRepository internal constructor(
      * карточки (предупредили сейчас). Отменённая целиком отдаёт план следующей после периода: у той есть свой —
      * дописывается с новой строки (вопрос на каждую здесь не задать). «Отменить» в сообщении возвращает всё.
      */
-    suspend fun cancelPeriod(clientId: String, from: LocalDate, to: LocalDate, reason: String?): CardResult? {
+    suspend fun cancelPeriod(clientId: String, from: LocalDate, to: LocalDate, reason: String?): PeriodCancellation? {
         forms.extendSeries(until = to)
         val now = clock()
         val clubNow = ClubTime.now(now)
-        var result: CardResult? = null
+        var result: PeriodCancellation? = null
         db.withWriteTransaction {
             val coach = coaches.currentCoach() ?: return@withWriteTransaction
             val settings = coaches.settings(coach.id).statusSettings()
@@ -779,7 +782,7 @@ class TrainingCardRepository internal constructor(
             // Планы — после всех отмен: следующая для каждой — уже после периода.
             for (t in whole) carryAfterPeriod(t, types[t.typeId]?.kind ?: TrainingKind.OTHER, recorder, now)
             db.reconcileSpt(now)
-            val done = CardResult(PeriodCancelFormat.done(picks.size, from, to), recorder.undo())
+            val done = PeriodCancellation(picks.size, PeriodCancelFormat.done(picks.size, from, to), recorder.undo())
             db.recordFreed(done.undo, now)
             result = done
         }

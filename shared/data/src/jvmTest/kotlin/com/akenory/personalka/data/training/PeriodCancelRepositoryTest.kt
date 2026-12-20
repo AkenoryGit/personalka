@@ -100,7 +100,10 @@ class PeriodCancelRepositoryTest {
         // Вт 20.10 16:00 и 17:00, чт 22.10 группа, вт 27.10, вт 03.11.
         assertEquals(PeriodPreview(5, tuesday, to, charged = 1), preview)
 
+        val before = db.trainingDao().allTrainings().associateBy { it.id }
+        val participants = db.trainingDao().allParticipations().associateBy { it.id }
         val result = assertNotNull(cards.cancelPeriod(orlov, tuesday, to, "Отъезд"))
+        assertEquals(5, result.count)
         assertEquals(s("Отменено 5_тренировок: 20.10–03.11"), result.message)
         assertEquals(TrainingStatus.CANCELLED, t(first).status)
         assertEquals("Отъезд", t(first).cancelReason)
@@ -120,6 +123,10 @@ class PeriodCancelRepositoryTest {
         assertEquals(TrainingStatus.PLANNED, t(first).status)
         assertEquals(ParticipationStatus.EXPECTED, statusOf(thursday, orlov))
         assertTrue(db.trainingDao().training(after.id)!!.plan.isNullOrBlank())
+        assertEquals(preview, cards.periodPreview(orlov, tuesday, to))
+        // Сравниваем каждую дату и каждое участие, включая списание, причины и перенос плана.
+        assertEquals(before, db.trainingDao().allTrainings().associate { it.id to it.copy(sync = before.getValue(it.id).sync) })
+        assertEquals(participants, db.trainingDao().allParticipations().associate { it.id to it.copy(sync = participants.getValue(it.id).sync) })
     }
 
     @Test
@@ -138,6 +145,33 @@ class PeriodCancelRepositoryTest {
         // Обычное продление потом их не дублирует.
         calendar.forms.extendSeries()
         assertEquals(3, db.trainingDao().trainingsBetween(at(from, 0), at(to, 23)).size)
+        cards.undo(result.undo)
+        assertEquals(3, cards.periodPreview(orlov, from, to).count)
+        list.forEach {
+            assertEquals(TrainingStatus.PLANNED, t(it.id).status)
+            assertEquals(ParticipationStatus.EXPECTED, statusOf(it.id, orlov))
+        }
+    }
+
+    @Test
+    fun undoLeavesEarlierCancellationAndSplitPartnerAlone(): Unit = runBlocking {
+        val first = clients.create(ClientDraft("Клёнов", "Борис"))
+        val other = clients.create(ClientDraft("Ветров", "Ян"))
+        val earlier = training(at(tuesday, 17), first)
+        assertNotNull(cards.cancel(earlier, listOf(first), "Другая причина", now, charged = false))
+        val split = training(at(LocalDate(2026, 10, 22), 17), first, other, type = "Сплит")
+        val end = LocalDate(2026, 10, 24)
+        val last = training(at(end, 17), first)
+        val result = assertNotNull(cards.cancelPeriod(first, tuesday, end, "Отъезд"))
+        assertEquals(2, result.count)
+        assertEquals(ParticipationStatus.CANCELLED, statusOf(split, first))
+        assertEquals(ParticipationStatus.EXPECTED, statusOf(split, other))
+        cards.undo(result.undo)
+        assertEquals(TrainingStatus.CANCELLED, t(earlier).status)
+        assertEquals("Другая причина", t(earlier).cancelReason)
+        assertEquals(ParticipationStatus.EXPECTED, statusOf(split, first))
+        assertEquals(ParticipationStatus.EXPECTED, statusOf(split, other))
+        assertEquals(TrainingStatus.PLANNED, t(last).status)
     }
 
     @Test

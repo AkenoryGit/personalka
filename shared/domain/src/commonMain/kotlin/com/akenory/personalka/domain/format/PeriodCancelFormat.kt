@@ -11,6 +11,12 @@ object PeriodCancelFormat {
     /** Ссылка внизу панели отмены тренировки. */
     const val LINK = "Не будет несколько дней — отменить на период"
 
+    const val RESTORE_ALL = "Вернуть все"
+
+    fun restored(count: Int): String =
+        RuText.plural(count, "Возвращена", "Возвращены", "Возвращено") + " " +
+            RuText.count(count, "тренировка", "тренировки", "тренировок")
+
     const val TITLE = "Не будет на период"
     const val FROM = "С"
     const val TO = "По"

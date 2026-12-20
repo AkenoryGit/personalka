@@ -45,7 +45,7 @@ const val PERIOD_SUMMARY_TAG = "period-summary"
 /**
  * «Не будет на период» (4.2а, шаг 5.3у): с какого по какое число, одна причина на все, итог «Отменится 6 тренировок ·
  * вт 03.11 – чт 26.11» и кнопка «Отменить 6 тренировок». Открывается из меню «…» карточки клиента и ссылкой из
- * панели отмены тренировки. После записи — сообщение с «Отменить».
+ * панели отмены тренировки. Для нескольких занятий оставляем одно действие «Вернуть все».
  */
 @Composable
 fun PeriodCancelPanel(
@@ -57,6 +57,7 @@ fun PeriodCancelPanel(
     messages: MessageState,
     scope: CoroutineScope,
     onClose: () -> Unit,
+    onBatchCancelled: () -> Unit = {},
 ) {
     val colors = PersonalkaTheme.colors
     var fromText by rememberSaveable(clientId) { mutableStateOf(maxOf(from, today).toString()) }
@@ -127,7 +128,17 @@ fun PeriodCancelPanel(
                 onClose()
                 scope.launch {
                     val result = cards.cancelPeriod(clientId, start, end, reasonText) ?: return@launch
-                    messages.showUndo(result.message) { scope.launch { cards.undo(result.undo) } }
+                    if (result.count == 1) {
+                        messages.showUndo(result.message) { scope.launch { cards.undo(result.undo) } }
+                    } else {
+                        onBatchCancelled()
+                        messages.show(result.message, PeriodCancelFormat.RESTORE_ALL) {
+                            scope.launch {
+                                cards.undo(result.undo)
+                                if (messages.current == null) messages.show(PeriodCancelFormat.restored(result.count))
+                            }
+                        }
+                    }
                 }
             },
             secondary = "Отмена",

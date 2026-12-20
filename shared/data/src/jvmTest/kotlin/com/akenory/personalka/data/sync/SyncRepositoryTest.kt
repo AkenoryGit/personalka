@@ -2,12 +2,22 @@ package com.akenory.personalka.data.sync
 
 import com.akenory.personalka.data.account.FakeServer
 import com.akenory.personalka.data.account.MemoryTokens
+import com.akenory.personalka.data.calendar.CalendarRepository
+import com.akenory.personalka.data.clients.ClientRepository
 import com.akenory.personalka.data.db.PersonalkaDatabase
 import com.akenory.personalka.data.db.Samples
 import com.akenory.personalka.data.db.entity.SyncOutboxEntity
 import com.akenory.personalka.data.db.inMemoryPersonalkaDatabase
 import com.akenory.personalka.data.prefs.MemoryPrefs
+import com.akenory.personalka.data.settings.SettingsRepository
+import com.akenory.personalka.domain.ClubTime
+import com.akenory.personalka.domain.client.ClientDraft
+import com.akenory.personalka.domain.model.ParticipationStatus
 import com.akenory.personalka.domain.model.Scope
+import com.akenory.personalka.domain.model.TrainingStatus
+import com.akenory.personalka.domain.reference.CoachName
+import com.akenory.personalka.domain.reference.ReferenceRules
+import com.akenory.personalka.domain.training.TrainingDraft
 import com.akenory.personalka.domain.sync.SyncProblem
 import com.akenory.personalka.domain.sync.SyncRules
 import io.ktor.client.HttpClient
@@ -16,6 +26,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.datetime.LocalDateTime
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -95,6 +106,38 @@ class SyncRepositoryTest {
         assertEquals("Ксюша", a.clients.client(client.id)!!.firstName)
         assertEquals(0, a.db.syncDao().pending())
         assertNotNull(a.sync.state.value.lastSync)
+    }
+
+    @Test
+    fun periodUndoReachesSecondPhoneEvenAfterCancellationsSynced(): Unit = runBlocking {
+        now = ClubTime.toMillis(LocalDateTime(2026, 10, 20, 15, 40))
+        val (a, b) = twoPhones()
+        val settings = SettingsRepository(a.db) { now }
+        settings.completeFirstRun(CoachName("Соколов", "Андрей"), ReferenceRules.defaultPlaces, ReferenceRules.defaultTypes)
+        val calendar = CalendarRepository(a.db) { now }
+        val kid = ClientRepository(a.db) { now }.create(ClientDraft("Клёнов", "Борис"))
+        val pt = settings.types.first().single { it.shortName == "ПТ" }.id
+        val place = settings.places.first().single { it.shortName == "ББ" }.id
+        val dates = listOf(20, 22, 24).map { LocalDateTime(2026, 10, it, 17, 0) }
+        dates.forEach { calendar.forms.create(TrainingDraft(it, pt, listOf(kid), null, place, 50)) }
+        assertTrue(a.sync.connect())
+        assertTrue(b.sync.connect(takeFromServer = true))
+        now += 1_000
+        val cancelled = assertNotNull(calendar.cards.cancelPeriod(kid, dates.first().date, dates.last().date, "Отъезд"))
+        assertEquals(3, cancelled.count)
+        assertTrue(a.sync.sync())
+        assertTrue(b.sync.sync())
+        assertEquals(List(3) { TrainingStatus.CANCELLED }, b.db.trainingDao().trainingsOfClient(kid).map { it.status })
+        now += 2_000
+        calendar.cards.undo(cancelled.undo)
+        assertTrue(a.sync.sync())
+        assertTrue(b.sync.sync())
+        for (phone in listOf(a, b)) {
+            val trainings = phone.db.trainingDao().trainingsOfClient(kid)
+            assertEquals(dates, trainings.map { it.start })
+            assertEquals(List(3) { TrainingStatus.PLANNED }, trainings.map { it.status })
+            assertEquals(List(3) { ParticipationStatus.EXPECTED }, trainings.map { phone.db.trainingDao().participationRow(it.id, kid)!!.status })
+        }
     }
 
     @Test

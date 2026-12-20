@@ -54,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -232,6 +233,7 @@ fun TrainingCardHost(
     content: @Composable () -> Unit,
 ) {
     val id = key?.let(TrainingCardKey::id)
+    val currentId by rememberUpdatedState(id)
     // Панель отмены: null — карточка; WHOLE — «Всю тренировку»; иначе id выбранных клиентов через запятую.
     var cancelWho by rememberSaveable(key) { mutableStateOf(if (key != null && TrainingCardKey.opensCancel(key)) TrainingCardKey.cancelWho(key) else null) }
     var reason by rememberSaveable(key) { mutableStateOf<String?>(CancelReasons.CANNOT_COME) }
@@ -544,6 +546,8 @@ fun TrainingCardHost(
                 messages = messages,
                 scope = scope,
                 onClose = { periodClient = null },
+                // «Вернуть» в карточке относится к одной дате. Не оставляем её рядом с «Вернуть все».
+                onBatchCancelled = { if (currentId == shown.id) onClose() },
             )
         }
         if (shown != null && askDelete) {

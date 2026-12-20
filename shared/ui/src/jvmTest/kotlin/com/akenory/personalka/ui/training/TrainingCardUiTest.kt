@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import com.akenory.personalka.data.prefs.MemoryPrefs
 import com.akenory.personalka.domain.client.ClientDraft
+import com.akenory.personalka.domain.format.PeriodCancelFormat
 import com.akenory.personalka.domain.format.RuText
 import com.akenory.personalka.domain.format.ClientFormat
 import com.akenory.personalka.domain.format.TrainingCardFormat
@@ -162,6 +163,60 @@ class TrainingCardUiTest {
         awaitNode(hasTestTag(CLOSED_MONTH_TAG))
         onNode(hasText(TrainingCardFormat.CLOSED_CHANGE) and hasAnyAncestor(hasTestTag(CLOSED_MONTH_TAG))).performClick()
         awaitNode(hasTestTag(TRAINING_FORM_TAG))
+    }
+
+    private fun ComposeUiTest.cancelThreeFromCalendar(): Pair<String, List<String>> {
+        val client = client("Клёнов", "Борис")
+        val ids = runBlocking {
+            for (day in listOf(20, 22, 24)) {
+                val start = LocalDateTime(2026, 10, day, 16, 20)
+                calendar.forms.create(TrainingDraft(start, typeId("ПТ"), listOf(client), null, placeId("ББ"), 50))
+            }
+            db.trainingDao().trainingsOfClient(client).map { it.id }
+        }
+        assertEquals(3, ids.size)
+        openCalendar()
+        tapBlock("Клёнов Борис")
+        awaitNode(inCard(TrainingCardFormat.action(CardAction.CANCEL)))
+        cardButton(CardAction.CANCEL).performClick()
+        awaitNode(hasTestTag(PERIOD_LINK_TAG))
+        onNodeWithTag(PERIOD_LINK_TAG).performScrollTo().performClick()
+        awaitNode(hasText(PeriodCancelFormat.button(3)))
+        onNodeWithText(PeriodCancelFormat.button(3)).performScrollTo().performClick()
+        awaitNode(hasText(PeriodCancelFormat.done(3, today, LocalDate(2026, 11, 2))))
+        assertEquals(List(3) { TrainingStatus.CANCELLED }, runBlocking { ids.map { db.trainingDao().training(it)!!.status } })
+        return client to ids
+    }
+
+    @Test
+    fun periodUndoFromMessageRestoresAllThreeDates() = runComposeUiTest {
+        val (client, ids) = cancelThreeFromCalendar()
+        awaitNode(hasText(PeriodCancelFormat.RESTORE_ALL))
+        onNodeWithTag(TRAINING_CARD_TAG).assertDoesNotExist()
+        onNode(inCard(TrainingCardFormat.action(CardAction.RETURN))).assertDoesNotExist()
+        mainClock.advanceTimeBy(350)
+        onNodeWithText(PeriodCancelFormat.RESTORE_ALL).performTouchInput { click() }
+        awaitNode(hasText(PeriodCancelFormat.restored(3)))
+        assertEquals(List(3) { TrainingStatus.PLANNED }, runBlocking { ids.map { db.trainingDao().training(it)!!.status } })
+        assertEquals(List(3) { ParticipationStatus.EXPECTED }, ids.map { statusOf(it, client) })
+    }
+
+    @Test
+    fun periodWithOneDateKeepsSingleReturn() = runComposeUiTest {
+        val client = client("Клёнов", "Борис")
+        val id = training("16:20", client)
+        openCalendar()
+        tapBlock("Клёнов Борис")
+        awaitNode(inCard(TrainingCardFormat.action(CardAction.CANCEL)))
+        cardButton(CardAction.CANCEL).performClick()
+        awaitNode(hasTestTag(PERIOD_LINK_TAG))
+        onNodeWithTag(PERIOD_LINK_TAG).performScrollTo().performClick()
+        awaitNode(hasText(PeriodCancelFormat.button(1)))
+        onNodeWithText(PeriodCancelFormat.button(1)).performScrollTo().performClick()
+        awaitNode(inCard(TrainingCardFormat.action(CardAction.RETURN)))
+        onNodeWithText(PeriodCancelFormat.RESTORE_ALL).assertDoesNotExist()
+        onNodeWithText(MessageState.UNDO_LABEL).performClick()
+        waitUntil(timeoutMillis = 5_000) { statusOf(id, client) == ParticipationStatus.EXPECTED }
     }
 
     @Test
