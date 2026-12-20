@@ -253,7 +253,11 @@ class Report1cRepository(private val db: PersonalkaDatabase, private val clock: 
         clients.observeAllClients(),
         reference.observeTrainingTypes(),
         reference.observeLocations(),
-    ) { items, people, types, places -> Sources(items, people.associateBy { it.id }, types.associateBy { it.id }, places.associateBy { it.id }) }
+        dao.observeAliases(),
+    ) { items, people, types, places, aliases ->
+        val known = Reconcile1cRules.knownClients(aliases.associate { it.nameKey to it.clientId }, people.forReport())
+        Sources(items, people.associateBy { it.id }, types.associateBy { it.id }, places.associateBy { it.id }, known)
+    }
         .mapLatest { src -> src.items.map { view(it, src) } }
 
     private class Sources(
@@ -261,9 +265,15 @@ class Report1cRepository(private val db: PersonalkaDatabase, private val clock: 
         val clients: Map<String, ClientEntity>,
         val types: Map<String, TrainingTypeEntity>,
         val places: Map<String, LocationEntity>,
+        val known: Map<String, String>,
     )
 
-    private suspend fun view(item: ReconciliationItemEntity, src: Sources): Report1cItemView {
+    private suspend fun view(saved: ReconciliationItemEntity, src: Sources): Report1cItemView {
+        // После добавления первой строки остальные показывают найденного клиента. Историю не переписываем.
+        val current = saved.rowClient?.let { src.known[Names1c.key(it)] }
+        val item = if (saved.kind == ReconcileItemKind.UNKNOWN_CLIENT && saved.resolution == ReconcileResolution.OPEN && current != null) {
+            saved.copy(clientId = current, kind = ReconcileItemKind.ONLY_1C)
+        } else saved
         val client = item.clientId?.let { src.clients[it] }
         val t = item.trainingId?.let { trainings.training(it) }?.takeIf { it.sync.deletedAt == null }
         val p = if (t != null && item.clientId != null) trainings.participationRow(t.id, item.clientId)?.takeIf { it.sync.deletedAt == null } else null
@@ -339,19 +349,31 @@ class Report1cRepository(private val db: PersonalkaDatabase, private val clock: 
     /**
      * «Добавить в приложение» (8.4) — строка «Только в 1С» со статусом из 1С: клиент найден — он, нет — заводится по ФИО из
      * 1С (и пара запоминается); тренировка того же типа, места и начала уже есть (группа) — клиент добавляется в неё,
-     * иначе — новая тренировка тренера. Прошедшая и «Пришел» — проведена. `false` — услуга не сопоставлена или пункт не тот.
+     * иначе — новая тренировка тренера. Прошедшая и «Пришел» — проведена. `false` — нужно обновить сверку.
      */
     suspend fun addFromReport(itemId: String): Boolean {
         val coach = coaches.currentCoach() ?: return false
         val now = clock()
         var done = false
         db.withWriteTransaction {
-            val item = dao.item(itemId)?.takeIf { it.trainingId == null } ?: return@withWriteTransaction
+            val item = dao.item(itemId)?.takeIf {
+                it.trainingId == null && it.sync.deletedAt == null && it.resolution == ReconcileResolution.OPEN
+            } ?: return@withWriteTransaction
             val at = item.rowAt ?: return@withWriteTransaction
             val status = item.rowStatus ?: return@withWriteTransaction
             val target = services()[item.rowServiceName] ?: return@withWriteTransaction
             val type = reference.trainingType(target.typeId) ?: return@withWriteTransaction
-            val clientId = item.clientId ?: newClient(item.rowClient ?: return@withWriteTransaction, coach.id, now)
+            // Между сверкой и нажатием могли подтвердить имя или добавить другую строку того же ребёнка.
+            val name = item.rowClient ?: return@withWriteTransaction
+            val current = Reconcile1cRules.knownClients(aliases(), clientList())[Names1c.key(name)]
+            if (item.clientId != current) {
+                // Устаревший выбор или возможная пара. Повторная сверка учтёт все строки и статусы вместе.
+                if (item.clientId != null || current == null) return@withWriteTransaction
+                if (trainings.trainingsOfClient(current).any { Reconcile1cRules.pairDistance(it.start, at) != null }) {
+                    return@withWriteTransaction
+                }
+            }
+            val clientId = current ?: newClient(name, coach.id, now)
             val existing = trainings.trainingsBetween(at, ClubTime.plusMinutes(at, 1))
                 .firstOrNull { it.typeId == target.typeId && it.locationId == target.locationId && it.start == at }
             val appStatus = Reconcile1cRules.appStatus(status)
@@ -429,7 +451,9 @@ class Report1cRepository(private val db: PersonalkaDatabase, private val clock: 
 
     private suspend fun aliases(): Map<String, String> = dao.aliases().associate { it.nameKey to it.clientId }
 
-    private suspend fun clientList(): List<Client1c> = clients.observeAllClients().first().map {
+    private suspend fun clientList(): List<Client1c> = clients.allClients().forReport()
+
+    private fun List<ClientEntity>.forReport(): List<Client1c> = map {
         Client1c(it.id, ClientName(it.lastName, it.firstName, it.middleName), it.status == ClientStatus.ARCHIVED)
     }
 

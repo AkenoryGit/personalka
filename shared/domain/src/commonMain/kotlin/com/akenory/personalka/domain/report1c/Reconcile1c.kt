@@ -92,29 +92,41 @@ object Reconcile1cRules {
     fun unknownServices(report: Report1c, known: Set<String>): List<String> =
         report.rows.map { it.serviceName }.distinct().filter { it !in known }
 
-    /**
-     * Кто в приложении за именем [name1c]: сохранённая связь из [aliases] (ключ [Names1c.key] → клиент) → единственное
-     * точное совпадение фамилии и имени → похожие (до двух букв в фамилии при том же имени, `ClientRules.similar`) и
-     * тёзки на выбор → неизвестный.
-     */
-    fun match(name1c: String, aliases: Map<String, String>, clients: List<Client1c>): NameMatch {
+    /** Автоматически связываем только уникальные точные имена и подтверждённые пары с существующими клиентами. */
+    fun knownClients(aliases: Map<String, String>, clients: List<Client1c>): Map<String, String> {
+        val ids = clients.mapTo(mutableSetOf()) { it.id }
+        val byName = clients.groupBy { Names1c.key(it.name.short) }
+        return buildMap {
+            byName.forEach { (key, people) -> people.singleOrNull()?.let { put(key, it.id) } }
+            aliases.forEach { (key, id) -> if (id in ids) put(key, id) }
+        }
+    }
+
+    fun match(name1c: String, aliases: Map<String, String>, clients: List<Client1c>): NameMatch =
+        matchKnown(name1c, knownClients(aliases, clients), clients)
+
+    private fun matchKnown(name1c: String, known: Map<String, String>, clients: List<Client1c>): NameMatch {
         val key = Names1c.key(name1c)
-        aliases[key]?.let { id -> if (clients.any { it.id == id }) return NameMatch.Found(id) }
-        val exact = clients.filter { Names1c.key(it.name.short) == key }
-        if (exact.size == 1) return NameMatch.Found(exact.single().id)
+        known[key]?.let { return NameMatch.Found(it) }
         val name = nameOf(name1c) ?: return NameMatch.Unknown
+        val exact = clients.filter { Names1c.key(it.name.short) == key }
         val similar = ClientRules.similar(name, clients) { it.name }
-        val ask = (exact + similar).distinctBy { it.id }.map { it.id }
+        // Короткое имя может совсем не походить на полное. Даже единственного однофамильца предлагаем на подтверждение.
+        val surname = Names1c.key(name.lastName)
+        val sameLastName = if (exact.isEmpty()) clients.filter { Names1c.key(it.name.lastName) == surname } else emptyList()
+        val ask = (exact + similar + sameLastName).distinctBy { it.id }.map { it.id }
         return if (ask.isEmpty()) NameMatch.Unknown else NameMatch.Ask(ask)
     }
 
     /** Все имена отчёта: ключ → первое ФИО, как оно написано в 1С, и кто за ним. */
-    fun names(report: Report1c, aliases: Map<String, String>, clients: List<Client1c>): Map<String, Pair<String, NameMatch>> =
-        report.rows.map { it.client }.distinctBy(Names1c::key).associate { Names1c.key(it) to (it to match(it, aliases, clients)) }
+    fun names(report: Report1c, aliases: Map<String, String>, clients: List<Client1c>): Map<String, Pair<String, NameMatch>> {
+        val known = knownClients(aliases, clients)
+        return report.rows.map { it.client }.distinctBy(Names1c::key).associate { Names1c.key(it) to (it to matchKnown(it, known, clients)) }
+    }
 
     /** «Фамилия Имя Отчество» из 1С → имя клиента; меньше двух слов — `null`. */
     fun nameOf(name1c: String): ClientName? {
-        val words = name1c.split(' ', ' ', '\t').filter { it.isNotEmpty() }
+        val words = name1c.split(' ', '\u00a0', '\t').filter { it.isNotEmpty() }
         if (words.size < 2) return null
         return ClientName(words[0], words[1], words.drop(2).joinToString(" ").ifEmpty { null })
     }
@@ -162,9 +174,8 @@ object Reconcile1cRules {
         val candidates = ArrayList<Triple<Int, Int, Long>>()
         rows.forEachIndexed { r, (row, client) ->
             visits.forEachIndexed { v, visit ->
-                if (visit.clientId == client && visit.start.date == row.at.date) {
-                    val gap = abs(minutes(visit.start) - minutes(row.at))
-                    if (gap <= PAIR_WINDOW_MIN) candidates += Triple(r, v, gap)
+                if (visit.clientId == client) {
+                    pairDistance(visit.start, row.at)?.let { candidates += Triple(r, v, it) }
                 }
             }
         }
@@ -254,6 +265,9 @@ object Reconcile1cRules {
 
     data class Carry(val resolutions: Map<String, ReconcileResolution>, val closed: Set<String>)
 
-    /** Минута дня: пары ищутся только в один день. */
+    /** Расстояние в минутах для возможной пары из одного дня. */
+    fun pairDistance(start: LocalDateTime, at: LocalDateTime): Long? =
+        if (start.date == at.date) abs(minutes(start) - minutes(at)).takeIf { it <= PAIR_WINDOW_MIN } else null
+
     private fun minutes(at: LocalDateTime): Long = at.hour * 60L + at.minute
 }

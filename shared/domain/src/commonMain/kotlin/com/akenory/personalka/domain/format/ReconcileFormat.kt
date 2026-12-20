@@ -169,6 +169,7 @@ object ReconcileFormat {
     const val SEND_ADMIN = "Отправить администратору"
     const val REOPEN = "Вернуть в расхождения"
     const val ADDED = "Добавлено в приложение"
+    const val RECHECK_BEFORE_ADD = "Данные изменились. Загрузите отчёт ещё раз, чтобы сверить тренировки"
     const val FIXED = "Исправлено в приложении"
     const val ASKED_DONE = "Отмечено — через 3 дня напомню, если не исправят"
     const val IGNORED_DONE = "Пункт больше не показывается"
