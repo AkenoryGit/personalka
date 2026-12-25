@@ -1,0 +1,129 @@
+# One-time read-only owner verification. No identities, expected email or UUID in this workflow.
+name: Персоналка — private owner verification
+on:
+  push:
+    branches: ['ops/owner-identity-personalka-20261225']
+    paths: ['.github/workflows/personalka-owner-verify.yml']
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/ops/owner-identity-personalka-20261225'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Проверить один аккаунт и зашифровать ответ
+        env:
+          HOST: ${{ secrets.PERSONALKA_SERVER }}
+          SSH_KEY: ${{ secrets.PERSONALKA_SSH_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$HOST" || -z "$SSH_KEY" ]]; then echo "FAIL: deployment access unavailable"; exit 1; fi
+          HOST=$(printf '%s' "$HOST" | tr -d '[:space:]')
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          (umask 077; printf '%s\n' "$SSH_KEY" | tr -d '\r' > "$tmp/deploy")
+          cat > "$tmp/verify.sh" <<'REMOTE'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          fail() { printf 'FAIL: %s\n' "$1"; exit 1; }
+          current=$(readlink -f /opt/trener/current) || fail 'cannot resolve current release'
+          [[ "$current" == /opt/trener/releases/624 ]] || fail 'current release is not expected 624'
+          systemctl is-active --quiet postgresql && systemctl is-active --quiet trener || fail 'service inactive'
+          health=$(curl -fsS --max-time 8 http://127.0.0.1:8090/health 2>/dev/null) || fail 'internal health failed'
+          grep -qx 'ok' <<<"$health" && grep -qx 'версия 0.1.624' <<<"$health" && grep -qx 'схема 9' <<<"$health" || fail 'internal health version/schema mismatch'
+          code=$(curl -sS --max-time 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/assistant 2>/dev/null) || fail 'assistant status unavailable'
+          [[ "$code" == 404 ]] || fail 'assistant endpoint unexpectedly available'
+          [[ -r /etc/trener/trener.env ]] || fail 'service environment file unavailable'
+          if grep -q 'TRENER_ASSISTANT_' /etc/trener/trener.env; then fail 'unexpected assistant variable in service environment file'; else [[ $? == 1 ]] || fail 'cannot inspect service environment file'; fi
+          unit=$(systemctl cat trener) || fail 'cannot inspect service unit'
+          [[ "$unit" != *TRENER_ASSISTANT_* ]] || fail 'unexpected assistant variable in service unit'
+          files=$(systemctl show trener -p EnvironmentFiles --value) || fail 'cannot inspect environment file list'
+          case "$files" in '/etc/trener/trener.env'|'/etc/trener/trener.env (ignore_errors=no)') ;; *) fail 'unexpected environment file list';; esac
+          effective=$(systemctl show trener -p Environment --value) || fail 'cannot inspect systemd environment'
+          [[ "$effective" != *TRENER_ASSISTANT_* ]] || fail 'unexpected assistant variable in systemd environment'
+          pid=$(systemctl show trener -p MainPID --value) || fail 'cannot inspect current process'
+          [[ "$pid" =~ ^[1-9][0-9]*$ && -r "/proc/$pid/environ" ]] || fail 'current process environment unavailable'
+          if grep -zq '^TRENER_ASSISTANT_' "/proc/$pid/environ"; then fail 'unexpected assistant variable in process'; else [[ $? == 1 ]] || fail 'cannot inspect process flags'; fi
+          echo 'OK: release 624 schema 9; assistant disabled and flags absent'
+          public_key=$(cat <<'PUBLIC'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAwNHE5C7gNbiCwme/nLRR
+          SCteQBNWAAc5z11M9uMCogDK5KGhr75HYCZ/JpI5MxLyVSH1VpzIwiAkUMKymCba
+          qCtVtEXjNR8gIgdQTSvQza92dPhSziMJqOHu2vZrkBpO2a5DHMs3BcvfO5o1omSk
+          5SxbunT9dVE3k/gm54hilWgRatgK1ioibJf8F/4ZZ/tq47NBmUxyZ7l8TjrgagZ0
+          h8ko7nPPQBqOQ0YJZUDcyxgIQAf4aDeNPlaklDEEsZFK4wGHa/1YM1FlSINn4fus
+          UrU2+HNEoVi5ZhoKWMyh64bnFYSaKAPDRgPh1/lrmGhyLAIyROEp0u+nZoEjCdVg
+          YTAi0VmqB2ZoWwhFmmQhwh00zvSJyFSrM+/wJSModUfrLhZ8JSqBoTOkcZAxipHZ
+          giK/SUf1Pd9n1lBlXrj9/QR9dw2VXM3XCyfGucrJykax59TY6dMM36uktxoelQAl
+          3uZZ6oXZamvX5CfgUcGzqnY5cF+GPI+QVOCjwa01uqH7AgMBAAE=
+          -----END PUBLIC KEY-----
+          PUBLIC
+          )
+          # The current process's one configured admin email is the sole selector.
+          # No account list, no UUID returned, read-only SQL, no plaintext result in stdout.
+          if ! ciphertext=$(
+            python3 -I - "$pid" <<'PY' | openssl pkeyutl -encrypt -pubin -inkey <(printf '%s\n' "$public_key") -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 | base64 -w0
+          import hashlib, json, os, re, subprocess, sys
+          try:
+              with open("/proc/" + sys.argv[1] + "/environ", "rb") as stream:
+                  entries = stream.read().split(b"\0")
+              values = [entry.split(b"=", 1)[1] for entry in entries if entry.startswith(b"TRENER_ADMIN_EMAIL=")]
+              if len(values) != 1:
+                  raise RuntimeError("configuration unavailable")
+              tokens = [s.strip().lower() for s in re.split(r"[, ]", values[0].decode("utf-8").strip()) if s.strip()]
+              if len(tokens) != 1 or len(tokens[0]) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", tokens[0]):
+                  raise RuntimeError("owner selector is ambiguous")
+              email = tokens[0]
+              sql = r"""
+          \getenv owner_email OWNER_EMAIL
+          BEGIN READ ONLY;
+          SELECT json_build_object(
+            'email', c.email,
+            'confirmed', c.email_confirmed_at IS NOT NULL,
+            'active', c.status = 'ACTIVE',
+            'copy', (c.features_set IS DISTINCT FROM TRUE) OR EXISTS (
+                SELECT 1 FROM coach_feature f
+                 WHERE f.coach_id = c.id AND f.feature IN ('server_copy','cabinets')
+                   AND (f.until IS NULL OR f.until >= (now() AT TIME ZONE 'Asia/Yekaterinburg')::date)
+            )
+          ) FROM coach c WHERE c.email = :'owner_email';
+          ROLLBACK;
+          """
+              env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8", "OWNER_EMAIL": email}
+              result = subprocess.run(
+                  ["runuser", "-u", "postgres", "--preserve-environment", "--", "psql", "-X", "-qAt",
+                   "-v", "ON_ERROR_STOP=1", "-d", "trener"],
+                  input=sql, encoding="utf-8", env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                  check=True, timeout=15,
+              )
+              rows = [line for line in result.stdout.splitlines() if line.strip()]
+              if not rows:
+                  payload = {"found": False}
+              elif len(rows) == 1:
+                  record = json.loads(rows[0])
+                  if record.get("email") != email or any(type(record.get(k)) is not bool for k in ("confirmed", "active", "copy")):
+                      raise RuntimeError("invalid result")
+                  # Encrypt even the comparison digest so it cannot be tested against likely email addresses publicly.
+                  payload = {"found": True, "email_sha256": hashlib.sha256(email.encode("utf-8")).hexdigest(),
+                             "confirmed": record["confirmed"], "active": record["active"], "copy": record["copy"]}
+              else:
+                  raise RuntimeError("owner result not unique")
+              print(json.dumps(payload, separators=(",", ":"), ensure_ascii=True), end="")
+          except Exception:
+              print("Owner verification unavailable or not unique", file=sys.stderr)
+              sys.exit(1)
+          PY
+          ); then fail 'private owner verification unavailable'; fi
+          [[ "$ciphertext" =~ ^[A-Za-z0-9+/]{512}$ ]] || fail 'encrypted result malformed'
+          printf 'OWNER_VERIFY_CIPHERTEXT=%s\n' "$ciphertext"
+          echo 'PASS: owner-only status encrypted; no activation'
+          REMOTE
+          bash -n "$tmp/verify.sh"
+          chmod 600 "$tmp/deploy"
+          if ! ssh -i "$tmp/deploy" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$tmp/known_hosts" -o ConnectTimeout=20 -o LogLevel=ERROR "root@$HOST" 'bash -s' < "$tmp/verify.sh" 2>/dev/null; then
+            echo "FAIL: private owner verification did not pass"
+            exit 1
+          fi
