@@ -388,7 +388,7 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
             "reserve"->reserve(c,row,rev,credential)
             "refuse"->{if(row.state in listOf("QUEUED","RESERVED")){mark(c,row,"CONFLICT");dState("CONFLICT")}else dState(row.state)}
             "commit"->commit(c,row,rev,body["rows"] as? JsonArray?:return null,credential)
-            "ack"->ack(c,row,body["rows"] as? JsonArray?:return null)
+            "ack"->ack(c,row,body["rows"] as? JsonArray?:return null,credential)
             else->null
         }
     }
