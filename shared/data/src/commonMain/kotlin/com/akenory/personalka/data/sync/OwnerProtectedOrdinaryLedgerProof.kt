@@ -17,6 +17,7 @@ import io.ktor.client.request.*
 import io.ktor.http.ContentType
 import io.ktor.http.content.TextContent
 import kotlinx.serialization.json.*
+import kotlinx.coroutines.CancellationException
 
 /** Owner opt-in proof, never created by ordinary production platform factories. Passive canonical bases exist
  * before local edits; same Room outbox/trigger ledger protects first base and immutable operation. No automatic rebase. */
@@ -120,11 +121,48 @@ class OwnerProtectedOrdinaryLedgerProof(
             setBody(TextContent(body.toString(),ContentType.Application.Json))
         }}
     }
+
+    private data class LocalReceiptAck(val ref:DiaryRowRef,val epoch:String,val op:String,val seq:Long,val version:Long,val updated:Long)
+    private suspend fun PooledConnection.ensureReceiptAcks(){
+        run("""CREATE TABLE IF NOT EXISTS sync_cas_receipt_ack(entity TEXT NOT NULL,rowId TEXT NOT NULL,epoch TEXT NOT NULL,operationId TEXT NOT NULL PRIMARY KEY,seq INTEGER NOT NULL,version INTEGER NOT NULL,updatedAt INTEGER NOT NULL)""")
+    }
+    suspend fun pendingReceiptAcknowledgements():Int=db.useWriterConnection{connection->connection.immediateTransaction{
+        ensureReceiptAcks();one("SELECT count(*) FROM sync_cas_receipt_ack"){it.getInt(0)}?:0
+    }}
+    private suspend fun nextReceiptAck():LocalReceiptAck?=db.useWriterConnection{connection->connection.immediateTransaction{
+        ensureReceiptAcks()
+        val epoch=mode()?:return@immediateTransaction null
+        one("SELECT entity,rowId,epoch,operationId,seq,version,updatedAt FROM sync_cas_receipt_ack WHERE epoch=? ORDER BY seq LIMIT 1",epoch){
+            LocalReceiptAck(DiaryRowRef(it.getText(0),it.getText(1)),it.getText(2),it.getText(3),it.getLong(4),it.getLong(5),it.getLong(6))
+        }
+    }}
+    /** A crash/network loss after local canonical transaction cannot erase the pending ACK.
+     * Older guard binaries may not understand ACK yet: keep metadata locally and continue ordinary sync. */
+    private suspend fun sendReceiptAcks(token:String,device:String){
+        repeat(30){
+            val a=nextReceiptAck()?:return
+            val origin=assistantOrigin(url())?:return
+            val key=credential(token,origin)?:return
+            val body=buildJsonObject{
+                put("schema_version",SyncRules.SCHEMA_VERSION);put("device_id",device);put("capability","protected_ordinary_cas_v1");put("epoch",a.epoch)
+                put("operation_id",a.op);put("entity",a.ref.entity);put("id",a.ref.id);put("seq",a.seq);put("version",a.version);put("updated_at",a.updated)
+            }
+            val result=try{serverCall{secure.post(origin+"/api/v1/sync/protected-cas-proof/ack"){
+                bearerAuth(token);header("X-Personalka-Installation",key.installation);header("X-Personalka-Installation-Secret",key.secret)
+                setBody(TextContent(body.toString(),ContentType.Application.Json))
+            }}}catch(e:CancellationException){throw e}catch(_:Exception){return}
+            if(result.keys!=setOf("status","operation_id","seq")||result.text("status")!="acknowledged"||result.text("operation_id")!=a.op||result.n("seq")!=a.seq)return
+            db.useWriterConnection{connection->connection.immediateTransaction{
+                run("DELETE FROM sync_cas_receipt_ack WHERE operationId=? AND entity=? AND rowId=? AND epoch=? AND seq=? AND version=? AND updatedAt=?",a.op,a.ref.entity,a.ref.id,a.epoch,a.seq,a.version,a.updated)
+            }}
+        }
+    }
     /** Existing ordinary push first, so unprotected owner rows retain original LWW. Protected result never clears pending.
      * Exact immutable snapshot then attempts CAS. Other pending rows continue even when one is in conflict. */
     internal suspend fun flush(token:String,device:String){
         if(activeEpoch()==null)return
         if(!authorized(token))error("protected ordinary binding unavailable")
+        sendReceiptAcks(token,device)
         repeat(100){
             when(val work=prepare()){
                 Prepared.Empty->return
@@ -146,6 +184,7 @@ class OwnerProtectedOrdinaryLedgerProof(
                                     val updated=response.n("updated_at")?:error("ordinary CAS time")
                                     if(seq<=requireNotNull(i.pending.seq)||version!=(i.pending.base?.n("version")?:error("ordinary base version"))+1||updated<=(i.pending.base?.n("updatedAt")?:error("ordinary base time")))error("ordinary CAS receipt invalid")
                                     ack(i,seq,JsonObject(i.snapshot+mapOf("version" to JsonPrimitive(version),"updatedAt" to JsonPrimitive(updated))),true)
+                                    sendReceiptAcks(token,device)
                                 }
                                 "protected_conflict"->conflict(i,response)
                                 else->error("ordinary CAS status")
@@ -179,6 +218,9 @@ class OwnerProtectedOrdinaryLedgerProof(
             if(canonical.keys!=columns)error("ordinary canonical columns")
             SyncOutbox.write(this,ref.entity,canonical,columns)
             if(SyncOutbox.read(this,ref.entity,ref.id)!=canonical)error("ordinary canonical write")
+            // Commit receipt acknowledgement metadata atomically with the exact canonical local readback.
+            ensureReceiptAcks()
+            run("INSERT INTO sync_cas_receipt_ack(entity,rowId,epoch,operationId,seq,version,updatedAt) VALUES(?,?,?,?,?,?,?)",ref.entity,ref.id,p.epoch,i.op,requireNotNull(seq),requireNotNull(canonical.n("version")),requireNotNull(canonical.n("updatedAt")))
         }
         SyncOutbox.forget(this,ref.entity,ref.id)
         run("DELETE FROM sync_cas_pending WHERE entity=? AND rowId=?",ref.entity,ref.id)

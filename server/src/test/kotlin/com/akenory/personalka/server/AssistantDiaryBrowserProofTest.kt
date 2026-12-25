@@ -20,6 +20,11 @@ import io.ktor.client.plugins.defaultRequest
 import io.ktor.client.request.forms.submitForm
 import io.ktor.client.request.header
 import io.ktor.client.request.get
+import io.ktor.client.request.post
+import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.setBody
+import io.ktor.http.ContentType
+import io.ktor.http.content.TextContent
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -192,6 +197,21 @@ class AssistantDiaryBrowserProofTest{
             assertEquals(plan,db.trainingDao().training(next)?.plan)
             assertNull(db.trainingDao().training(secondLesson)?.fact)
             assertTrue("Дневник сохранён и подтверждён телефоном" in confirm().bodyAsText())
+
+            val retired=database.tx{c->assertNotNull(c.queryOne("""SELECT payload_nonce IS NULL AND payload_cipher IS NULL AND payload_retired_at>0,
+                receipt::text,submitted_stamps::text FROM assistant_diary_wire_proof_intent WHERE coach_id=? AND command_id=?""",owner,id){
+                Triple(it.getBoolean(1),Json.parseToJsonElement(it.getString(2)).jsonArray,Json.parseToJsonElement(it.getString(3)).jsonArray)
+            })}
+            assertTrue(retired.first)
+            suspend fun replay(action:String,rows:JsonArray):JsonObject{
+                val body=buildJsonObject{put("device_id",device);put("epoch",epoch);put("capability","assistant_diary_wire_proof_v1");put("command_id",id);put("rows",rows)}
+                val r=client.post("/api/v1/assistant/diary-wire-proof/"+action){bearerAuth(token);setBody(TextContent(body.toString(),ContentType.Application.Json))}
+                assertEquals(HttpStatusCode.OK,r.status);return Json.parseToJsonElement(r.bodyAsText()).jsonObject
+            }
+            assertEquals("ACKNOWLEDGED",replay("ack",retired.second)["state"]!!.jsonPrimitive.content)
+            assertEquals("ACKNOWLEDGED",replay("commit",retired.third)["state"]!!.jsonPrimitive.content)
+            assertEquals("CONFLICT",replay("ack",JsonArray(emptyList()))["state"]!!.jsonPrimitive.content)
+            assertEquals("CONFLICT",replay("commit",JsonArray(emptyList()))["state"]!!.jsonPrimitive.content)
             assertEquals(0,db.syncDao().pending())
             database.tx{it.update("UPDATE assistant_grant SET diary_create=false,revision=revision+1 WHERE coach_id=?",owner)}
             assertEquals(HttpStatusCode.Forbidden,client.get(root){header(HttpHeaders.Cookie,cookie)}.status)

@@ -87,6 +87,24 @@ class OwnerProtectedCasProofTest{
         val response=cas(tokens[0],keys[0],first);assertEquals(HttpStatusCode.OK,response.status)
         val receipt=Json.parseToJsonElement(response.bodyAsText()).jsonObject
         assertEquals("accepted",receipt["status"]!!.jsonPrimitive.content);assertEquals(now,receipt["updated_at"]!!.jsonPrimitive.long)
+        fun ackBody(seq:Long)=buildJsonObject{
+            put("schema_version",SyncRules.SCHEMA_VERSION);put("device_id","A1");put("capability","protected_ordinary_cas_v1");put("epoch",epoch)
+            put("operation_id","fixture-operation-01");put("entity","training");put("id",row);put("seq",seq)
+            put("version",receipt["version"]!!.jsonPrimitive.long);put("updated_at",receipt["updated_at"]!!.jsonPrimitive.long)
+        }
+        suspend fun ack(token:String,key:AssistantInstallationLeaseProof.Credential,seq:Long)=client.post("/api/v1/sync/protected-cas-proof/ack"){
+            bearerAuth(token);header("X-Personalka-Installation",key.installation);header("X-Personalka-Installation-Secret",key.secret)
+            setBody(TextContent(ackBody(seq).toString(),ContentType.Application.Json))
+        }
+        val acceptedSeq=receipt["seq"]!!.jsonPrimitive.long
+        suspend fun ackAt()=db.tx{c->c.queryOne("SELECT local_ack_at FROM owner_protected_ordinary_receipt_proof WHERE coach_id=? AND operation_id='fixture-operation-01'",owner){it.getObject(1) as? Long}}
+        assertNull(ackAt());assertEquals(HttpStatusCode.Forbidden,ack(tokens[1],keys[0],acceptedSeq).status)
+        assertEquals("protected_conflict",Json.parseToJsonElement(ack(tokens[0],keys[0],acceptedSeq+1).bodyAsText()).jsonObject["status"]!!.jsonPrimitive.content)
+        assertNull(ackAt())
+        val acceptedAck=ack(tokens[0],keys[0],acceptedSeq)
+        assertEquals("acknowledged",Json.parseToJsonElement(acceptedAck.bodyAsText()).jsonObject["status"]!!.jsonPrimitive.content)
+        val acknowledged=assertNotNull(ackAt());assertEquals(now,acknowledged)
+        assertEquals(HttpStatusCode.OK,ack(tokens[0],keys[0],acceptedSeq).status);assertEquals(acknowledged,ackAt())
         val after=stored(owner,row)
         assertTrue(after.first>initial.first);assertEquals("A1 local",after.second["plan"]!!.jsonPrimitive.content)
         val stale=body("A2","fixture-operation-02",initial.first,"A2 two offline edits",3,now+86_400_000)

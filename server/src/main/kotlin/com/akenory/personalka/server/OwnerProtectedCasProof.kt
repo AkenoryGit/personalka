@@ -12,6 +12,7 @@ interface ProtectedOrdinaryGuard{
     fun protectedEpochs(c:Connection,coachId:String,rows:List<Pair<String,String>>):Map<Pair<String,String>,String>
     fun ordinary(c:Connection,coach:Coach,device:String,changes:List<Change>,sync:Sync):List<Pair<PushResult,Long?>>
     fun write(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,body:JsonObject):JsonObject
+    fun acknowledge(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,body:JsonObject):JsonObject
 }
 /** Guard-only composition: every authenticated coach is checked only against its own persisted registry.
  * It remains active if assistant grants, flags, cohort, browser and worker issue routes are disabled.
@@ -26,6 +27,11 @@ class ProtectedRegistryGuard(private val now:()->Long):ProtectedOrdinaryGuard{
         val guard=forOwner(coach.id)
         if(!guard.hasRows(c,coach.id))throw ApiException(HttpStatusCode.NotFound,"not_found","Недоступно")
         return guard.write(c,coach,session,credential,body)
+    }
+    override fun acknowledge(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,body:JsonObject):JsonObject{
+        val guard=forOwner(coach.id)
+        if(!guard.hasRows(c,coach.id))throw ApiException(HttpStatusCode.NotFound,"not_found","Недоступно")
+        return guard.acknowledge(c,coach,session,credential,body)
     }
 }
 /** Owner-only ordinary mobile CAS; registry outlives command reservation. */
@@ -129,5 +135,25 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
         c.update("""INSERT INTO owner_protected_ordinary_receipt_proof(coach_id,entity,row_id,operation_id,installation_id,session_id,device_id,request_hash,canonical_seq,canonical_version,canonical_updated_at)
             VALUES(?,?,?,?,?,?,?,?,?,?,?)""",owner,entity,rowId,op,credential.installation,session,device,hash,seq,canonicalVersion,canonicalUpdated)
         return accepted(op,seq,canonicalVersion,canonicalUpdated)
+    }
+
+    /** Receipt ACK is independent of typed command enable/pause, and never deletes recovery metadata. */
+    override fun acknowledge(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,body:JsonObject):JsonObject{
+        if(!applies(coach)||credential==null)forbidden()
+        if(body.keys!=setOf("schema_version","device_id","capability","epoch","operation_id","entity","id","seq","version","updated_at"))bad()
+        val device=body.text("device_id");val epoch=body.text("epoch");val op=body.text("operation_id")
+        val entity=body.text("entity");val rowId=body.text("id")
+        if(entity !in entities||!id.matches(rowId)||!id.matches(device)||!epochPattern.matches(epoch)||!op.matches(Regex("[A-Za-z0-9_-]{16,64}"))||
+            body.text("capability")!="protected_ordinary_cas_v1")bad()
+        val seq=body.n("seq")?.takeIf{it>0}?:bad();val version=body.n("version")?.takeIf{it>0}?:bad();val updated=body.n("updated_at")?.takeIf{it>0}?:bad()
+        lock(c)
+        if(!lease.boundDevice(c,coach,session,credential,device)||protectedEpoch(c,owner,entity,rowId)!=epoch)forbidden()
+        val matched=c.queryOne("""SELECT 1 FROM owner_protected_ordinary_receipt_proof WHERE coach_id=? AND entity=? AND row_id=? AND operation_id=?
+            AND installation_id=? AND session_id=? AND device_id=? AND canonical_seq=? AND canonical_version=? AND canonical_updated_at=? FOR UPDATE""",
+            owner,entity,rowId,op,credential.installation,session,device,seq,version,updated){true}==true
+        if(!matched)return buildJsonObject{put("status","protected_conflict")}
+        c.update("""UPDATE owner_protected_ordinary_receipt_proof SET local_ack_at=COALESCE(local_ack_at,?)
+            WHERE coach_id=? AND entity=? AND row_id=? AND operation_id=?""",maxOf(1L,now()),owner,entity,rowId,op)
+        return buildJsonObject{put("status","acknowledged");put("operation_id",op);put("seq",seq)}
     }
 }

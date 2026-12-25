@@ -190,7 +190,7 @@ class AssistantDiaryAtomicCasProofTest{
         assertEquals(listOf("Synthetic fact","Synthetic behavior","Synthetic next plan"),f.localFields())
         f.reopen()
         assertEquals("ACKNOWLEDGED",assertNotNull(f.worker().runNext(f.token,device,epoch)).state)
-        assertEquals("ACKNOWLEDGED",f.state());assertEquals(0,f.reserved());assertEquals(emptySet(),f.pendingRefs())
+        assertEquals("ACKNOWLEDGED",f.state());assertTrue(f.database.tx{c->c.queryOne("SELECT payload_cipher IS NULL AND payload_retired_at>0 FROM assistant_diary_wire_proof_intent WHERE coach_id=? AND command_id=?",owner,f.r.commandId){it.getBoolean(1)}}==true);assertEquals(0,f.reserved());assertEquals(emptySet(),f.pendingRefs())
         assertEquals(committed,f.canonical());assertEquals(listOf("Synthetic fact","Synthetic behavior","Synthetic next plan"),f.localFields())
         assertNull(f.worker().runNext(f.token,device,epoch));assertEquals(committed,f.canonical())
     }
@@ -301,4 +301,15 @@ class AssistantDiaryAtomicCasProofTest{
         assertEquals(after,f.canonical());assertEquals(emptySet(),f.pendingRefs())
     }
 
+
+    @Test fun missingDiaryRecoveryKeyDoesNotMutateOrDropQueuedPayload()=withFixture(canonicalClock=true){f->
+        val before=f.canonical()
+        f.database.tx{c->c.update("UPDATE assistant_diary_wire_proof_intent SET payload_key_id='missing-fixture-key' WHERE coach_id=? AND command_id=?",owner,f.r.commandId)}
+        assertFails{f.worker().runNext(f.token,device,epoch)}
+        assertEquals("QUEUED",f.state());assertEquals(0,f.reserved());assertEquals(before,f.canonical())
+        assertTrue(f.database.tx{c->c.queryOne("SELECT octet_length(payload_cipher)>16 AND payload_retired_at IS NULL FROM assistant_diary_wire_proof_intent WHERE coach_id=? AND command_id=?",owner,f.r.commandId){it.getBoolean(1)}}==true)
+        f.database.tx{c->c.update("UPDATE assistant_diary_wire_proof_intent SET payload_key_id='fixture-v1' WHERE coach_id=? AND command_id=?",owner,f.r.commandId)}
+        assertEquals("ACKNOWLEDGED",assertNotNull(f.worker().runNext(f.token,device,epoch)).state)
+        assertTrue(f.database.tx{c->c.queryOne("SELECT payload_cipher IS NULL AND payload_retired_at>0 FROM assistant_diary_wire_proof_intent WHERE coach_id=? AND command_id=?",owner,f.r.commandId){it.getBoolean(1)}}==true)
+    }
 }

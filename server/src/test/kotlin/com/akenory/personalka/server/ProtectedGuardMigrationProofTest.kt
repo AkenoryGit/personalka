@@ -27,7 +27,7 @@ class ProtectedGuardMigrationProofTest{
             assertNotNull(c.queryOne("SELECT md5(string_agg(to_jsonb(sync_row)::text,',' ORDER BY owner,entity,id)) FROM sync_row"){it.getString(1)})
         }
         Database.connect(config).use{db->
-            assertEquals("24",db.schemaVersion)
+            assertEquals("25",db.schemaVersion)
             db.tx{c->
                 assertEquals(before,c.queryOne("SELECT md5(string_agg(to_jsonb(sync_row)::text,',' ORDER BY owner,entity,id)) FROM sync_row"){it.getString(1)})
                 assertEquals(2,c.queryOne("SELECT count(*) FROM coach_feature WHERE feature='server_copy'"){it.getInt(1)})

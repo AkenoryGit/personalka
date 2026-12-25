@@ -78,6 +78,16 @@ jobs:
           PY
       - name: Build exact app code with temporary fixture CA only
         run: ./gradlew :server:testClasses :server:serverJar :androidApp:assembleDebug :androidApp:assembleDebugAndroidTest --console=plain
+      - name: Build prior verified guard binary for actual forward-schema rollback
+        run: |
+          set -euo pipefail
+          previous=0732728cb104fa5f7c4a4ace4944bc9678bbfaff
+          git fetch --no-tags --depth=1 origin "$previous"
+          git worktree add --detach "$RUNNER_TEMP/previous-guard" "$previous"
+          test "$(git -C "$RUNNER_TEMP/previous-guard" rev-parse HEAD)" = "$previous"
+          ( cd "$RUNNER_TEMP/previous-guard" && ./gradlew :server:serverJar --console=plain )
+          cp "$RUNNER_TEMP/previous-guard/server/build/libs/personalka-server.jar" "$RUNNER_TEMP/previous-guard.jar"
+          test "$(sha256sum "$RUNNER_TEMP/previous-guard.jar" | cut -d' ' -f1)" != "$(sha256sum server/build/libs/personalka-server.jar | cut -d' ' -f1)"
       - name: Install Chromium and fixture SDK
         run: |
           npm install --prefix "$RUNNER_TEMP/runtime-browser" --no-audit --no-fund playwright@1.58.2
@@ -107,7 +117,7 @@ jobs:
           sudo -n python3 .github/scripts/assistant-runtime-fixture-proxy.py "$RUNNER_TEMP/assistant-runtime.crt" "$RUNNER_TEMP/assistant-runtime.key" > "$RUNNER_TEMP/runtime-proxy.log" 2>&1 &
           proxy_pid=$!
           for i in {1..20}; do curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health >/dev/null && break; sleep 1; done
-          curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health | grep -qx 'схема 24'
+          curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health | grep -qx 'схема 25'
           SDK="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           AVD="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
           image="$( timeout 45 "$SDK" --list_installed | awk -F'|' '/system-images;android-.*;google_apis;x86_64/{gsub(/ /,"",$1);print $1;exit}' )"
@@ -186,11 +196,11 @@ jobs:
           run_test 5554 verifyRestart -e selected yes -e move_target "$move_target"
           run_test 5556 verifyRestart -e selected no -e move_target "$move_target"
           test "$(psql -Atc "SELECT count(*) FROM assistant_move_write_intent WHERE state='ACKNOWLEDGED'")" = 1
-          test "$(psql -Atc "SELECT count(*) FROM assistant_diary_wire_proof_intent WHERE state='ACKNOWLEDGED' AND fact IS NULL AND behavior IS NULL AND next_plan IS NULL AND octet_length(payload_cipher)>16")" = 1
+          test "$(psql -Atc "SELECT count(*) FROM assistant_diary_wire_proof_intent WHERE state='ACKNOWLEDGED' AND fact IS NULL AND behavior IS NULL AND next_plan IS NULL AND payload_nonce IS NULL AND payload_cipher IS NULL AND payload_retired_at>0")" = 1
           test "$(psql -Atc "SELECT count(*) FROM owner_sync_reserved_row")" = 0
           test "$(psql -Atc "SELECT count(*) FROM assistant_execution_lease_proof WHERE NOT acknowledged")" = 0
           test "$(psql -Atc "SELECT count(*) FROM sync_row WHERE entity='training' AND data->>'plan'='Synthetic offline plan'")" = 1
-          echo 'PASS: two actual apps reconciled move, encrypted diary, offline conflict and restart'
+          echo 'PASS: two actual apps reconciled move, confirmed/retired diary payload, offline conflict and restart'
           # Second move commits but exact mobile acknowledgement is intentionally interrupted.
           guard_target="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["guardTarget"])' "$RUNNER_TEMP/assistant-multi-params")"
           adb -s emulator-5556 shell cmd connectivity airplane-mode enable
@@ -215,10 +225,10 @@ jobs:
           if curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health >/dev/null; then echo 'BLOCKED: old process still responds'; exit 1; fi
           unset TRENER_ASSISTANT_ENABLED TRENER_ASSISTANT_COACH_ID TRENER_ASSISTANT_MODE TRENER_ASSISTANT_KEY_SHA256
           export TRENER_ADMIN_EMAIL=a@example.test
-          setsid java -jar server/build/libs/personalka-server.jar > "$RUNNER_TEMP/runtime-guard.log" 2>&1 &
+          setsid java -jar "$RUNNER_TEMP/previous-guard.jar" > "$RUNNER_TEMP/runtime-guard.log" 2>&1 &
           server_pid=$!
           for i in {1..45}; do curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health >/dev/null && break; sleep 1; done
-          curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health | grep -qx 'схема 24'
+          curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health | grep -qx 'схема 25'
           for route in /assistant /assistant/move-write-proof /assistant/diary-proof; do
             test "$(curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --silent -o /dev/null -w '%{http_code}' "https://assistant.example.test$route")" = 404
           done
@@ -229,7 +239,10 @@ jobs:
           sleep 5
           adb -s emulator-5556 shell am force-stop com.akenory.personalka
           run_test 5556 verifyGuardAfterRollback -e move_old "$move_target"
+          adb -s emulator-5556 shell am force-stop com.akenory.personalka
+          run_test 5556 verifyGuardAckRetained -e move_old "$move_target"
           test "$(recovery_digest)" = "$digest"
+          test "$(psql -Atc "SELECT count(*) FROM owner_protected_ordinary_receipt_proof WHERE local_ack_at IS NULL")" = 1
           test "$(psql -Atc "SELECT count(*) FROM sync_row WHERE entity='training' AND data->>'plan'='Ordinary protected edit after guard'")" = 1
           test "$(psql -Atc "SELECT count(*) FROM sync_row WHERE entity='training' AND data->>'start'='$guard_target'")" = 1
           echo 'PASS: actual guard-only jar with assistant flags absent preserved unresolved receipt, reservation, registry and losing mobile edit; unrelated protected CAS accepted, no new commands'

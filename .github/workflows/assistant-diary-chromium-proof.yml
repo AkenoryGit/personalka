@@ -75,7 +75,7 @@ jobs:
           server_pid=$!
           for i in {1..120}; do if [[ -f "$RUNNER_TEMP/assistant-diary-browser-ready" ]]; then break; fi; sleep 1; done
           if [[ ! -f "$RUNNER_TEMP/assistant-diary-browser-ready" ]]; then tail -n 40 "$RUNNER_TEMP/assistant-diary-fixture.log"; exit 1; fi
-          curl --fail --silent http://127.0.0.1:8090/health | grep -qx 'схема 24'
+          curl --fail --silent http://127.0.0.1:8090/health | grep -qx 'схема 25'
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=assistant.example.test' \
             -addext 'subjectAltName=DNS:assistant.example.test' \
             -keyout "$RUNNER_TEMP/assistant-test.key" -out "$RUNNER_TEMP/assistant-test.crt" >/dev/null 2>&1
@@ -85,7 +85,7 @@ jobs:
           for i in {1..20}; do if curl --noproxy '*' --insecure --fail --silent https://assistant.example.test/health >/dev/null; then break; fi; sleep 1; done
           curl --noproxy '*' --insecure --fail --silent https://assistant.example.test/health
           node "$RUNNER_TEMP/assistant-browser/assistant-diary-chromium-proof.mjs"
-          test "$(psql -Atc "SELECT count(*) FROM assistant_diary_wire_proof_intent WHERE state='ACKNOWLEDGED' AND fact IS NULL AND behavior IS NULL AND next_plan IS NULL AND octet_length(payload_nonce)=12 AND octet_length(payload_cipher)>16")" = 1
+          test "$(psql -Atc "SELECT count(*) FROM assistant_diary_wire_proof_intent WHERE state='ACKNOWLEDGED' AND fact IS NULL AND behavior IS NULL AND next_plan IS NULL AND payload_nonce IS NULL AND payload_cipher IS NULL AND payload_retired_at>0")" = 1
           test "$(psql -Atc "SELECT count(*) FROM assistant_diary_wire_proof_intent")" = 1
           test "$(psql -Atc "SELECT count(*) FROM owner_sync_reserved_row")" = 0
           test "$(psql -Atc "SELECT count(*) FROM sync_row WHERE owner='0193a1b2-0000-7000-8000-00000000000a' AND entity='training' AND data->>'fact'='Synthetic browser fact'")" = 1

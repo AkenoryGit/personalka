@@ -200,6 +200,8 @@ class OwnerProtectedTypedCohortE2EProofTest{
             assertEquals(0,db2.syncDao().pending());assertTrue(sync1.sync())
             assertEquals("A2 offline plan before assistant move",db1.trainingDao().training(moveId)?.plan)
             assertEquals(LocalDateTime(2026,12,26,19,0),db1.trainingDao().training(moveId)?.start)
+            assertEquals(0,sync2.pendingProtectedReceiptAcknowledgements())
+            assertTrue(database.tx{c->c.queryOne("SELECT count(*) FROM owner_protected_ordinary_receipt_proof WHERE coach_id=? AND local_ack_at IS NOT NULL",owner){it.getInt(1)}}!!>=2)
             val legacy=database.tx{c->auth.accounts.openSession(c,owner,"Fixture unknown old device")}
             assertEquals(HttpStatusCode.Forbidden,client.get(moveRoot){header(HttpHeaders.Cookie,cookie)}.status)
             fun oldChange(id:String)=buildJsonObject{put("entity","training");put("id",id);put("version",99);put("updated_at",now()+1000);put("deleted_at",JsonNull);put("data",buildJsonObject{put("id",id);put("comment","synthetic legacy")})}

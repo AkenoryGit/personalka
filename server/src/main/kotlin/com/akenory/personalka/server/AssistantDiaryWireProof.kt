@@ -25,9 +25,9 @@ import kotlinx.html.*
 import kotlinx.datetime.LocalDate
 
 /** Synthetic only; fixture seeds already approved command, no browser/production enrollment or actual scope UI. */
-class AssistantDiaryWireStage internal constructor(internal val sessionId:Long,internal val deviceId:String,internal val epoch:String,key:ByteArray=ByteArray(32).also{SecureRandom().nextBytes(it)},internal val canonicalClockProof:Boolean=false,internal val lease:AssistantInstallationLeaseProof?=null,internal val runtimePriming:Boolean=false,internal val cohort:OwnerProtectedCohortProof?=null,internal val registry:OwnerProtectedCasProof?=null) {
+class AssistantDiaryWireStage internal constructor(internal val sessionId:Long,internal val deviceId:String,internal val epoch:String,key:ByteArray=ByteArray(32).also{SecureRandom().nextBytes(it)},internal val canonicalClockProof:Boolean=false,internal val lease:AssistantInstallationLeaseProof?=null,internal val runtimePriming:Boolean=false,internal val cohort:OwnerProtectedCohortProof?=null,internal val registry:OwnerProtectedCasProof?=null,keyRing:DiaryPayloadKeys?=null) {
     init{require(cohort==null||(runtimePriming&&lease!=null&&registry!=null))}
-    internal val payloadKey=key.copyOf().also{require(it.size==32)}
+    internal val payloadKeys=keyRing?:DiaryPayloadKeys.fixture(key)
 }
 
 private const val DIARY_CAP="assistant_diary_wire_proof_v1"
@@ -56,20 +56,16 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
     private val grants=AssistantGrants(access,now)
     private val random=SecureRandom()
     private fun aad(id:String,epoch:String,rev:Long)=("diary-proof-v1|"+access.coachId+"|"+epoch+"|"+id+"|"+rev).toByteArray(Charsets.UTF_8)
-    private fun encrypt(r:AssistantDiaryRequest,rev:Long,epoch:String):Pair<ByteArray,ByteArray>{
-        val nonce=ByteArray(12).also(random::nextBytes)
-        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE,SecretKeySpec(stage.payloadKey,"AES"),GCMParameterSpec(128,nonce));cipher.updateAAD(aad(r.commandId,epoch,rev))
+    private fun encrypt(r:AssistantDiaryRequest,rev:Long,epoch:String):DiaryPayloadKeys.Sealed{
         val plain=buildJsonObject{put("fact",r.fact);put("behavior",r.behavior);put("next_plan",r.nextPlan)}.toString().toByteArray(Charsets.UTF_8)
-        return try{nonce to cipher.doFinal(plain)}finally{plain.fill(0)}
+        return try{stage.payloadKeys.seal(aad(r.commandId,epoch,rev),plain)}finally{plain.fill(0)}
     }
-    private fun decrypt(id:String,epoch:String,rev:Long,nonce:ByteArray?,encrypted:ByteArray?):JsonObject=try{
-        require(nonce?.size==12&&encrypted!=null)
-        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE,SecretKeySpec(stage.payloadKey,"AES"),GCMParameterSpec(128,nonce));cipher.updateAAD(aad(id,epoch,rev))
-        val plain=cipher.doFinal(encrypted)
-        try{Json.parseToJsonElement(plain.toString(Charsets.UTF_8)).jsonObject}finally{plain.fill(0)}
-    }catch(_:Exception){error("encrypted diary payload unavailable")}
+    private fun decrypt(id:String,epoch:String,rev:Long,keyId:String?,nonce:ByteArray?,encrypted:ByteArray?):JsonObject{
+        val plain=stage.payloadKeys.open(aad(id,epoch,rev),keyId,nonce,encrypted)
+        return try{Json.parseToJsonElement(plain.toString(Charsets.UTF_8)).jsonObject}finally{plain.fill(0)}
+    }
+    // Never admit a new command while any retained encrypted recovery payload requires an unavailable key.
+    private fun payloadKeysReady(c:Connection)=c.query("SELECT DISTINCT payload_key_id FROM assistant_diary_wire_proof_intent WHERE coach_id=? AND payload_cipher IS NOT NULL",access.coachId){it.getString(1)}.all(stage.payloadKeys::canRead)
     private fun revision(c:Connection,lock:Boolean=false):Long?{
         if(grants.eligible(c,auth.accounts)==null)return null
         return c.queryOne("SELECT revision FROM assistant_grant WHERE coach_id=? AND enabled AND schedule_read AND diary_read AND diary_create"+
@@ -81,7 +77,7 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
     private fun selectionKey(c:Connection):String?=target(c)?.let{listOf(it.epoch,it.session,it.device,it.installation.orEmpty()).joinToString("|")}
     private fun fence(c:Connection):Boolean{
         val t=target(c)?:return false
-        return c.queryOne("SELECT epoch FROM owner_sync_fence WHERE coach_id=?",access.coachId){it.getString(1)}==t.epoch
+        return payloadKeysReady(c)&&c.queryOne("SELECT epoch FROM owner_sync_fence WHERE coach_id=?",access.coachId){it.getString(1)}==t.epoch
     }
     private fun mobile(c:Connection,token:String?,device:String?,epoch:String?,cap:String?,credential:AssistantInstallationLeaseProof.Credential?):Boolean{
         val t=target(c)?:return false
@@ -255,19 +251,19 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
         c.update("""INSERT INTO assistant_diary_wire_proof_intent(command_id,coach_id,epoch,grant_revision,mobile_session_id,device_id,
             local_coach_id,training_id,client_id,participation_id,next_id,source_seq,source_version,source_updated_at,source_start,
             participation_seq,participation_version,participation_updated_at,next_seq,next_version,next_updated_at,next_start,next_entity,
-            deps_stamp,issued_at,expires_at,state,payload_nonce,payload_cipher,browser_hash,preview_hash)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'QUEUED',?,?,?,?)""",r.commandId,access.coachId,t.epoch,rev,t.session,t.device,
+            deps_stamp,issued_at,expires_at,state,payload_nonce,payload_cipher,browser_hash,preview_hash,payload_key_id)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'QUEUED',?,?,?,?,?)""",r.commandId,access.coachId,t.epoch,rev,t.session,t.device,
             r.localCoachId,r.trainingId,r.clientId,r.participationId,target?.id,seqs[DiaryRowRef("training",r.trainingId)],r.trainingRevision.version,r.trainingRevision.updatedAt,r.start.toString(),
             seqs[DiaryRowRef("participation",r.participationId)],r.participationRevision.version,r.participationRevision.updatedAt,
             r.targetRef()?.let{seqs[it]},target?.revision?.version,target?.revision?.updatedAt,(target as? DiaryNextTarget.Training)?.start?.toString(),r.targetRef()?.entity,
-            stamp,r.issuedAt,r.expiresAt,encrypted.first,encrypted.second,browser,preview)
+            stamp,r.issuedAt,r.expiresAt,encrypted.nonce,encrypted.cipher,browser,preview,encrypted.keyId)
     }
 
     private fun stored(c:Connection,id:String):Stored?=c.queryOne("""SELECT command_id,local_coach_id,training_id,client_id,participation_id,next_id,
         source_seq,source_version,source_updated_at,source_start,participation_seq,participation_version,participation_updated_at,
         next_seq,next_version,next_updated_at,next_start,fact,behavior,next_plan,issued_at,expires_at,deps_stamp,grant_revision,
-        epoch,mobile_session_id,device_id,state,receipt::text,payload_nonce,payload_cipher,browser_hash,preview_hash,submitted_stamps::text,next_entity FROM assistant_diary_wire_proof_intent WHERE coach_id=? AND command_id=? FOR UPDATE""",access.coachId,id){rs->
-        val payload=decrypt(rs.getString(1),rs.getString(25),rs.getLong(24),rs.getBytes(30),rs.getBytes(31))
+        epoch,mobile_session_id,device_id,state,receipt::text,payload_nonce,payload_cipher,browser_hash,preview_hash,submitted_stamps::text,next_entity,payload_key_id FROM assistant_diary_wire_proof_intent WHERE coach_id=? AND command_id=? FOR UPDATE""",access.coachId,id){rs->
+        val payload=decrypt(rs.getString(1),rs.getString(25),rs.getLong(24),rs.getString(36),rs.getBytes(30),rs.getBytes(31))
         val r=AssistantDiaryRequest(rs.getString(1),rs.getString(2),rs.getString(3),rs.getString(4),rs.getString(5),
             DiaryRevision(rs.getInt(8),rs.getLong(9)),DiaryRevision(rs.getInt(12),rs.getLong(13)),LocalDateTime.parse(rs.getString(10)),
             requireNotNull(payload.dText("fact")),payload.dText("behavior"),payload.dText("next_plan"),when(rs.getString(35)){
@@ -389,9 +385,27 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
             val coach=auth.accounts.byId(c,access.coachId)?:return dState("REVOKED")
             if(credential==null||execution==null||!stage.lease.acknowledge(c,coach,row.session,credential,"protected_v1",execution,true))return dState("CONFLICT")
         }
-        c.update("UPDATE assistant_diary_wire_proof_intent SET state='ACKNOWLEDGED' WHERE coach_id=? AND command_id=? AND state='COMMITTED'",access.coachId,row.r.commandId)
+        c.update("UPDATE assistant_diary_wire_proof_intent SET state='ACKNOWLEDGED',payload_nonce=NULL,payload_cipher=NULL,payload_retired_at=? WHERE coach_id=? AND command_id=? AND state='COMMITTED'",now(),access.coachId,row.r.commandId)
         c.update("DELETE FROM owner_sync_reserved_row WHERE coach_id=? AND epoch=? AND command_id=?",access.coachId,row.epoch,row.r.commandId)
         return receipt(row.copy(state="ACKNOWLEDGED"))
+    }
+    private data class Retired(val session:Long,val device:String,val epoch:String,val receipt:JsonArray,val submitted:JsonArray?)
+    private fun retired(c:Connection,id:String):Retired?=c.queryOne("""SELECT mobile_session_id,device_id,epoch,receipt::text,submitted_stamps::text
+        FROM assistant_diary_wire_proof_intent WHERE coach_id=? AND command_id=? AND state='ACKNOWLEDGED' AND payload_retired_at IS NOT NULL FOR UPDATE""",access.coachId,id){rs->
+        Retired(rs.getLong(1),rs.getString(2),rs.getString(3),Json.parseToJsonElement(rs.getString(4)).jsonArray,rs.getString(5)?.let{Json.parseToJsonElement(it).jsonArray})
+    }
+    /** Exact same authenticated assignment may replay an acknowledged receipt without decrypting the retired diary. */
+    private fun retiredReplay(c:Connection,id:String,row:Retired,body:JsonObject,action:String,credential:AssistantInstallationLeaseProof.Credential?):JsonObject?{
+        val t=target(c)?:return null
+        if(row.session!=t.session||row.device!=t.device||row.epoch!=t.epoch)return null
+        if(stage.lease!=null&&auth.accounts.byId(c,access.coachId)?.let{stage.lease.owned(c,it,row.session,credential,"diary:"+id)}==null)return dState("CONFLICT")
+        val response=buildJsonObject{put("state","ACKNOWLEDGED");put("rows",row.receipt)}
+        return when(action){
+            "commit"->if((body["rows"] as? JsonArray)?.let{stamps(it)}!=null&&(body["rows"] as JsonArray).let{stamps(it)}==(row.submitted?.let{stamps(it)}?:stamps(row.receipt,true)))response else dState("CONFLICT")
+            "ack"->if(body["rows"]==row.receipt)response else dState("CONFLICT")
+            "reserve","refuse"->dState("ACKNOWLEDGED")
+            else->null
+        }
     }
     fun handle(c:Connection,token:String?,body:JsonObject,action:String,credential:AssistantInstallationLeaseProof.Credential?=null):JsonObject?{
         val rev=revision(c,true)
@@ -405,7 +419,9 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
             if(row.state!="COMMITTED")invalid(c,row,rev)?.let{mark(c,row,it);return buildJsonObject{put("command",JsonNull);if(stage.canonicalClockProof)put("server_now",now())}}
             return buildJsonObject{put("command",payload(row));if(stage.canonicalClockProof)put("server_now",now())}
         }
-        val row=stored(c,body.dText("command_id")?:return null)?:return null
+        val id=body.dText("command_id")?:return null
+        retired(c,id)?.let{return retiredReplay(c,id,it,body,action,credential)}
+        val row=stored(c,id)?:return null
         if(!bound(c,row))return null
         return when(action){
             "reserve"->reserve(c,row,rev,credential)

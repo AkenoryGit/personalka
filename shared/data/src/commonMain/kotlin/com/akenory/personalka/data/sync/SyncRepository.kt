@@ -134,6 +134,7 @@ class SyncRepository(
     }
 
     internal fun assistantLedger():ProtectedPlanLedgerProof?=protectedProof
+    suspend fun pendingProtectedReceiptAcknowledgements():Int=protectedOrdinary?.pendingReceiptAcknowledgements()?:0
     suspend fun multiPrepared(epoch:String):Boolean=protectedOrdinary?.activeEpoch()==epoch
     /** Exact clean full passive baseline, serialized with ordinary exchange. Does not grant command access. */
     suspend fun prepareProtectedBaseline(epoch:String):AssistantBaselineSnapshot?=busy.withLock{

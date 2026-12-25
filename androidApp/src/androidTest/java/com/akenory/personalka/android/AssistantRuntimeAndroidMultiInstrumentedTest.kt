@@ -194,7 +194,18 @@ class AssistantRuntimeAndroidMultiInstrumentedTest{
         assertEquals(1,app.database.syncDao().pending());assertEquals(1,app.sync.state.value.protectedConflicts)
         assertEquals("Ordinary protected edit after guard",app.database.trainingDao().training(next.id)?.plan)
         assertNotNull(app.database.clientDao().client(unrelated))
+        assertEquals(1,app.sync.pendingProtectedReceiptAcknowledgements())
         assertEquals(AssistantWorkerLifecycle.State.DENIED,app.assistantWorker.runOnce())
         assertEquals("Second offline edit survives guard",app.database.trainingDao().training(move.id)?.plan)
+    }
+
+    @Test fun verifyGuardAckRetained():Unit=runBlocking{
+        fixture();app.account.refresh()
+        assertTrue(app.sync.sync())
+        assertEquals(1,app.sync.pendingProtectedReceiptAcknowledgements())
+        assertEquals(1,app.sync.state.value.protectedConflicts)
+        val local=app.database.trainingDao().allTrainings().single{it.start.toString()==argument("move_old")}
+        assertEquals("Second offline edit survives guard",local.plan)
+        assertTrue(app.database.trainingDao().allTrainings().any{it.plan=="Ordinary protected edit after guard"})
     }
 }
