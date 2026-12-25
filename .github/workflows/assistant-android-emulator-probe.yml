@@ -1,0 +1,56 @@
+name: Ассистент — Android emulator actual app smoke
+on:
+  push:
+    branches: ['feature/assistant-android-emulator-probe']
+    paths:
+      - '.github/workflows/assistant-android-emulator-probe.yml'
+      - '.github/scripts/assistant-android-emulator-probe.py'
+permissions:
+  contents: read
+jobs:
+  emulator:
+    if: github.ref == 'refs/heads/feature/assistant-android-emulator-probe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Verify emulator/KVM availability
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm || { echo "BLOCKED: hosted runner has no KVM"; exit 1; }
+          sudo chmod 666 /dev/kvm
+          test -n "${ANDROID_HOME:-}"
+          test -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          echo "PASS: hosted Android SDK and KVM available"
+      - name: Build actual Android APK from branch, not deployed
+        run: ./gradlew :androidApp:assembleDebug --console=plain
+      - name: Boot disposable offline Android emulator and exercise actual UI
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          AVD="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          "$SDK" --install "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+          printf 'no\n' | "$AVD" create avd --force --name personalka-fixture --package "system-images;android-35;google_apis;x86_64"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          "$ANDROID_HOME/emulator/emulator" -avd personalka-fixture -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 > "$RUNNER_TEMP/personalka-emulator.log" 2>&1 &
+          emu=$!
+          trap 'kill "$emu" 2>/dev/null || true' EXIT
+          adb wait-for-device
+          for i in {1..120}; do if [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]]; then break; fi; sleep 2; done
+          test "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1
+          adb shell input keyevent 82
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
+          adb shell am start -W -n com.akenory.personalka/com.akenory.personalka.android.MainActivity
+          python3 .github/scripts/assistant-android-emulator-probe.py
