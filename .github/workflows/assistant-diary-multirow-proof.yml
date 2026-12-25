@@ -1,0 +1,34 @@
+name: Ассистент — synthetic multi-row diary domain proof
+on:
+  push:
+    branches: ['feature/assistant-diary-multirow-proof']
+    paths:
+      - 'shared/**'
+      - '.github/workflows/assistant-diary-multirow-proof.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    if: github.ref == 'refs/heads/feature/assistant-diary-multirow-proof'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Actual multi-row Room diary domain tests and pure typed rules
+        run: ./gradlew :shared:domain:jvmTest --tests '*AssistantDiaryRulesTest' :shared:data:jvmTest --tests '*AssistantDiaryMultirowProofTest' --console=plain
+      - name: Count exact proof tests, fail closed if none
+        run: |
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          for directory, name, n in [("shared/domain/build/test-results/jvmTest","AssistantDiaryRulesTest",2),("shared/data/build/test-results/jvmTest","AssistantDiaryMultirowProofTest",5)]:
+              files=list(pathlib.Path(directory).glob("*"+name+".xml"))
+              assert len(files)==1, "proof result absent"
+              s=ET.parse(files[0]).getroot()
+              assert int(s.attrib["tests"])==n and int(s.attrib["failures"])==0 and int(s.attrib["errors"])==0 and int(s.attrib["skipped"])==0
+              print("PASS:",n,name)
+          PY

@@ -2,6 +2,10 @@
 
 ## Где остановились
 
+### Typed diary multi-row domain proof · 25.12.2026 (отдельная изолированная ветка)
+
+[Архитектура](docs/assistant-diary-multirow-proof.md): exact completed own individual lesson + client/participation revision, fact/create only, optional behavior/next plan exact target, no overwrite, real DiaryRepository three paths in one Room transaction, validate all changed rows/outbox and dry-run rollback. Synthetic actual Room + typed rules tests pending. Remote multirow CAS/lease still required; [общая device-agnostic архитектура](docs/assistant-device-agnostic-enrollment.md), без привязки к телефону/модели, no actual enrollment/deploy.
+
 ### Typed assistant move E2E · 25.12.2026 (отдельный synthetic proof)
 
 [Архитектура](docs/assistant-typed-move-e2e-architecture.md): V14 separate default-off scope and durable intent, explicit browser actual move preview/confirm, deps stamp, enrolled synthetic mobile actual CalendarRepository.move + immutable ledger atomic, conditional reservation, typed server CAS start/version/time, canonical receipt, exact mobile ack/releases, offline/revoked conflict preserves pending, lost response restart/idempotency. Actual Ktor forms/Room/PostgreSQL exact #51812007334 successful, 4 tests zero fail/skip; full #51812007244 pending; no production enrollment/UI/scheduler/scope. This proof verified actual synthetic move, not real user operation. Recovery/upgrade/physical device/Chromium and diary multirow next.
