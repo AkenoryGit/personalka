@@ -4,7 +4,7 @@
 
 ### Selected upgraded ordinary sync + reserved row · 25.12.2026 (отдельный proof)
 
-[Архитектура](docs/assistant-single-elector-sync-architecture.md): V13 empty reservation, exact synthetic selected capability/session/device/epoch, ordinary A unaffected rows proceed, protected rows не через LWW, whole batch guard, canonical observation in actual SyncRepository page transaction, protected pending explicit unresolved, older A denied harmlessly and B wire29 unchanged. Local Room31/wire30 no change, actual ordinary sync+typed CAS proof pending CI. No production config/caller/activation; real enrollment/consent/upgrade/recovery and command execution remain.
+[Архитектура](docs/assistant-single-elector-sync-architecture.md): V13 empty reservation, exact synthetic selected capability/session/device/epoch, ordinary A unaffected rows proceed, protected rows не через LWW, whole batch guard, canonical observation in actual SyncRepository page transaction, protected pending explicit unresolved, older A denied harmlessly and B wire29 unchanged. Local Room31/wire30 no change, actual ordinary sync+typed CAS targeted #51810671251 SUCCESS, 1 exact test zero fail/skip, full #51810671079 pending. No production config/caller/activation; real enrollment/consent/upgrade/recovery and command execution remain.
 
 ### Protected canonical pull · 25.12.2026 (отдельный proof)
 
