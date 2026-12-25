@@ -1,0 +1,22 @@
+# Synthetic local Room/domain tests only; no server data or deploy.
+name: Ассистент — прицельный Room proof
+on:
+  push:
+    branches: ['test/assistant-write-proof-room']
+    paths: ['.github/workflows/assistant-write-proof-room.yml']
+permissions:
+  contents: read
+jobs:
+  room:
+    if: github.ref == 'refs/heads/test/assistant-write-proof-room'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Synthetic exact local guarded move
+        run: ./gradlew :shared:domain:jvmTest --tests '*AssistantMoveRulesTest' :shared:data:jvmTest --tests '*AssistantMoveProofTest' --console=plain --stacktrace
