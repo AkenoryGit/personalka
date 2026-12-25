@@ -79,4 +79,29 @@ class OwnerSyncFenceProof internal constructor(
             VALUES(?,?,?,?,?,?,?,?,?)""",owner,epochValue,op,session,device,digest,seq,ver,updated)
         return accepted(op,seq,ver,updated)
     }
+
+    /** Ordinary mobile proof read; returns only exact enrolled owner's single live training canonical snapshot. */
+    fun read(c:Connection,coach:Coach,session:Long,body:JsonObject):JsonObject{
+        if(coach.id!=owner)forbidden()
+        val device=body.text("device_id")
+        if(device.isBlank()||sessions[session]!=device)forbidden()
+        if(body.keys!=setOf("schema_version","device_id","capability","epoch","training_id"))bad()
+        if(body.text("capability")!="owner_cas_plan_proof_v1")forbidden()
+        val epochValue=body.text("epoch")
+        val id=body.text("training_id")
+        if(id.isBlank()||id.length>64)bad()
+        c.queryOne("SELECT pg_advisory_xact_lock(hashtext('sync'))"){}
+        if(epoch(c,coach)!=epochValue||epochValue.isBlank())forbidden()
+        val row=c.queryOne("""SELECT seq,version,updated_at,data::text FROM sync_row
+            WHERE owner=? AND entity='training' AND id=? AND deleted_at IS NULL""",owner,id){
+            listOf(it.getLong(1),it.getLong(2),it.getLong(3)) to (Json.parseToJsonElement(it.getString(4)) as JsonObject)
+        }?:return buildJsonObject{put("status","unavailable")}
+        val (stamp,data)=row
+        if(data.text("id")!=id||data.text("scope")=="CLUB"||data.text("owner")!="SELF"||
+            data.text("conductedBy")!="SELF"||data.text("status")!="PLANNED"||
+            data["groupId"] !in listOf(null,JsonNull)||data["seriesId"] !in listOf(null,JsonNull)||
+            (data["version"] as? JsonPrimitive)?.longOrNull!=stamp[1]||
+            (data["updatedAt"] as? JsonPrimitive)?.longOrNull!=stamp[2])return buildJsonObject{put("status","unavailable")}
+        return buildJsonObject{put("status","canonical");put("seq",stamp[0]);put("data",data)}
+    }
 }

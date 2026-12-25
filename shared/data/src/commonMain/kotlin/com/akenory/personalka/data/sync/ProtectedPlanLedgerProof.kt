@@ -28,6 +28,8 @@ class ProtectedPlanLedgerProof(
     class Reply internal constructor(internal val operation:String,val accepted:Boolean,val seq:Long?,
         internal val version:Long?,internal val updated:Long?)
     enum class Ack { CLEARED, PRESERVED_NEWER, CONFLICT, REPLAY, REFUSED }
+    enum class Pull { CURRENT, APPLIED, CONFLICT, AWAITING_RECEIPT, REFUSED }
+    class ConflictView internal constructor(val basePlan:String?,val localPlan:String?,val serverPlan:String?,val canonicalSeq:Long,val state:String)
     private data class Pending(val epoch:String,val seq:Long?,val base:String?,val op:String?,val request:String?,val state:String)
 
     /** Only clean synthetic initial canonical snapshot with exact full row/seq. Unknown legacy pending is not adopted. */
@@ -121,10 +123,12 @@ class ProtectedPlanLedgerProof(
             val version=r.version?:return@immediateTransaction Ack.REFUSED
             val updated=r.updated?:return@immediateTransaction Ack.REFUSED
             if(seq<=i.seq||version!=i.snapshot.n("version")||updated!=i.snapshot.n("updatedAt"))return@immediateTransaction Ack.REFUSED
+            val observed=shadow(i.id)?:return@immediateTransaction Ack.REFUSED
+            if(observed.epoch!=i.epoch||(observed.seq==seq&&observed.row!=i.snapshot))return@immediateTransaction Ack.REFUSED
             run("INSERT INTO sync_cas_receipt(operationId,entity,rowId,epoch,seq,version,updatedAt) VALUES(?,'training',?,?,?,?,?)",
                 i.operation,i.id,i.epoch,seq,version,updated)
-            run("UPDATE sync_cas_shadow SET seq=?,canonicalJson=? WHERE entity='training' AND rowId=? AND epoch=?",
-                seq,i.snapshot.toString(),i.id,i.epoch)
+            run("UPDATE sync_cas_shadow SET seq=?,canonicalJson=? WHERE entity='training' AND rowId=? AND epoch=? AND seq<=?",
+                seq,i.snapshot.toString(),i.id,i.epoch,seq)
             val actual=SyncOutbox.read(this,"training",i.id)
             val out=one("SELECT updatedAt FROM sync_outbox WHERE entity='training' AND rowId=?",i.id){it.getLong(0)}
             if(actual==i.snapshot && out==updated){
@@ -137,6 +141,79 @@ class ProtectedPlanLedgerProof(
             }
         }
     }
+
+
+    private data class Shadow(val epoch:String,val seq:Long,val row:JsonObject)
+    private suspend fun PooledConnection.shadow(id:String):Shadow?=one(
+        "SELECT epoch,seq,canonicalJson FROM sync_cas_shadow WHERE entity='training' AND rowId=?",id){
+        Shadow(it.getText(0),it.getLong(1),parse(it.getText(2)))
+    }
+    private suspend fun PooledConnection.updateShadow(id:String,epoch:String,seq:Long,row:JsonObject){
+        run("UPDATE sync_cas_shadow SET seq=?,canonicalJson=? WHERE entity='training' AND rowId=? AND epoch=?",seq,row.toString(),id,epoch)
+    }
+
+    /** Exact canonical pull proof for one existing own training. Never uses legacy LWW or clears pre-existing pending. */
+    suspend fun pull(token:String,device:String,id:String):Pull {
+        val prior=db.useWriterConnection{connection->connection.immediateTransaction{shadow(id)}}?:return Pull.REFUSED
+        val body=buildJsonObject{
+            put("schema_version",SyncRules.SCHEMA_VERSION);put("device_id",device);put("capability","owner_cas_plan_proof_v1")
+            put("epoch",prior.epoch);put("training_id",id)
+        }
+        val answer=serverCall{client.post(url().trimEnd('/')+"/api/v1/sync/cas-proof/read"){
+            bearerAuth(token);setBody(TextContent(body.toString(),ContentType.Application.Json))
+        }}
+        if(answer["status"]!=JsonPrimitive("canonical"))return Pull.REFUSED
+        val incoming=answer["data"] as? JsonObject?:return Pull.REFUSED
+        val seq=answer.n("seq")?:return Pull.REFUSED
+        if(seq<=0||incoming.text("id")!=id||incoming.n("version")==null||incoming.n("updatedAt")==null||
+            incoming["deletedAt"] !in listOf(null,JsonNull)||incoming.text("scope")=="CLUB"||
+            incoming.text("owner")!="SELF"||incoming.text("conductedBy")!="SELF"||incoming.text("status")!="PLANNED")return Pull.REFUSED
+        return db.useWriterConnection{connection->connection.immediateTransaction{
+            val old=shadow(id)?:return@immediateTransaction Pull.REFUSED
+            if(old.epoch!=prior.epoch||seq<old.seq||(seq==old.seq&&incoming!=old.row)||
+                (seq>old.seq&&((incoming.n("version")?:0L)<=(old.row.n("version")?:Long.MAX_VALUE)||
+                (incoming.n("updatedAt")?:0L)<(old.row.n("updatedAt")?:Long.MAX_VALUE))))return@immediateTransaction Pull.REFUSED
+            val p=pending(id)
+            val queued=SyncOutbox.pending(this,"training",id)
+            val local=SyncOutbox.read(this,"training",id)?:return@immediateTransaction Pull.REFUSED
+            if(p!=null||queued){
+                // If shadow advanced due an accepted-but-unacknowledged operation, replay its durable receipt first.
+                if(p==null||p.epoch!=old.epoch||!queued)return@immediateTransaction Pull.REFUSED
+                if(seq>old.seq)updateShadow(id,old.epoch,seq,incoming)
+                if(p.state=="PREPARED")return@immediateTransaction Pull.AWAITING_RECEIPT
+                if(p.state in setOf("CONFLICT","ACK_NEWER"))return@immediateTransaction Pull.CONFLICT
+                if(seq==p.seq)return@immediateTransaction Pull.CURRENT
+                run("UPDATE sync_cas_pending SET state='CONFLICT' WHERE entity='training' AND rowId=?",id)
+                return@immediateTransaction Pull.CONFLICT
+            }
+            // Only clean plan-only change in proof; no tombstone, create, arbitrary row changes or domain side effects.
+            val allowed=setOf("plan","version","updatedAt")
+            if(local.filterKeys{it !in allowed}!=incoming.filterKeys{it !in allowed})return@immediateTransaction Pull.REFUSED
+            if(local==incoming){
+                updateShadow(id,old.epoch,seq,incoming)
+                return@immediateTransaction Pull.CURRENT
+            }
+            val columns=SyncOutbox.columns(this,"training")
+            if(incoming.keys!=columns)return@immediateTransaction Pull.REFUSED
+            SyncOutbox.write(this,"training",incoming,columns)
+            if(SyncOutbox.read(this,"training",id)!=incoming)throw IllegalStateException("canonical apply mismatch")
+            // No pending existed before; only remove entries generated by this very canonical write in the same transaction.
+            SyncOutbox.forget(this,"training",id)
+            run("DELETE FROM sync_cas_pending WHERE entity='training' AND rowId=?",id)
+            updateShadow(id,old.epoch,seq,incoming)
+            Pull.APPLIED
+        }}
+    }
+
+    /** Local-only conflict summary for future explicit user resolution. Never sends private text elsewhere. */
+    suspend fun conflictView(id:String):ConflictView?=db.useWriterConnection{connection->connection.immediateTransaction{
+        val p=pending(id)?:return@immediateTransaction null
+        if(p.state !in setOf("CONFLICT","ACK_NEWER"))return@immediateTransaction null
+        val base=p.base?.let(::parse)?:return@immediateTransaction null
+        val local=SyncOutbox.read(this,"training",id)?:return@immediateTransaction null
+        val canonical=shadow(id)?:return@immediateTransaction null
+        ConflictView(base.text("plan"),local.text("plan"),canonical.row.text("plan"),canonical.seq,p.state)
+    }}
 
     /** Narrow, non-content status for test and eventual reconciliation UI. */
     suspend fun state(id:String):String?=db.useWriterConnection{connection->connection.immediateTransaction{pending(id)?.state}}

@@ -2,6 +2,10 @@
 
 ## Где остановились
 
+### Protected canonical pull · 25.12.2026 (отдельный proof)
+
+[Архитектура](docs/assistant-protected-pull-architecture.md): exact enrolled ordinary-mobile read single live own training, clean plan-only canonical apply without spurious outbox, dirty pending never overwrite, observed shadow + original base preserve conflict, PREPARED replays old receipt without shadow regression, actual two Room phones/Ktor test and reopen; no new schema or production route. Explicit reconciliation/complete protected sync/upgrade still required, no assistant write. Targeted/full CI pending.
+
 ### Локальная долговечная CAS очередь · 25.12.2026 (отдельный proof)
 
 [Архитектура](docs/assistant-mobile-ledger-architecture.md): local-only Room31 при wire30, пустая migration 30→31, synthetic first-base trigger, durable operation/receipt/shadow, file reopen exact retry after lost response, same-ms newer pending preserved, no production caller/route/activation. Actual Ktor+Room #51808246623 and full #51808246522 successful, 1,606 tests zero fail/skip, APK0.1.660, schema31 generated df8ad2b0 only. Full protected pull/conflict UI and safe upgrades remain, actual assistant write disabled.

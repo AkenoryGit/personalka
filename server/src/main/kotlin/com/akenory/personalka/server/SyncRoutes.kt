@@ -135,6 +135,18 @@ fun Route.sync(database: Database, auth: Auth, sync: Sync, fenceProof: OwnerSync
             call.respondJson(result)
         }
 
+        if (fenceProof != null) post("/sync/cas-proof/read") {
+            val token=call.bearer()
+            val body=call.receiveObject()
+            val schemaVersion=(body["schema_version"] as? JsonPrimitive)?.intOrNull
+            val result=database.tx { c ->
+                val coach=syncCoach(c,token,schemaVersion)
+                val session=token?.let{accounts.session(c,it)}?.second?:throw Errors.unauthorized()
+                fenceProof.read(c,coach,session,body)
+            }
+            call.respondJson(result)
+        }
+
         delete("/account/data") {
             val token = call.bearer() ?: throw Errors.unauthorized()
             // Стереть свои данные можно всегда — и без открытой копии, и приостановленному (право на удаление, 152-ФЗ).
