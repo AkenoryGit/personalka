@@ -1,0 +1,118 @@
+# One-time read-only production pre-release status check; must remain off main and release branches.
+name: Персоналка — read-only preflight
+on:
+  push:
+    branches: ['ops/preflight-personalka-otp-20261225']
+    paths: ['.github/workflows/personalka-readonly-preflight.yml']
+permissions:
+  contents: read
+
+jobs:
+  status:
+    if: github.ref == 'refs/heads/ops/preflight-personalka-otp-20261225'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Проверить только безопасные статусы
+        env:
+          HOST: ${{ secrets.PERSONALKA_SERVER }}
+          SSH_KEY: ${{ secrets.PERSONALKA_SSH_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$HOST" || -z "$SSH_KEY" ]]; then echo "FAIL: deployment access unavailable"; exit 1; fi
+          HOST=$(printf '%s' "$HOST" | tr -d '[:space:]')
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          (umask 077; printf '%s\n' "$SSH_KEY" | tr -d '\r' > "$tmp/deploy")
+          cat > "$tmp/preflight.sh" <<'REMOTE'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          fail() { printf 'FAIL: %s\n' "$1"; exit 1; }
+          current=$(readlink -f /opt/trener/current) || fail 'cannot resolve current release'
+          [[ "$current" == /opt/trener/releases/624 ]] || fail 'current release is not expected 624'
+          new_jar=/opt/trener/releases/624/personalka-server.jar
+          [[ -f "$new_jar" && -r "$new_jar" && -s "$new_jar" && ! -L "$new_jar" && ! -e /opt/trener/releases/624/failed ]] || fail 'new jar 624 missing or failed'
+          python3 -I - "$new_jar" <<'PYNEW' || fail 'new jar manifest mismatch'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              lines = z.read("META-INF/MANIFEST.MF").decode("utf-8").splitlines()
+          if "Implementation-Version: 0.1.624" not in lines:
+              sys.exit(1)
+          PYNEW
+          echo 'OK: current release 624; new manifest matches'
+          jar=/opt/trener/releases/617/personalka-server.jar
+          [[ -f "$jar" && -r "$jar" && -s "$jar" && ! -L "$jar" && ! -e /opt/trener/releases/617/failed ]] || fail 'expected rollback jar 617 missing or failed'
+          python3 -I - "$jar" <<'PY' || fail 'rollback jar manifest mismatch'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              lines = z.read("META-INF/MANIFEST.MF").decode("utf-8").splitlines()
+          if "Implementation-Version: 0.1.617" not in lines:
+              sys.exit(1)
+          PY
+          [[ -x /opt/trener/bin/server.sh ]] || fail 'rollback script unavailable'
+          printf 'OK: retained rollback jar 617 manifest matches; size=%s bytes\n' "$(stat -c '%s' "$jar")"
+          systemctl is-active --quiet postgresql || fail 'PostgreSQL service inactive'
+          systemctl is-active --quiet trener || fail 'Personalka service inactive'
+          health=$(curl -fsS --max-time 8 http://127.0.0.1:8090/health 2>/dev/null) || fail 'internal health failed'
+          grep -qx 'ok' <<<"$health" && grep -qx 'версия 0.1.624' <<<"$health" && grep -qx 'схема 9' <<<"$health" || fail 'internal health version/schema mismatch'
+          echo 'OK: PostgreSQL active, Personalka active, health 0.1.624 schema 9'
+          planovo=$(curl -fsS --max-time 8 -o /dev/null -w '%{http_code}' https://planovo-app.ru/health 2>/dev/null) || fail 'Planovo external health failed'
+          [[ "$planovo" == 200 ]] || fail 'Planovo external health is not 200'
+          echo 'OK: Planovo external health 200'
+          external=$(curl -fsS --max-time 8 https://trener.planovo-app.ru/health 2>/dev/null) || fail 'Personalka external health failed'
+          grep -qx 'ok' <<<"$external" && grep -qx 'версия 0.1.624' <<<"$external" && grep -qx 'схема 9' <<<"$external" || fail 'Personalka external health version/schema mismatch'
+          echo 'OK: Personalka external health 0.1.624 schema 9'
+          internal_assistant=$(curl -sS --max-time 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/assistant 2>/dev/null) || fail 'internal assistant status unavailable'
+          external_assistant=$(curl -sS --max-time 8 -o /dev/null -w '%{http_code}' https://trener.planovo-app.ru/assistant 2>/dev/null) || fail 'external assistant status unavailable'
+          [[ "$internal_assistant" == 404 && "$external_assistant" == 404 ]] || fail 'assistant endpoint unexpectedly available'
+          echo 'OK: assistant route disabled internally and externally (404)'
+          rollback_target=$(ls -1 /opt/trener/releases | sort -n | awk -v now=624 '$1 < now' | while read -r n; do
+            [ -f "/opt/trener/releases/$n/failed" ] || echo "$n"
+          done | tail -1)
+          [[ "$rollback_target" == 617 ]] || fail 'nearest eligible rollback is not 617; use exact rollback target'
+          echo 'OK: manual rollback workflow would select 617'
+          systemctl is-active --quiet trener-backup.timer || fail 'backup timer inactive'
+          systemctl is-enabled --quiet trener-backup.timer || fail 'backup timer disabled'
+          status_file=/var/lib/trener/backup-status
+          [[ -f "$status_file" && -r "$status_file" && -s "$status_file" ]] || fail 'backup status missing'
+          IFS=$'\t' read -r stamp status detail < "$status_file" || fail 'backup status malformed'
+          [[ "$status" == ok ]] || fail 'latest backup status not ok'
+          finished=$(date -d "$stamp" +%s 2>/dev/null) || fail 'backup status timestamp invalid'
+          now=$(date +%s)
+          delta=$((now-finished))
+          [[ "$delta" -ge -300 && "$delta" -le 129600 ]] || fail 'backup timestamp stale or in future'
+          if [[ "$detail" =~ (trener-[0-9]{8}-[0-9]{4}\.dump\.age),[[:space:]]+([0-9]+)[[:space:]]+байт ]]; then
+            sealed_name=${BASH_REMATCH[1]}
+            recorded_size=${BASH_REMATCH[2]}
+          else
+            fail 'backup artifact metadata missing from status'
+          fi
+          sealed="/var/backups/trener/$sealed_name"
+          [[ -f "$sealed" && -s "$sealed" && ! -L "$sealed" ]] || fail 'encrypted backup artifact missing'
+          actual_size=$(stat -c '%s' "$sealed")
+          modified=$(stat -c '%Y' "$sealed")
+          [[ "$actual_size" == "$recorded_size" && "$actual_size" -gt 0 ]] || fail 'encrypted backup size mismatch'
+          [[ "$modified" -le "$((finished+300))" && "$((now-modified))" -le 129600 && "$((now-modified))" -ge -300 ]] || fail 'encrypted backup timestamp stale or inconsistent'
+          printf 'OK: latest encrypted backup %s; status ok; file %s; %s bytes; modified %s; timer active\n' "$(date -u -d "@$finished" -Iseconds)" "$sealed_name" "$actual_size" "$(date -u -d "@$modified" -Iseconds)"
+          # Fail closed on any existing assistant variable, even a disabled one. Never print environment contents.
+          [[ -r /etc/trener/trener.env ]] || fail 'service environment file unavailable'
+          if grep -q 'TRENER_ASSISTANT_' /etc/trener/trener.env; then fail 'unexpected assistant variable in service environment file'; else [[ $? == 1 ]] || fail 'cannot inspect service environment file'; fi
+          unit=$(systemctl cat trener) || fail 'cannot inspect service unit'
+          [[ "$unit" != *TRENER_ASSISTANT_* ]] || fail 'unexpected assistant variable in unit or drop-in'
+          files=$(systemctl show trener -p EnvironmentFiles --value) || fail 'cannot inspect effective environment file list'
+          case "$files" in '/etc/trener/trener.env'|'/etc/trener/trener.env (ignore_errors=no)') ;; *) fail 'unexpected environment file list';; esac
+          effective=$(systemctl show trener -p Environment --value) || fail 'cannot inspect effective service environment'
+          [[ "$effective" != *TRENER_ASSISTANT_* ]] || fail 'unexpected assistant variable in effective systemd environment'
+          pid=$(systemctl show trener -p MainPID --value) || fail 'cannot inspect current process'
+          [[ "$pid" =~ ^[1-9][0-9]*$ && -r "/proc/$pid/environ" ]] || fail 'current process environment unavailable'
+          if grep -zq '^TRENER_ASSISTANT_' "/proc/$pid/environ"; then fail 'unexpected assistant variable in current process'; else [[ $? == 1 ]] || fail 'cannot inspect current process flags'; fi
+          echo 'OK: no assistant integration variables in configured or running service'
+          echo 'PASS: read-only production preflight'
+          REMOTE
+          bash -n "$tmp/preflight.sh"
+          chmod 600 "$tmp/deploy"
+          if ! ssh -i "$tmp/deploy" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$tmp/known_hosts" -o ConnectTimeout=20 -o LogLevel=ERROR "root@$HOST" 'bash -s' < "$tmp/preflight.sh" 2>/dev/null; then
+            echo "FAIL: read-only production status check did not pass"
+            exit 1
+          fi
