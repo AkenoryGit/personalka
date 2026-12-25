@@ -60,7 +60,14 @@ def passed(name):
     print("PASS:",name,flush=True)
 
 # Actual Android Activity (offline synthetic local profile, no account or user data).
-wait_label("Начать на телефоне")
+# Fixture may have a cached public release notice. Never download or replace the exact APK under test.
+try:
+    wait_label("Начать на телефоне",12)
+except AssertionError:
+    nodes=dump()
+    if any(any(label.startswith("Есть новая версия ") for label in labels(n)) for n in nodes):
+        tap_label("Позже")
+    wait_label("Начать на телефоне",60)
 passed("actual Android first-run UI launched")
 tap_label("Начать на телефоне")
 wait_label("Как вас зовут?")

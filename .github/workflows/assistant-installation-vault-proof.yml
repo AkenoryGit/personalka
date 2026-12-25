@@ -71,6 +71,10 @@ jobs:
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
           test "$(adb shell getprop ro.kernel.qemu | tr -d "\r")" = 1
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          test "$(adb shell settings get global airplane_mode_on | tr -d "\r")" = 1
           adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
           adb install -r androidApp/build/outputs/apk/androidTest/debug/androidApp-debug-androidTest.apk
           run_vault_test() {
