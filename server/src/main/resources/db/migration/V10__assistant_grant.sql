@@ -9,7 +9,7 @@ CREATE TABLE assistant_device_session (
     coach_id TEXT PRIMARY KEY REFERENCES assistant_grant(coach_id) ON DELETE CASCADE,
     token_hash BYTEA NOT NULL UNIQUE CHECK (octet_length(token_hash) = 32),
     issued_at TIMESTAMPTZ NOT NULL,
-    expires_at TIMESTAMPTZ NOT NULL CHECK (expires_at > issued_at AND expires_at <= issued_at + interval '30 days')
+    expires_at TIMESTAMPTZ NOT NULL CHECK (expires_at > issued_at AND expires_at <= issued_at + interval '720 hours')
 );
 CREATE TABLE assistant_grant_audit (
     id BIGSERIAL PRIMARY KEY,

@@ -193,6 +193,7 @@ fun Route.assistantSite(database: Database, auth: Auth, access: AssistantAccess,
     val sessions = AssistantSessions(now)
     val loginLimit = RateLimit(5, now) // independent global limit, not shared with application login
     val readLimit = RateLimit(30, now)
+    val deviceLogoutLimit = RateLimit(10, now)
     val accounts = auth.accounts
     val otp = if (access.mode != AssistantMode.KEY) AssistantOtp(now) else null
     val durable = if (access.mode == AssistantMode.DURABLE_OTP) AssistantGrants(access, now) else null
@@ -205,9 +206,14 @@ fun Route.assistantSite(database: Database, auth: Auth, access: AssistantAccess,
         call.privateAssistantHeaders()
         val deviceKey = call.request.cookies[AssistantGrants.COOKIE]
         val csrf = if (durable == null) sessions.csrf(call.request.cookies[AssistantSessions.COOKIE])
-            else database.assistantRead { durable.csrf(it, accounts, deviceKey) }
+            else if (deviceKey == null || !AssistantAccess.KEY.matches(deviceKey)) null
+            else {
+                // Bound invalid but syntactically well-formed credentials before opening a database connection.
+                if (!readLimit.allow("read")) return@get call.respond(HttpStatusCode.TooManyRequests)
+                database.assistantRead { durable.csrf(it, accounts, deviceKey) }
+            }
         if (csrf == null) return@get call.loginPrompt()
-        if (!readLimit.allow("read")) return@get call.respond(HttpStatusCode.TooManyRequests)
+        if (durable == null && !readLimit.allow("read")) return@get call.respond(HttpStatusCode.TooManyRequests)
         // Deliberately reject all other selectors. No coach_id, client_id or arbitrary queries are accepted.
         if (call.request.queryParameters.names().any { it != "from" && it != "to" } ||
             call.request.queryParameters.names().any { call.request.queryParameters.getAll(it)?.size != 1 }) {
@@ -254,7 +260,13 @@ fun Route.assistantSite(database: Database, auth: Auth, access: AssistantAccess,
         if (form == null || form.names() != setOf("csrf")) return@post call.respond(HttpStatusCode.Forbidden)
         val csrf = form.getAll("csrf")?.singleOrNull()
         val closed = if (durable == null) sessions.close(call.request.cookies[AssistantSessions.COOKIE], csrf)
-            else database.tx { durable.close(it, accounts, call.request.cookies[AssistantGrants.COOKIE], csrf) }
+            else {
+                val key = call.request.cookies[AssistantGrants.COOKIE]
+                if (key == null || csrf == null || !AssistantAccess.KEY.matches(key) || !AssistantAccess.KEY.matches(csrf))
+                    return@post call.respond(HttpStatusCode.Forbidden)
+                if (!deviceLogoutLimit.allow("logout")) return@post call.respond(HttpStatusCode.TooManyRequests)
+                database.tx { durable.close(it, accounts, key, csrf) }
+            }
         if (!closed) return@post call.respond(HttpStatusCode.Forbidden)
         if (durable == null) call.response.header(HttpHeaders.SetCookie, AssistantSessions.COOKIE + "=; Max-Age=0; Path=/assistant; HttpOnly; Secure; SameSite=Strict")
         else call.clearAssistantDeviceCookie()
