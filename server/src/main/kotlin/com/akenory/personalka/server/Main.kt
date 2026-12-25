@@ -31,6 +31,7 @@ fun Application.trener(
     syncFenceProof: OwnerSyncFenceProof? = null,
     assistantTypedMove: AssistantTypedMoveStage? = null,
     assistantDiaryWire: AssistantDiaryWireStage? = null,
+    assistantEnrollmentProof: AssistantEnrollmentRequestProof? = null,
 ) {
     install(CallLogging) {
         // Токен кабинета в журнал не попадает (6.2): ссылка — как пароль.
@@ -41,6 +42,7 @@ fun Application.trener(
     routing {
         health(version, database)
         auth(database, auth)
+        assistantEnrollmentProof?.let { assistantEnrollmentRequest(database, auth, sync.now, it) }
         sync(database, auth, sync, syncFenceProof)
         cabinets(database, auth, cabinets, limit)
         admin(database, auth)

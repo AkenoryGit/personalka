@@ -58,6 +58,13 @@ class AccountApi(private val client: HttpClient, private val baseUrl: suspend ()
 
     suspend fun me(token: String): JsonObject = call { client.get(url("/me")) { bearerAuth(token) } }
 
+    suspend fun assistantEnrollment(token: String, action: String? = null): JsonObject =
+        if (action == null) call { client.get(url("/assistant-enrollment-proof")) { bearerAuth(token) } }
+        else {
+            require(action == "request" || action == "cancel")
+            call { client.post(url("/assistant-enrollment-proof/$action")) { bearerAuth(token) } }
+        }
+
     suspend fun logout(token: String) {
         call { client.post(url("/auth/logout")) { bearerAuth(token) } }
     }

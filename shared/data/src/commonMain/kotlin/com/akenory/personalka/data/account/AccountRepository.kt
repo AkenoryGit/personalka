@@ -80,6 +80,8 @@ sealed interface AccountResult {
  * @param coachId id тренера в телефоне: регистрация отдаёт его серверу, синхронизация (2.9–2.10) найдёт данные по нему.
  * @param device имя телефона для списка устройств: «Samsung SM-F976B».
  */
+data class AssistantEnrollmentStatus(val pending: Boolean, val activeSessions: Int)
+
 class AccountRepository(
     private val api: AccountApi,
     private val tokens: TokenStore,
@@ -91,6 +93,23 @@ class AccountRepository(
 
     /** Вошедший аккаунт или `null`. */
     val account: StateFlow<Account?> = _account.asStateFlow()
+
+    /** Separate request-only pilot; absence, connection trouble or server refusal does not change ordinary sign-in. */
+    suspend fun assistantEnrollment(action: String? = null): AssistantEnrollmentStatus? {
+        val token = tokens.read() ?: return null
+        if (_account.value?.admin != true) return null
+        return try {
+            val result = api.assistantEnrollment(token, action)
+            if (tokens.read() != token || _account.value?.admin != true) return null
+            val state = result.string("state")
+            val count = (result["active_sessions"] as? JsonPrimitive)?.longOrNull ?: return null
+            if (state !in setOf("pending", "not_requested") || count !in 0..Int.MAX_VALUE.toLong() ||
+                (result["execution_enabled"] as? JsonPrimitive)?.booleanOrNull != false) null
+            else AssistantEnrollmentStatus(state == "pending", count.toInt())
+        } catch (e: AccountException) {
+            null
+        }
+    }
 
     suspend fun register(name: String, email: String, password: String): AccountResult {
         val cleanName = AccountRules.name(name) ?: return failed(AccountFormat.NAME_EMPTY)

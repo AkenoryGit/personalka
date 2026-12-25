@@ -3594,3 +3594,7 @@
 
 - ~~**Сетка ставок клуба**~~ — закрыт 25.10.2026: Дмитрий прислал «Мотивацию тренеров», она встроена на шаге 3.6б.
 - ~~**СПТ в приложении (шаг 3.4)**~~ — закрыт 25.10.2026: Дмитрий согласился, сделано на шаге 3.7а.
+
+
+### Assistant enrollment request and multi-device proof (isolated)
+Request-only shared settings and server route; no execution grant or fence. Device-independent future lease and multi-device test matrix in docs/assistant-multidevice-acceptance.md. CI pending. No production changes.
