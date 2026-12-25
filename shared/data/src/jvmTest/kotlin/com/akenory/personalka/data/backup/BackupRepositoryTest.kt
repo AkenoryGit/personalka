@@ -1,6 +1,8 @@
 package com.akenory.personalka.data.backup
 
 import androidx.room3.useReaderConnection
+import androidx.room3.useWriterConnection
+import androidx.room3.immediateTransaction
 import com.akenory.personalka.data.calendar.CalendarRepository
 import com.akenory.personalka.data.clients.ClientRepository
 import com.akenory.personalka.data.db.PersonalkaDatabase
@@ -221,4 +223,18 @@ class BackupRepositoryTest {
     }
 
     private fun hex(bytes: ByteArray) = bytes.joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }
+    @Test fun protectedModeRefusesRestoreWithoutReplacingLocalRowsOrOutbox()=runBlocking{
+        fill();backup.setEncrypt(false)
+        val ready=assertIs<BackupRead.Ready>(backup.read(assertNotNull(backup.create()).bytes))
+        ClientRepository(db){millis++}.create(ClientDraft("Fixture","Later"))
+        val before=db.clientDao().observeAllClients().first().map{it.id}.toSet()
+        val pending=db.syncDao().pending()
+        db.useWriterConnection{connection->connection.immediateTransaction{
+            usePrepared("INSERT INTO sync_cas_mode(id,epoch) VALUES('owner','fixture-runtime')"){it.step()}
+        }}
+        assertFalse(backup.restore(ready))
+        assertEquals(before,db.clientDao().observeAllClients().first().map{it.id}.toSet())
+        assertEquals(pending,db.syncDao().pending())
+    }
+
 }

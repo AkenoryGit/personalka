@@ -44,7 +44,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import pathlib, xml.etree.ElementTree as ET
-          for name,n in [("AssistantTypedMoveE2EProofTest",6),("AssistantDiaryAtomicCasProofTest",9),("AssistantDiaryBrowserProofTest",2),("AssistantServerClockMultideviceProofTest",1),("AssistantOwnerReviewProofTest",1),("AssistantInstallationBindingProofTest",1)]:
+          for name,n in [("AssistantTypedMoveE2EProofTest",7),("AssistantDiaryAtomicCasProofTest",9),("AssistantDiaryBrowserProofTest",2),("AssistantServerClockMultideviceProofTest",1),("AssistantOwnerReviewProofTest",1),("AssistantInstallationBindingProofTest",1)]:
               files=list(pathlib.Path("server/build/test-results/test").glob("*"+name+".xml"))
               assert len(files)==1, "proof result absent"
               s=ET.parse(files[0]).getroot()

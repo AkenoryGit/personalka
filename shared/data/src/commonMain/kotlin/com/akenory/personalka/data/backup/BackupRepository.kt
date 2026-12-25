@@ -423,6 +423,11 @@ class BackupRepository(
     private suspend fun replaceAll(data: BackupData) {
         db.useWriterConnection { connection ->
             connection.immediateTransaction {
+                // Refuse backup replacement atomically if any protected mode/receipt recovery is present.
+                // Ordinary unarmed users have empty local proof tables and follow the existing restore path.
+                val protected = usePrepared("SELECT count(*) FROM sync_cas_mode"){s->s.step();s.getLong(0)}
+                val pendingProtected = usePrepared("SELECT count(*) FROM sync_cas_pending"){s->s.step();s.getLong(0)}
+                check(protected==0L&&pendingProtected==0L){"Нужно завершить восстановление защищённых изменений"}
                 val names = usePrepared(TABLES) { s -> buildList { while (s.step()) add(s.getText(0)) } }
                 val columnsOf = names.associateWith { table ->
                     usePrepared("PRAGMA table_info(`$table`)") { s -> buildSet { while (s.step()) add(s.getText(1)) } }

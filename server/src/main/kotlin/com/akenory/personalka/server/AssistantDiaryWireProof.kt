@@ -25,7 +25,7 @@ import kotlinx.html.*
 import kotlinx.datetime.LocalDate
 
 /** Synthetic only; fixture seeds already approved command, no browser/production enrollment or actual scope UI. */
-class AssistantDiaryWireStage internal constructor(internal val sessionId:Long,internal val deviceId:String,internal val epoch:String,key:ByteArray=ByteArray(32).also{SecureRandom().nextBytes(it)},internal val canonicalClockProof:Boolean=false,internal val lease:AssistantInstallationLeaseProof?=null) {
+class AssistantDiaryWireStage internal constructor(internal val sessionId:Long,internal val deviceId:String,internal val epoch:String,key:ByteArray=ByteArray(32).also{SecureRandom().nextBytes(it)},internal val canonicalClockProof:Boolean=false,internal val lease:AssistantInstallationLeaseProof?=null,internal val runtimePriming:Boolean=false) {
     internal val payloadKey=key.copyOf().also{require(it.size==32)}
 }
 
@@ -79,7 +79,7 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
         token!=null&&device==stage.deviceId&&epoch==stage.epoch&&cap==DIARY_CAP&&fence(c)&&grants.eligible(c,auth.accounts)!=null&&
             c.queryOne("SELECT coach_id FROM coach_session WHERE id=? AND token_hash=? AND expires_at>now()",
                 stage.sessionId,Accounts.tokenHash(token)){it.getString(1)}==access.coachId&&
-            (stage.lease==null||auth.accounts.byId(c,access.coachId)?.let{stage.lease.live(c,it,stage.sessionId,credential)}==true)
+            (if(stage.runtimePriming) auth.accounts.byId(c,access.coachId)?.let{stage.lease?.runtimeLive(c,it,stage.sessionId,credential,stage.deviceId)}==true else stage.lease==null||auth.accounts.byId(c,access.coachId)?.let{stage.lease.live(c,it,stage.sessionId,credential)}==true)
 
     private val selections=LinkedHashMap<String,DiaryBrowserSelection>()
     private val browserPreviews=LinkedHashMap<String,DiaryBrowserPreview>()
@@ -292,6 +292,13 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
             access.coachId,stage.epoch,ref.entity,ref.id,row.r.commandId)
         mark(c,row,"RESERVED");return dState("RESERVED")
     }
+    private fun basis(c:Connection,row:Stored,rev:Long?,credential:AssistantInstallationLeaseProof.Credential?):JsonObject?{
+        if(!stage.runtimePriming||row.state!="RESERVED"||invalid(c,row,rev)!=null||!row.r.refs().all{reserved(c,row,it)}||ownedLease(c,row,credential)==null)return null
+        val bases=readBases(c,row.r,row.seqs)?:return null
+        return buildJsonObject{put("bases",buildJsonArray{for(b in bases)addJsonObject{
+            put("entity",b.ref.entity);put("id",b.ref.id);put("seq",b.seq);put("data",b.row)
+        }})}
+    }
     private fun payload(row:Stored)=buildJsonObject{
         val r=row.r;val target=r.target
         put("command_id",r.commandId);put("epoch",row.epoch);put("state",row.state);put("local_coach_id",r.localCoachId)
@@ -386,6 +393,7 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
         if(!bound(row))return null
         return when(action){
             "reserve"->reserve(c,row,rev,credential)
+            "basis"->basis(c,row,rev,credential)
             "refuse"->{if(row.state in listOf("QUEUED","RESERVED")){mark(c,row,"CONFLICT");dState("CONFLICT")}else dState(row.state)}
             "commit"->commit(c,row,rev,body["rows"] as? JsonArray?:return null,credential)
             "ack"->ack(c,row,body["rows"] as? JsonArray?:return null,credential)
@@ -506,7 +514,7 @@ internal fun Route.assistantDiaryWireProof(database:Database,auth:Auth,access:As
         }}
     }
 
-    for(action in listOf("poll","reserve","refuse","commit","ack"))post("$DIARY_MOBILE/$action"){
+    for(action in listOf("poll","reserve","refuse","commit","ack")+(if(stage.runtimePriming)listOf("basis")else emptyList()))post("$DIARY_MOBILE/$action"){
         if(!limits.allow("diary-"+action))return@post call.respond(HttpStatusCode.TooManyRequests)
         val body=call.receiveObject()
         val keys=setOf("device_id","epoch","capability")+(if(action=="poll")emptySet() else setOf("command_id"))+

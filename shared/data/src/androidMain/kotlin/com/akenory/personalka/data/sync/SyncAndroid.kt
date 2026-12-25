@@ -2,6 +2,9 @@ package com.akenory.personalka.data.sync
 
 import android.content.Context
 import com.akenory.personalka.data.account.AccountApi
+import com.akenory.personalka.data.account.AccountRepository
+import com.akenory.personalka.data.assistant.AssistantWorkerLifecycle
+import com.akenory.personalka.data.calendar.CalendarRepository
 import com.akenory.personalka.data.account.KeystoreTokens
 import com.akenory.personalka.data.account.serverClient
 import com.akenory.personalka.data.db.PersonalkaDatabase
@@ -19,6 +22,13 @@ fun androidSync(
     owner: () -> String?,
     serverUrl: suspend () -> String?,
 ): SyncRepository {
-    val api = SyncApi(serverClient()) { serverUrl()?.takeIf { it.isNotBlank() } ?: AccountApi.DEFAULT_URL }
-    return SyncRepository(database, api, KeystoreTokens(context), prefs, owner, clock = System::currentTimeMillis)
+    val url:suspend ()->String={serverUrl()?.takeIf{it.isNotBlank()}?:AccountApi.DEFAULT_URL}
+    val ledger=ProtectedPlanLedgerProof(database,serverClient(redirects=false),canonicalClockProof=true,url=url)
+    val api=SyncApi(serverClient(),{ledger.armedEpoch()?.let{epoch->prefs.string(SyncRepository.DEVICE)?.let{ProtectedSyncHeaders(it,epoch)}}},url)
+    return SyncRepository(database, api, KeystoreTokens(context), prefs, owner, protectedProof=ledger, clock = System::currentTimeMillis)
 }
+
+/** Foreground worker only; without an exact bound vault and server admission, no execution. */
+fun androidAssistantWorker(account:AccountRepository,database:PersonalkaDatabase,calendar:CalendarRepository,sync:SyncRepository)=
+    AssistantWorkerLifecycle(account,database,calendar,sync,requireNotNull(sync.assistantLedger()),ProtectedDiaryLedgerProof(database,true),
+        serverClient(redirects=false),System::currentTimeMillis)

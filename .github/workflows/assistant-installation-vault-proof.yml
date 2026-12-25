@@ -7,6 +7,10 @@ on:
       - '.github/scripts/assistant-android-emulator-probe.py'
       - 'shared/data/src/**/assistant/*InstallationVault*'
       - 'shared/data/src/**/account/Account*.kt'
+      - 'shared/data/src/**/sync/*Sync*.kt'
+      - 'shared/data/src/commonMain/kotlin/com/akenory/personalka/data/assistant/AssistantWorkerLifecycle.kt'
+      - 'shared/ui/src/iosMain/**'
+      - 'androidApp/src/main/kotlin/**/MainActivity.kt'
       - 'shared/data/src/commonMain/kotlin/com/akenory/personalka/data/assistant/AssistantInstallationStore.kt'
       - 'shared/data/src/commonTest/kotlin/com/akenory/personalka/data/assistant/AssistantInstallationStoreTest.kt'
       - 'androidApp/src/androidTest/**'
@@ -104,4 +108,4 @@ jobs:
           java-version: 21
       - uses: gradle/actions/setup-gradle@v6
       - name: Compile device-only Keychain vault without signing or release secrets
-        run: ./gradlew :shared:data:compileKotlinIosSimulatorArm64 --console=plain
+        run: ./gradlew :shared:data:compileKotlinIosSimulatorArm64 :shared:ui:compileKotlinIosSimulatorArm64 --console=plain

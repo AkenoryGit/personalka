@@ -53,6 +53,37 @@ class ProtectedPlanLedgerProof(
         }
     }
 
+    /** After exact server admission, arm ordinary sync locally without a row shadow. Existing pending data prevents first arm.
+     * Same epoch survives process restart; no replacement or clear is available from the worker. */
+    suspend fun arm(epoch:String):Boolean=db.useWriterConnection{connection->connection.immediateTransaction{
+        if(!epoch.matches(Regex("[A-Za-z0-9_-]{1,128}")))return@immediateTransaction false
+        val current=one("SELECT epoch FROM sync_cas_mode WHERE id='owner'"){it.getText(0)}
+        if(current!=null)return@immediateTransaction current==epoch
+        if(one("SELECT COUNT(*) FROM sync_outbox"){it.getLong(0)}!=0L||
+            one("SELECT COUNT(*) FROM sync_cas_pending"){it.getLong(0)}!=0L)return@immediateTransaction false
+        run("INSERT INTO sync_cas_mode(id,epoch) VALUES('owner',?)",epoch);true
+    }}
+    suspend fun armedEpoch():String?=db.useWriterConnection{connection->connection.immediateTransaction{
+        one("SELECT epoch FROM sync_cas_mode WHERE id='owner'"){it.getText(0)}
+    }}
+    /** Exact canonical basis obtained after server reservation; atomically reject any newer local changes. */
+    internal suspend fun primeReserved(id:String,seq:Long,epoch:String,canonical:JsonObject):Boolean=db.useWriterConnection{connection->connection.immediateTransaction{
+        if(seq<=0||one("SELECT epoch FROM sync_cas_mode WHERE id='owner'"){it.getText(0)}!=epoch||
+            one("SELECT COUNT(*) FROM sync_outbox"){it.getLong(0)}!=0L||pending(id)!=null||
+            SyncOutbox.read(this,"training",id)!=canonical)return@immediateTransaction false
+        val old=shadow(id)
+        if(old!=null)return@immediateTransaction old.epoch==epoch&&old.seq==seq&&old.row==canonical
+        run("INSERT INTO sync_cas_shadow(entity,rowId,epoch,seq,canonicalJson) VALUES('training',?,?,?,?)",id,epoch,seq,canonical.toString())
+        for((event,key) in listOf("INSERT" to "NEW.id","UPDATE" to "NEW.id","DELETE" to "OLD.id")){
+            run("""CREATE TRIGGER IF NOT EXISTS proof_cas_training_${event.lowercase()} AFTER $event ON training BEGIN
+                INSERT INTO sync_cas_pending(entity,rowId,epoch,baseSeq,baseJson,operationId,requestJson,state)
+                SELECT 'training',$key,m.epoch,s.seq,s.canonicalJson,NULL,NULL,'PENDING'
+                FROM sync_cas_mode m JOIN sync_cas_shadow s ON s.entity='training' AND s.rowId=$key AND s.epoch=m.epoch
+                WHERE m.id='owner' AND NOT EXISTS(SELECT 1 FROM sync_cas_pending WHERE entity='training' AND rowId=$key);
+                END""")
+        };true
+    }}
+
     private suspend fun PooledConnection.pending(id:String):Pending?=one(
         "SELECT epoch,baseSeq,baseJson,operationId,requestJson,state FROM sync_cas_pending WHERE entity='training' AND rowId=?",id){
         Pending(it.getText(0),if(it.getColumnType(1)==SQLITE_DATA_NULL) null else it.getLong(1),if(it.getColumnType(2)==SQLITE_DATA_NULL)null else it.getText(2),

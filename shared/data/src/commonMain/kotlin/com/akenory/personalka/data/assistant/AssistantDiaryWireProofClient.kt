@@ -21,7 +21,7 @@ import kotlinx.serialization.json.*
 class AssistantDiaryWireProofClient(
     private val db:PersonalkaDatabase,private val calendar:CalendarRepository,private val sync:SyncRepository,
     private val ledger:ProtectedDiaryLedgerProof,private val http:HttpClient,private val url:suspend ()->String,private val clock:()->Long,
-    private val beforeCommit:suspend ()->Unit={},private val afterCommit:suspend ()->Unit={},private val canonicalClockProof:Boolean=false,private val installation:AssistantMobileCredential?=null,
+    private val beforeCommit:suspend ()->Unit={},private val afterCommit:suspend ()->Unit={},private val canonicalClockProof:Boolean=false,private val installation:AssistantMobileCredential?=null,private val runtimePriming:Boolean=false,private val admissionValid:()->Boolean={true},
 ){
     data class Outcome(val commandId:String,val state:String)
     private data class Command(val r:AssistantDiaryRequest,val epoch:String,val state:String,val seqs:Map<DiaryRowRef,Long>)
@@ -37,6 +37,7 @@ class AssistantDiaryWireProofClient(
     private fun JsonObject.text(name:String)=optionalText(name)?:malformed()
     private fun JsonObject.long(name:String)=(this[name] as? JsonPrimitive)?.takeUnless{it.isString}?.longOrNull?:malformed()
     private suspend fun call(token:String,device:String,epoch:String,path:String,extra:Map<String,JsonElement> = emptyMap()):JsonObject{
+        if(!admissionValid())throw AccountException(AccountException.UNAUTHORIZED,"Подключение изменилось")
         val body=JsonObject(mapOf("device_id" to JsonPrimitive(device),"epoch" to JsonPrimitive(epoch),"capability" to JsonPrimitive("assistant_diary_wire_proof_v1"))+extra)
         return serverCall{http.post(url().trimEnd('/')+"/api/v1/assistant/diary-wire-proof/"+path){
             bearerAuth(token);installation?.let{header("X-Personalka-Installation",it.installation);header("X-Personalka-Installation-Secret",it.secret)};setBody(TextContent(body.toString(),ContentType.Application.Json))
@@ -104,6 +105,19 @@ class AssistantDiaryWireProofClient(
                 if(engine.preview(r) !is AssistantDiaryLocalResult.Ready)return@exclusiveProtectedProof refuse(token,device,c)
                 val rs=call(token,device,epoch,"reserve",command(c)).text("state")
                 if(rs!="RESERVED")return@exclusiveProtectedProof Outcome(r.commandId,rs)
+                if(runtimePriming){
+                    val result=call(token,device,epoch,"basis",command(c))
+                    val raw=result["bases"]as? JsonArray?:malformed()
+                    if(result.keys!=setOf("bases")||raw.size!=c.seqs.size)malformed()
+                    val bases=raw.map{entry->
+                        val b=entry as? JsonObject?:malformed()
+                        if(b.keys!=setOf("entity","id","seq","data"))malformed()
+                        DiaryCanonicalBase(DiaryRowRef(b.text("entity"),b.text("id")),b.long("seq"),b["data"]as? JsonObject?:malformed())
+                    }
+                    if(bases.associate{it.ref to it.seq}!=c.seqs||!ledger.primeReserved(epoch,bases))
+                        return@exclusiveProtectedProof refuse(token,device,c)
+                }
+                if(!admissionValid())return@exclusiveProtectedProof Outcome(r.commandId,"PROTECTED_PENDING")
                 try{
                     bundle=db.withWriteTransaction{
                         if(engine.applyConfirmed(r) !is AssistantDiaryLocalResult.Applied)throw Rollback()

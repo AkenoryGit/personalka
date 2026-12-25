@@ -132,6 +132,21 @@ class AssistantInstallationBindingProof(private val owner:String) {
         c.update("UPDATE assistant_enrollment_request SET bound_at=now() WHERE coach_id=? AND session_id=? AND request_id=?::uuid",owner,session,request)
         return true
     }
+    /** Synthetic single-session runtime admission; never creates a fence, grant or lease. A second live session
+     * only denies worker admission. Ordinary session/login/sync are unchanged by this method. */
+    fun workerPermit(c:Connection,session:Long,request:String,deviceId:String,credential:AssistantInstallationLeaseProof.Credential):String?{
+        if(!uuid.matches(request)||!uuid.matches(credential.installation)||!secret.matches(credential.secret)||!device.matches(deviceId))return null
+        lock(c)
+        if(activeSessions(c)!=listOf(session))return null
+        val row=reportRow(c,session)?:return null
+        val installation=install(c,credential.installation)?:return null
+        if(!row.bound||row.request!=request||row.id!=credential.installation||row.device!=deviceId||
+            installation.revoked||installation.session!=session||installation.request!=request||installation.device!=deviceId||
+            !equal(installation.hash,hash(credential.secret)))return null
+        val outstanding=c.queryOne("SELECT installation_id FROM assistant_execution_lease_proof WHERE coach_id=? AND NOT acknowledged",owner){it.getString(1)}
+        if(outstanding!=null&&outstanding!=credential.installation)return null
+        return c.queryOne("SELECT epoch FROM owner_sync_fence WHERE coach_id=?",owner){it.getString(1)}?.takeIf{it.matches(Regex("[A-Za-z0-9_-]{1,128}"))}
+    }
     fun revoke(c:Connection,request:String):Boolean{
         if(!uuid.matches(request))return false
         lock(c)

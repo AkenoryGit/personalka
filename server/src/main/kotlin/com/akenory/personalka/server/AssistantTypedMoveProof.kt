@@ -21,7 +21,7 @@ import java.util.Base64
 import java.util.UUID
 
 /** Explicit synthetic route injection only. Main production never enables a write stage. */
-class AssistantTypedMoveStage internal constructor(internal val sessionId:Long,internal val deviceId:String,internal val epoch:String,internal val canonicalClockProof:Boolean=false,internal val lease:AssistantInstallationLeaseProof?=null)
+class AssistantTypedMoveStage internal constructor(internal val sessionId:Long,internal val deviceId:String,internal val epoch:String,internal val canonicalClockProof:Boolean=false,internal val lease:AssistantInstallationLeaseProof?=null,internal val runtimePriming:Boolean=false)
 
 private const val WRITE_ROOT="/assistant/move-write-proof"
 private const val WRITE_MOBILE="/api/v1/assistant/move-write-proof"
@@ -61,7 +61,7 @@ private class MoveWriteStore(
         if(grants.eligible(c,auth.accounts)==null)return false
         return c.queryOne("SELECT coach_id FROM coach_session WHERE id=? AND token_hash=? AND expires_at>now()",
             stage.sessionId,Accounts.tokenHash(token)){it.getString(1)}==access.coachId &&
-            (stage.lease==null||auth.accounts.byId(c,access.coachId)?.let{stage.lease.live(c,it,stage.sessionId,credential)}==true)
+            (if(stage.runtimePriming) auth.accounts.byId(c,access.coachId)?.let{stage.lease?.runtimeLive(c,it,stage.sessionId,credential,stage.deviceId)}==true else stage.lease==null||auth.accounts.byId(c,access.coachId)?.let{stage.lease.live(c,it,stage.sessionId,credential)}==true)
     }
     fun deps(c:Connection):String{
         val pair=c.queryOne("SELECT COALESCE(max(seq),0),count(*) FROM sync_row WHERE owner IN (?,?)",access.coachId,Sync.CLUB){
@@ -142,6 +142,12 @@ private class MoveWriteStore(
         c.update("INSERT INTO owner_sync_reserved_row(coach_id,epoch,entity,row_id,command_id) VALUES(?,?,'training',?,?)",
             access.coachId,stage.epoch,row.r.trainingId,row.r.commandId)
         mark(c,row,"RESERVED");return "RESERVED"
+    }
+    fun basis(c:Connection,row:WriteIntent,rev:Long?,credential:AssistantInstallationLeaseProof.Credential?):JsonObject?{
+        if(!stage.runtimePriming||row.state!="RESERVED"||invalid(c,row,rev)!=null||!reserved(c,row)||ownedLease(c,row,credential)==null)return null
+        val data=c.queryOne("SELECT data::text FROM sync_row WHERE owner=? AND entity='training' AND id=? AND seq=? AND deleted_at IS NULL",
+            access.coachId,row.r.trainingId,row.sourceSeq){Json.parseToJsonElement(it.getString(1)).jsonObject}?:return null
+        return buildJsonObject{put("seq",row.sourceSeq);put("data",data)}
     }
     fun receipt(row:WriteIntent)=buildJsonObject{
         put("state",row.state);row.seq?.let{put("seq",it)};row.version?.let{put("version",it)};row.updated?.let{put("updated_at",it)}
@@ -284,7 +290,7 @@ internal fun Route.assistantTypedMoveProof(database:Database,auth:Auth,access:As
         }?:return@post call.denied()
         call.respondJson(result)
     }
-    for(action in listOf("reserve","refuse","commit","ack"))post("$WRITE_MOBILE/$action"){
+    for(action in listOf("reserve","refuse","commit","ack")+(if(stage.runtimePriming)listOf("basis")else emptyList()))post("$WRITE_MOBILE/$action"){
         if(!limits.allow("write-"+action))return@post call.respond(HttpStatusCode.TooManyRequests)
         val f=call.receiveObject()
         val keys=setOf("device_id","epoch","capability","command_id")+when(action){"commit"->setOf("version","updated_at");"ack"->setOf("seq");"refuse"->setOf("reason");else->emptySet()}
@@ -298,6 +304,7 @@ internal fun Route.assistantTypedMoveProof(database:Database,auth:Auth,access:As
             if(!store.bound(row))return@tx null
             when(action){
                 "reserve"->writeState(store.reserve(c,row,rev,call.installationProofCredential()))
+                "basis"->store.basis(c,row,rev,call.installationProofCredential())
                 "refuse"->{
                     if(f.wText("reason")!="LOCAL_PENDING"&&!AssistantMoveRefusal.entries.any{it.name==f.wText("reason")})return@tx null
                     if(row.state in listOf("QUEUED","RESERVED")){store.mark(c,row,"CONFLICT");writeState("CONFLICT")}else writeState(row.state)

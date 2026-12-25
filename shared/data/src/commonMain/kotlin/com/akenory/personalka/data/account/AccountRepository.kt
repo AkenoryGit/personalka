@@ -85,6 +85,9 @@ sealed interface AccountResult {
  * @param coachId id тренера в телефоне: регистрация отдаёт его серверу, синхронизация (2.9–2.10) найдёт данные по нему.
  * @param device имя телефона для списка устройств: «Samsung SM-F976B».
  */
+class AssistantWorkerAdmission internal constructor(val token:String,val binding:StoredAssistantInstallation,val device:String,val epoch:String,val kinds:Set<String>){
+    override fun toString()="AssistantWorkerAdmission(redacted)"
+}
 data class AssistantEnrollmentStatus(val pending: Boolean, val activeSessions: Int,val reviewed:Boolean=false,val state:String=if(reviewed)"reviewed" else if(pending)"pending" else "not_requested",val requestId:String?=null,val readySessions:Int?=null,val installationId:String?=null)
 
 class AccountRepository(
@@ -176,6 +179,34 @@ class AccountRepository(
             if(store.markBound(record)==null)return@withLock null
             response
         }catch(e:AccountException){null}
+    }
+
+    /** No persisted bearer beyond existing token store. Fresh admission before each command cycle. */
+    suspend fun assistantWorkerPermit(device:String):AssistantWorkerAdmission?=installationBusy.withLock{
+        val token=tokens.read()?:return@withLock null
+        val store=installationStore?:return@withLock null
+        if(!store.hasRecord())return@withLock null
+        try{
+            val session=exactSession(token)?:return@withLock null
+            val origin=api.bindingOrigin()?:return@withLock null
+            val record=store.currentForSession(origin,session)?.takeIf{it.bound}?:return@withLock null
+            val reply=api.workerPermit(token,record,device)
+            val epoch=reply.string("epoch")?.takeIf{it.matches(Regex("[A-Za-z0-9_-]{1,128}"))}?:return@withLock null
+            if(tokens.read()!=token||reply.keys!=setOf("epoch","installation_id","device_id","kinds")||
+                reply.string("installation_id")!=record.installation||reply.string("device_id")!=device)return@withLock null
+            val raw=reply["kinds"]as? JsonArray?:return@withLock null
+            val kinds=raw.mapNotNull{(it as? JsonPrimitive)?.takeIf{it.isString}?.content}.toSet()
+            if(kinds.isEmpty()||kinds.size!=raw.size||!setOf("move","diary").containsAll(kinds))return@withLock null
+            AssistantWorkerAdmission(token,record,device,epoch,kinds)
+        }catch(e:AccountException){null}
+    }
+
+    fun hasAssistantInstallation():Boolean=installationStore?.hasRecord()==true
+
+    fun assistantWorkerAdmissionCurrent(admission:AssistantWorkerAdmission):Boolean{
+        if(tokens.read()!=admission.token)return false
+        val current=installationStore?.current(admission.binding.origin,admission.binding.sessionId,admission.binding.requestId)?:return false
+        return current.bound&&current.installation==admission.binding.installation&&current.secret==admission.binding.secret
     }
 
     suspend fun register(name: String, email: String, password: String): AccountResult {

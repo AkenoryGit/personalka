@@ -15,7 +15,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
 /** Synthetic injection only: a request cannot issue a grant, lease or fence. No model-specific identifiers. */
-class AssistantEnrollmentRequestProof(val owner: String,bindingEnabled:Boolean=false) {
+class AssistantEnrollmentRequestProof(val owner: String,bindingEnabled:Boolean=false,val workerEnabled:Boolean=false) {
     val binding=if(bindingEnabled)AssistantInstallationBindingProof(owner)else null
     fun reviewed(c:java.sql.Connection,requestId:String):Boolean {
         if(!requestId.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")))return false
@@ -87,4 +87,23 @@ fun Route.assistantEnrollmentRequest(database: Database, auth: Auth, now: () -> 
     }
     post("/api/v1/assistant-enrollment-proof/report") { call.bindingAction("report") }
     post("/api/v1/assistant-enrollment-proof/bind") { call.bindingAction("bind") }
+    if(stage.workerEnabled)post("/api/v1/assistant-enrollment-proof/worker"){
+        val token=call.bearer()?:throw Errors.unauthorized()
+        val body=call.receiveObject()
+        if(body.keys!=setOf("request_id","device_id"))throw Errors.badRequest("Неверная команда")
+        val credential=call.installationProofCredential()?:throw Errors.unauthorized()
+        val permit=database.tx{c->
+            val (coach,session)=auth.accounts.session(c,token)?:throw Errors.unauthorized()
+            if(coach.id!=stage.owner||!coach.admin||!coach.confirmed||coach.suspended||
+                Feature.SERVER_COPY !in AccountRules.open(auth.accounts.grants(c,coach),ClubTime.today(now())))
+                throw ApiException(HttpStatusCode.NotFound,"not_found","Раздел недоступен")
+            val epoch=binding.workerPermit(c,session,body.text("request_id"),body.text("device_id"),credential)?:return@tx null
+            val kinds=c.queryOne("SELECT schedule_move_write,diary_read AND diary_create FROM assistant_grant WHERE coach_id=? AND enabled AND schedule_read",stage.owner){
+                listOfNotNull("move".takeIf{_->it.getBoolean(1)},"diary".takeIf{_->it.getBoolean(2)})
+            }?.takeIf{it.isNotEmpty()}?:return@tx null
+            epoch to kinds
+        }?:throw ApiException(HttpStatusCode.Conflict,"worker_not_admitted","Изменения не разрешены; проверьте подключение и другие устройства")
+        call.response.header("Cache-Control","no-store")
+        call.respondJson(buildJsonObject{put("epoch",permit.first);put("installation_id",credential.installation);put("device_id",body.text("device_id"));put("kinds",kotlinx.serialization.json.JsonArray(permit.second.map{JsonPrimitive(it)}))})
+    }
 }

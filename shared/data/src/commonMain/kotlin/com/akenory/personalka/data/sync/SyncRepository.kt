@@ -126,6 +126,8 @@ class SyncRepository(
         AssistantSyncSnapshot(device,cursor)
     }
 
+    internal fun assistantLedger():ProtectedPlanLedgerProof?=protectedProof
+
     /** Test-only command worker shares exact ordinary exchange serialization. */
     internal suspend fun <T> exclusiveProtectedProof(block:suspend ()->T):T = busy.withLock {
         check(protectedProof!=null) { "Protected proof not configured" };block()

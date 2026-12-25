@@ -47,6 +47,13 @@ class AssistantInstallationLeaseProof(private val owner: String, private val ran
     /** Existing authenticated installation; no lease is created by a status/poll/commit. */
     fun live(c:Connection,coach:Coach,session:Long,credential:Credential?):Boolean =
         credential!=null&&authorized(c,coach,session,credential,"protected_v1")
+    /** Runtime synthetic gate: exact V22 bound device and one live session. Does not close or invalidate other sessions. */
+    fun runtimeLive(c:Connection,coach:Coach,session:Long,credential:Credential?,device:String):Boolean{
+        if(!live(c,coach,session,credential)||credential==null)return false
+        if(c.queryOne("SELECT count(*) FROM coach_session WHERE coach_id=? AND expires_at>now()",owner){it.getInt(1)}!=1)return false
+        return c.queryOne("SELECT 1 FROM assistant_installation_proof WHERE coach_id=? AND installation_id=? AND session_id=? AND device_id=? AND request_id IS NOT NULL AND NOT revoked",
+            owner,credential.installation,session,device){true}==true
+    }
     fun owned(c:Connection,coach:Coach,session:Long,credential:Credential?,command:String):Lease?{
         if(!ownSession(c,coach,session)||credential==null)return null
         lock(c)

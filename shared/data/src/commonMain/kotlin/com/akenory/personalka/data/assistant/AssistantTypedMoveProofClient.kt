@@ -25,7 +25,7 @@ class AssistantTypedMoveProofClient(
     private val clock:()->Long,
     private val beforeCommit:suspend ()->Unit={},
     private val afterCommit:suspend ()->Unit={},
-    private val canonicalClockProof:Boolean=false,private val installation:AssistantMobileCredential?=null,
+    private val canonicalClockProof:Boolean=false,private val installation:AssistantMobileCredential?=null,private val runtimePriming:Boolean=false,private val admissionValid:()->Boolean={true},
 ){
     private fun engine(serverNow:Long?):AssistantMoveProof{
         if(serverNow==null)return AssistantMoveProof(db,calendar,clock=clock)
@@ -40,6 +40,7 @@ class AssistantTypedMoveProofClient(
     private fun JsonObject.text(name:String)=(this[name] as? JsonPrimitive)?.takeIf{it.isString}?.contentOrNull?:malformed()
     private fun JsonObject.long(name:String)=(this[name] as? JsonPrimitive)?.takeUnless{it.isString}?.longOrNull?:malformed()
     private suspend fun call(token:String,device:String,epoch:String,path:String,extra:Map<String,JsonElement> = emptyMap()):JsonObject{
+        if(!admissionValid())throw AccountException(AccountException.UNAUTHORIZED,"Подключение изменилось")
         val body=JsonObject(mapOf("device_id" to JsonPrimitive(device),"epoch" to JsonPrimitive(epoch),"capability" to JsonPrimitive("assistant_typed_move_proof_v1"))+extra)
         return serverCall{http.post(url().trimEnd('/')+"/api/v1/assistant/move-write-proof/"+path){
             bearerAuth(token);installation?.let{header("X-Personalka-Installation",it.installation);header("X-Personalka-Installation-Secret",it.secret)};setBody(TextContent(body.toString(),ContentType.Application.Json))
@@ -94,7 +95,14 @@ class AssistantTypedMoveProofClient(
                 }
                 val reserved=call(token,device,epoch,"reserve",command(c)).text("state")
                 if(reserved!="RESERVED")return@exclusiveProtectedProof Outcome(r.commandId,reserved)
+                if(runtimePriming){
+                    val basis=call(token,device,epoch,"basis",command(c))
+                    if(basis.keys!=setOf("seq","data")||basis.long("seq")!=c.seq||
+                        !ledger.primeReserved(r.trainingId,c.seq,epoch,basis["data"]as? JsonObject?:malformed()))
+                        return@exclusiveProtectedProof refused(token,device,c,"LOCAL_PENDING")
+                }
                 // Local domain action and persisted command snapshot are one Room transaction. Failure rolls back both.
+                if(!admissionValid())return@exclusiveProtectedProof Outcome(r.commandId,"PROTECTED_PENDING")
                 try{
                     intent=db.withWriteTransaction {
                         val applied=engine.applyConfirmed(r)

@@ -1,6 +1,15 @@
 package com.akenory.personalka.server
 
 import com.akenory.personalka.data.account.MemoryTokens
+import com.akenory.personalka.data.account.AccountApi
+import com.akenory.personalka.data.account.AccountRepository
+import com.akenory.personalka.data.assistant.AssistantInstallationStore
+import com.akenory.personalka.data.assistant.InstallationVault
+import com.akenory.personalka.data.assistant.AssistantWorkerLifecycle
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.UUID
 import com.akenory.personalka.data.assistant.AssistantTypedMoveProofClient
 import com.akenory.personalka.data.assistant.AssistantMobileCredential
 import com.akenory.personalka.data.calendar.CalendarRepository
@@ -44,11 +53,24 @@ class AssistantTypedMoveE2EProofTest {
     private val origin="https://assistant.example.test"
     private val root="/assistant/move-write-proof"
     private class Time(var n:Long)
+    private class FixtureVault:InstallationVault{
+        private var value:String?=null
+        override fun hasRecord()=value!=null
+        override fun read()=value
+        override fun write(value:String,expected:String?):Boolean{if(this.value!=expected)return false;this.value=value;return true}
+        override fun clear():Boolean{value=null;return true}
+        override fun newId()=UUID.randomUUID().toString()
+        override fun newSecret()=Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also{SecureRandom().nextBytes(it)})
+        override fun fingerprint(secret:String)=MessageDigest.getInstance("SHA-256").digest(secret.toByteArray()).joinToString(""){(it.toInt()and 255).toString(16).padStart(2,'0')}
+    }
     private data class Preview(val id:String,val secret:String)
     private inner class Fixture(
         val database:Database,val client:HttpClient,val token:String,val cookie:String,val csrf:String,val grants:AssistantGrants,
         val prefs:MemoryPrefs,val file:File,val time:Time,val training:String,var db:PersonalkaDatabase,val canonicalClock:Boolean=false,val lease:AssistantInstallationLeaseProof?=null,val credential:AssistantInstallationLeaseProof.Credential?=null,val coachSession:Pair<Coach,Long>,
     ){
+        var runtimeAccount:AccountRepository?=null
+        var runtimeStage:AssistantEnrollmentRequestProof?=null
+        fun lifecycle()=AssistantWorkerLifecycle(requireNotNull(runtimeAccount),db,calendar,sync,ledger,ProtectedDiaryLedgerProof(db,true),client){time.n+deviceOffset}
         var deviceOffset=0L
         var calendar=CalendarRepository(db){time.n+deviceOffset}
         var ledger=ProtectedPlanLedgerProof(db,client,canonicalClockProof=canonicalClock){"http://localhost"}
@@ -80,7 +102,7 @@ class AssistantTypedMoveE2EProofTest {
         suspend fun state(id:String):String?=database.tx{it.queryOne("SELECT state FROM assistant_move_write_intent WHERE coach_id=? AND command_id=?",owner,id){r->r.getString(1)}}
         suspend fun reserved():Int=database.tx{it.queryOne("SELECT count(*) FROM owner_sync_reserved_row WHERE coach_id=?",owner){r->r.getInt(1)}?:-1}
     }
-    private fun withFixture(canonicalClock:Boolean=false,leaseMode:Boolean=false,block:suspend ApplicationTestBuilder.(Fixture)->Unit)=testApplication {
+    private fun withFixture(canonicalClock:Boolean=false,leaseMode:Boolean=false,runtime:Boolean=false,block:suspend ApplicationTestBuilder.(Fixture)->Unit)=testApplication {
         val database=Database.connect(TestDb.fresh())
         val access=requireNotNull(AssistantAccess.fromEnv("assistant.example.test",mapOf(
             "TRENER_ASSISTANT_ENABLED" to "true","TRENER_ASSISTANT_COACH_ID" to owner,"TRENER_ASSISTANT_MODE" to "durable_otp")))
@@ -91,8 +113,9 @@ class AssistantTypedMoveE2EProofTest {
             auth.accounts.openSession(c,owner,"Fixture chosen phone")
         }
         val coachSession=database.tx{assertNotNull(auth.accounts.session(it,token))};val session=coachSession.second
-        val lease=if(leaseMode)AssistantInstallationLeaseProof(owner,reviewRequired=true)else null
-        val credential=if(lease==null)null else database.tx{c->
+        val runtimeStage=if(runtime)AssistantEnrollmentRequestProof(owner,bindingEnabled=true,workerEnabled=true)else null
+        val lease=if(leaseMode||runtime)AssistantInstallationLeaseProof(owner,reviewRequired=true)else null
+        val credential=if(lease==null||runtime)null else database.tx{c->
             c.update("INSERT INTO assistant_enrollment_request(coach_id,session_id,reviewed_at) VALUES (?,?,now())",owner,session)
             assertNotNull(lease.enroll(c,coachSession.first,session,true))
         }
@@ -111,7 +134,8 @@ class AssistantTypedMoveE2EProofTest {
         }
         application{trener(database,auth=auth,sync=Sync{time.n},assistant=access,
             syncFenceProof=OwnerSyncFenceProof(owner,mapOf(session to device),ordinarySession=session){time.n},
-            assistantTypedMove=AssistantTypedMoveStage(session,device,epoch,canonicalClockProof=canonicalClock,lease=lease))}
+            assistantTypedMove=AssistantTypedMoveStage(session,device,epoch,canonicalClockProof=canonicalClock,lease=lease,runtimePriming=runtime),
+            assistantEnrollmentProof=runtimeStage)}
         val file=File.createTempFile("personalka-typed-move",".db");file.delete()
         val db=personalkaDatabase(file.absolutePath)
         var fixture:Fixture?=null
@@ -128,7 +152,21 @@ class AssistantTypedMoveE2EProofTest {
             val f=Fixture(database,client,token,cookie,csrf,grants,prefs,file,time,id,db,canonicalClock,lease,credential,coachSession);fixture=f
             time.n+=1000;assertTrue(f.sync.connect());assertEquals(0,db.syncDao().pending())
             val base=f.canonical()
-            assertTrue(f.ledger.enable(id,base.first,epoch,base.second))
+            if(runtime){
+                val account=AccountRepository(AccountApi(client,client){"https://localhost"},MemoryTokens(token),prefs,"Fixture chosen phone",
+                    AssistantInstallationStore(FixtureVault())){owner}
+                val requested=assertNotNull(account.assistantEnrollment("request"))
+                val request=assertNotNull(requested.requestId)
+                val stage=assertNotNull(runtimeStage)
+                // Owner review/approval service already exercised through actual admin POST in the V22 lifecycle test.
+                database.tx{c->assertTrue(stage.reviewed(c,request))}
+                val snapshot=assertNotNull(f.sync.assistantReadiness())
+                assertEquals("reported",assertNotNull(account.reportAssistantInstallation(snapshot)).state)
+                database.tx{c->val binding=assertNotNull(stage.binding);assertTrue(binding.approve(c,request,assertNotNull(binding.roster(c).snapshot)))}
+                assertEquals("bound",assertNotNull(account.bindAssistantInstallation(snapshot)).state)
+                assertNull(account.assistantWorkerPermit(device)) // binding alone never authorizes execution
+                f.runtimeAccount=account;f.runtimeStage=stage
+            }else assertTrue(f.ledger.enable(id,base.first,epoch,base.second))
             database.tx{it.update("INSERT INTO owner_sync_fence(coach_id,epoch) VALUES (?,?)",owner,epoch)}
             block(f)
         }finally{
@@ -220,4 +258,23 @@ class AssistantTypedMoveE2EProofTest {
         assertEquals(HttpStatusCode.NotFound,client.get(root).status)
         assertEquals(HttpStatusCode.NotFound,client.post("/api/v1/assistant/move-write-proof/poll").status)
     }
+    @Test fun boundVaultRuntimePrimesReservedMoveAndRestartsWithoutDirectCredential()=withFixture(canonicalClock=true,runtime=true){f->
+        val p=f.preview();assertEquals(HttpStatusCode.OK,f.confirm(p).status)
+        f.deviceOffset=-24*60*60*1000L
+        assertEquals(AssistantWorkerLifecycle.State.ACKNOWLEDGED,f.lifecycle().runOnce())
+        assertEquals("ACKNOWLEDGED",f.state(p.id));assertEquals(0,f.reserved());assertEquals(0,f.db.syncDao().pending())
+        assertEquals("2026-12-26T17:00",f.canonical().second["start"]!!.jsonPrimitive.content)
+        f.reopen()
+        assertEquals(AssistantWorkerLifecycle.State.IDLE,f.lifecycle().runOnce())
+        assertEquals(0,f.db.syncDao().pending())
+        val account=assertNotNull(f.runtimeAccount)
+        val second=f.database.tx{c->Auth(NoMailer,setOf("a@example.test")).accounts.openSession(c,owner,"Fixture second live device")}
+        assertEquals(AssistantWorkerLifecycle.State.DENIED,f.lifecycle().runOnce())
+        assertNotNull(f.database.tx{c->Auth(NoMailer,setOf("a@example.test")).accounts.session(c,second)})
+        val current=assertNotNull(account.assistantEnrollment())
+        f.database.tx{c->assertTrue(assertNotNull(f.runtimeStage?.binding).revoke(c,assertNotNull(current.requestId)))}
+        assertEquals(AssistantWorkerLifecycle.State.DENIED,f.lifecycle().runOnce())
+        assertEquals("ACKNOWLEDGED",f.state(p.id));assertEquals(0,f.reserved())
+    }
+
 }

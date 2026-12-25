@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.SystemBarStyle
@@ -154,6 +155,12 @@ class MainActivity : ComponentActivity() {
         if (BuildConfig.DEBUG) updates.onEntry(about)
         if (shown) (application as PersonalkaApplication).syncRunner.now()
         shown = true
+        (application as PersonalkaApplication).assistantWorker.start(lifecycleScope)
+    }
+
+    override fun onStop(){
+        (application as PersonalkaApplication).assistantWorker.stop()
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {

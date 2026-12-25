@@ -31,10 +31,13 @@ fun startPersonalka() = IosApp.start()
 
 /** Приложение снова на экране (Swift: scenePhase .active) — обмен сразу и уведомления заново. */
 fun onAppActive() {
+    IosApp.assistantWorker.start(IosApp.scope)
     IosApp.syncRunner.now()
     IosNotifications.onActive()
     IosWidgets.refresh()
 }
+
+fun onAppInactive(){IosApp.assistantWorker.stop()}
 
 /** Swift передаёт, как перерисовать виджеты (`WidgetCenter.shared.reloadAllTimelines()`), — до [startPersonalka]. */
 fun setWidgetReloader(block: () -> Unit) {

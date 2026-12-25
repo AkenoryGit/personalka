@@ -6,6 +6,8 @@ import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -21,7 +23,12 @@ import kotlinx.serialization.json.JsonPrimitive
  * (`offline`, `server_error`, `server_outdated`) или остановиться (`update_required`, `feature_closed`, `suspended`,
  * `unauthorized`); `full_sync` — получать всё с начала.
  */
-class SyncApi(private val client: HttpClient, private val baseUrl: suspend () -> String) {
+data class ProtectedSyncHeaders(val device:String,val epoch:String)
+class SyncApi(private val client: HttpClient,private val protectedHeaders:suspend ()->ProtectedSyncHeaders?, private val baseUrl: suspend () -> String) {
+    constructor(client:HttpClient,baseUrl:suspend ()->String):this(client,{null},baseUrl)
+    private fun HttpRequestBuilder.proof(value:ProtectedSyncHeaders?){
+        value?.let{header("X-Personalka-Proof-Device",it.device);header("X-Personalka-Proof-Capability","single_executor_proof_v1");header("X-Personalka-Proof-Epoch",it.epoch)}
+    }
     /** Пачка изменений `{entity, id, version, updated_at, deleted_at, data}`; ответ — `results` по каждому, по порядку. */
     suspend fun push(token: String, schemaVersion: Int, device: String, changes: List<JsonObject>): JsonObject {
         val body = JsonObject(
@@ -31,23 +38,25 @@ class SyncApi(private val client: HttpClient, private val baseUrl: suspend () ->
                 "changes" to JsonArray(changes),
             ),
         )
+        val headers=protectedHeaders()
         return serverCall {
             client.post(url("/sync/push")) {
-                bearerAuth(token)
+                bearerAuth(token);proof(headers)
                 setBody(TextContent(body.toString(), ContentType.Application.Json))
             }
         }
     }
 
     /** Изменения после номера [since]: `changes`, `last_seq`, `has_more`. */
-    suspend fun pull(token: String, schemaVersion: Int, since: Long, limit: Int, purged: Long? = null): JsonObject = serverCall {
-        client.get(url("/sync/pull")) {
-            bearerAuth(token)
+    suspend fun pull(token: String, schemaVersion: Int, since: Long, limit: Int, purged: Long? = null): JsonObject {
+        val headers=protectedHeaders()
+        return serverCall { client.get(url("/sync/pull")) {
+            bearerAuth(token);proof(headers)
             parameter("since", since)
             parameter("limit", limit)
             if (purged != null) parameter("purged_seq", purged)
             parameter("schema_version", schemaVersion)
-        }
+        } }
     }
 
     /** «Отключиться от сервера»: записи тренера на сервере стираются (1.5). */

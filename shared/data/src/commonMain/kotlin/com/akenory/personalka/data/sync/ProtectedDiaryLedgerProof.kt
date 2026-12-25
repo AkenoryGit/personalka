@@ -42,6 +42,25 @@ class ProtectedDiaryLedgerProof(private val db:PersonalkaDatabase,private val ca
         }
         true
     }}
+    internal suspend fun primeReserved(epoch:String,bases:List<DiaryCanonicalBase>):Boolean=db.useWriterConnection{connection->connection.immediateTransaction{
+        if(epoch.isBlank()||bases.size !in 2..3||bases.map{it.ref}.toSet().size!=bases.size||bases.count{it.ref.entity=="training"} !in 1..2||
+            bases.count{it.ref.entity=="participation"}!=1||bases.any{it.ref.entity !in setOf("training","participation","client")}||bases.any{it.seq<=0||SyncOutbox.read(this,it.ref.entity,it.ref.id)!=it.row}||
+            one("SELECT COUNT(*) FROM sync_outbox"){it.getLong(0)}!=0L||one("SELECT epoch FROM sync_cas_mode WHERE id='owner'"){it.getText(0)}!=epoch||one("SELECT COUNT(*) FROM sync_cas_pending"){it.getLong(0)}!=0L)return@immediateTransaction false
+        for(b in bases){
+            val old=one("SELECT epoch,seq,canonicalJson FROM sync_cas_shadow WHERE entity=? AND rowId=?",b.ref.entity,b.ref.id){Triple(it.getText(0),it.getLong(1),parse(it.getText(2)))}
+            if(old!=null&&old!=Triple(epoch,b.seq,b.row))return@immediateTransaction false
+        }
+        for(b in bases)run("INSERT INTO sync_cas_shadow(entity,rowId,epoch,seq,canonicalJson) VALUES(?,?,?,?,?) ON CONFLICT(entity,rowId) DO NOTHING",b.ref.entity,b.ref.id,epoch,b.seq,b.row.toString())
+        for(entity in listOf("training","participation","client"))for((event,key) in listOf("INSERT" to "NEW.id","UPDATE" to "NEW.id","DELETE" to "OLD.id")){
+            run("""CREATE TRIGGER IF NOT EXISTS proof_cas_${entity}_${event.lowercase()} AFTER $event ON $entity BEGIN
+                INSERT INTO sync_cas_pending(entity,rowId,epoch,baseSeq,baseJson,operationId,requestJson,state)
+                SELECT '$entity',$key,m.epoch,s.seq,s.canonicalJson,NULL,NULL,'PENDING'
+                FROM sync_cas_mode m JOIN sync_cas_shadow s ON s.entity='$entity' AND s.rowId=$key AND s.epoch=m.epoch
+                WHERE m.id='owner' AND NOT EXISTS(SELECT 1 FROM sync_cas_pending WHERE entity='$entity' AND rowId=$key);
+                END""")
+        }
+        true
+    }}
     private suspend fun PooledConnection.pending(ref:DiaryRowRef):Pending?=one(
         "SELECT epoch,baseSeq,baseJson,operationId,requestJson,state FROM sync_cas_pending WHERE entity=? AND rowId=?",ref.entity,ref.id){
         fun str(i:Int)=if(it.getColumnType(i)==SQLITE_DATA_NULL)null else it.getText(i)
