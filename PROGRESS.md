@@ -4,7 +4,7 @@
 
 ### Typed assistant move E2E · 25.12.2026 (отдельный synthetic proof)
 
-[Архитектура](docs/assistant-typed-move-e2e-architecture.md): V14 separate default-off scope and durable intent, explicit browser actual move preview/confirm, deps stamp, enrolled synthetic mobile actual CalendarRepository.move + immutable ledger atomic, conditional reservation, typed server CAS start/version/time, canonical receipt, exact mobile ack/releases, offline/revoked conflict preserves pending, lost response restart/idempotency. Actual Ktor forms/Room/PostgreSQL tests pending; no production enrollment/UI/scheduler/scope. This proof aims actual synthetic move, not real user operation. Recovery/upgrade/physical device/Chromium and diary multirow next.
+[Архитектура](docs/assistant-typed-move-e2e-architecture.md): V14 separate default-off scope and durable intent, explicit browser actual move preview/confirm, deps stamp, enrolled synthetic mobile actual CalendarRepository.move + immutable ledger atomic, conditional reservation, typed server CAS start/version/time, canonical receipt, exact mobile ack/releases, offline/revoked conflict preserves pending, lost response restart/idempotency. Actual Ktor forms/Room/PostgreSQL exact #51812007334 successful, 4 tests zero fail/skip; full #51812007244 pending; no production enrollment/UI/scheduler/scope. This proof verified actual synthetic move, not real user operation. Recovery/upgrade/physical device/Chromium and diary multirow next.
 
 ### Selected upgraded ordinary sync + reserved row · 25.12.2026 (отдельный proof)
 
