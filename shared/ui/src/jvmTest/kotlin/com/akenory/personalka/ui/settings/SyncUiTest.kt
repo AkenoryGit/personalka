@@ -29,6 +29,20 @@ import com.akenory.personalka.data.sync.Attach
 import com.akenory.personalka.data.sync.SignOutCheck
 import com.akenory.personalka.data.sync.SyncApi
 import com.akenory.personalka.data.sync.SyncRepository
+import com.akenory.personalka.data.sync.OwnerProtectedOrdinaryLedgerProof
+import com.akenory.personalka.data.sync.DiaryCanonicalBase
+import com.akenory.personalka.data.sync.ProtectedPlanLedgerProof
+import com.akenory.personalka.domain.assistant.DiaryRowRef
+import com.akenory.personalka.domain.client.ClientDraft
+import com.akenory.personalka.domain.training.TrainingDraft
+import com.akenory.personalka.data.training.SaveResult
+import com.akenory.personalka.domain.sync.SyncRules
+import androidx.room3.useWriterConnection
+import androidx.room3.immediateTransaction
+import kotlinx.serialization.json.*
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.test.assertNotNull
+import kotlin.test.assertIs
 import com.akenory.personalka.domain.account.Feature
 import com.akenory.personalka.domain.format.SyncFormat
 import com.akenory.personalka.domain.reference.CoachName
@@ -123,6 +137,59 @@ class SyncUiTest {
         awaitNode(hasTestTag(SERVER_ROW_TAG))
         onNodeWithTag(SERVER_ROW_TAG).performScrollTo().performClick()
         awaitNode(hasTestTag(ACCOUNT_ROW_TAG))
+    }
+
+
+    @Test fun explicitProtectedPlanPreviewAndConfirmationThroughDataSettings()=runComposeUiTest{
+        coach();server.admin=EMAIL
+        val settings=TestData.ready();val db=TestData.dbOf(settings);val calendar=TestData.calendarOf(settings)
+        val tokens=MemoryTokens();val prefs=MemoryPrefs()
+        val account=AccountRepository(server.api(url),tokens,prefs,"Fixture phone"){settings.coach.first()?.id}
+        val api=SyncApi(server.client){url}
+        val ledger=OwnerProtectedOrdinaryLedgerProof(db,api,server.client,{url},{null},TestData.clock)
+        val sync=SyncRepository(db,api,tokens,prefs,owner={account.account.value?.email},
+            protectedProof=ProtectedPlanLedgerProof(db,server.client){url},protectedOrdinary=ledger,protectedCalendar=calendar,clock=TestData.clock)
+        val id=runBlocking{
+            account.login(EMAIL,PASSWORD)
+            val kid=TestData.clientsOf(settings).create(ClientDraft("Fixture","Client"))
+            val pt=settings.types.first().single{it.shortName=="ПТ"}.id
+            val place=settings.places.first().single{it.shortName=="ББ"}.id
+            val id=assertNotNull(assertIs<SaveResult.Saved>(calendar.forms.create(TrainingDraft(kotlinx.datetime.LocalDateTime(2026,10,20,17,0),pt,listOf(kid),null,place,50,null,"Original fixture plan"))).createdId)
+            assertTrue(sync.connect())
+            val base=api.pull(assertNotNull(tokens.read()),SyncRules.SCHEMA_VERSION,0,500)["changes"]!!.jsonArray.single{it.jsonObject["id"]==JsonPrimitive(id)}.jsonObject
+            val seq=base["seq"]!!.jsonPrimitive.long;val row=base["data"]!!.jsonObject
+            assertTrue(ledger.activate("fixture-ui-plan",listOf(DiaryCanonicalBase(DiaryRowRef("training",id),seq,row))))
+            calendar.diaries.savePlan(id,"Local fixture plan")
+            val remote=JsonObject(row+mapOf("plan" to JsonPrimitive("Server fixture plan"),"version" to JsonPrimitive(row["version"]!!.jsonPrimitive.long+1),"updatedAt" to JsonPrimitive(row["updatedAt"]!!.jsonPrimitive.long+1)))
+            db.useWriterConnection{connection->connection.immediateTransaction{
+                usePrepared("UPDATE sync_cas_shadow SET seq=?,canonicalJson=? WHERE entity='training' AND rowId=?"){it.bindLong(1,seq+1);it.bindText(2,remote.toString());it.bindText(3,id);it.step()}
+                usePrepared("UPDATE sync_cas_pending SET state='CONFLICT' WHERE entity='training' AND rowId=?"){it.bindText(1,id);it.step()}
+            }}
+            assertTrue(sync.sync());assertEquals(1,sync.state.value.protectedConflicts)
+            id
+        }
+        val requested=AtomicBoolean(false)
+        val tools=SyncTools(sync){requested.set(true)}
+        setContent{
+            Box(Modifier.size(412.dp,900.dp)){
+                App("0.1.0",settings,TestData.clientsOf(settings),TestData.groupsOf(settings),calendar,
+                    backup=BackupTools(BackupRepository(db,MemoryPrefs(),NoFolder,clock=TestData.clock),NoFiles),
+                    account=account,sync=tools,clock=TestData.clock)
+            }
+        }
+        openData()
+        awaitNode(hasTestTag("sync-protected-preview"))
+        onNodeWithTag("sync-protected-preview").performScrollTo().performClick()
+        awaitNode(hasText("План: 2026-10-20T17:00"))
+        onNodeWithText("План: 2026-10-20T17:00").performScrollTo().performClick()
+        awaitNode(hasText("Ваш план: Local fixture plan"))
+        awaitNode(hasText("На сервере: Server fixture plan"))
+        assertEquals("Local fixture plan",runBlocking{db.trainingDao().training(id)?.plan})
+        assertTrue(!requested.get())
+        onNodeWithTag("sync-protected-confirm-plan").performScrollTo().performClick()
+        waitUntil(timeoutMillis=5000){requested.get()}
+        assertEquals("Local fixture plan",runBlocking{db.trainingDao().training(id)?.plan})
+        assertEquals(1,runBlocking{db.syncDao().pending()})
     }
 
     @Test

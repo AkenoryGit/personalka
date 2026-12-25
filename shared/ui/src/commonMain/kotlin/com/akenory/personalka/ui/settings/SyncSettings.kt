@@ -29,6 +29,7 @@ import com.akenory.personalka.data.sync.Attach
 import com.akenory.personalka.data.sync.SignOutCheck
 import com.akenory.personalka.data.sync.SyncProgress
 import com.akenory.personalka.data.sync.SyncRepository
+import com.akenory.personalka.data.sync.OwnerProtectedOrdinaryLedgerProof
 import com.akenory.personalka.domain.ClubTime
 import com.akenory.personalka.domain.account.AccountRules
 import com.akenory.personalka.domain.account.Feature
@@ -129,6 +130,9 @@ internal fun SyncSection(
     val state by sync.state.collectAsState()
     val pending by sync.pending.collectAsState(initial = 0)
     var working by remember { mutableStateOf(false) }
+    var protectedChoices by remember(sync){mutableStateOf<List<OwnerProtectedOrdinaryLedgerProof.PlanConflictPreview>?>(null)}
+    var protectedChosen by remember(sync){mutableStateOf<OwnerProtectedOrdinaryLedgerProof.PlanConflictPreview?>(null)}
+    var protectedBusy by remember(sync){mutableStateOf(false)}
     SectionLabel(SyncFormat.SECTION)
     val progress = state.progress
     when {
@@ -160,11 +164,37 @@ internal fun SyncSection(
                 color = colors.text,
                 modifier = Modifier.testTag(SYNC_STATUS_TAG),
             )
-            if(state.protectedConflicts>0)Text(
-                "Несогласованные защищённые записи: ${state.protectedConflicts}. Локальные изменения сохранены, требуется сверка.",
-                style=MaterialTheme.typography.bodyMedium,color=colors.error,
-                modifier=Modifier.padding(top=Dimens.space1).testTag("sync-protected-conflict")
-            )
+            if(state.protectedConflicts>0){
+                Text("Несогласованные защищённые записи: ${state.protectedConflicts}. Локальные изменения сохранены, требуется сверка.",
+                    style=MaterialTheme.typography.bodyMedium,color=colors.error,
+                    modifier=Modifier.padding(top=Dimens.space1).testTag("sync-protected-conflict"))
+                OutlineButton("Показать варианты сверки плана",{
+                    if(!protectedBusy){protectedBusy=true;scope.launch{
+                        try{protectedChoices=sync.protectedPlanPreviews();protectedChosen=null}
+                        finally{protectedBusy=false}
+                    }}
+                },Modifier.fillMaxWidth().testTag("sync-protected-preview"))
+                protectedChoices?.let{choices->
+                    if(choices.isEmpty())Text("Для этих записей нужна ручная сверка. Ничего не удалено.",color=colors.textMuted)
+                    choices.forEach{choice->OutlineButton("План: "+(choice.trainingStart?:"занятие"),{protectedChosen=choice},Modifier.fillMaxWidth())}
+                }
+                protectedChosen?.let{choice->
+                    Text("Исходный план: "+(choice.originalPlan?:"пусто"),color=colors.textMuted)
+                    Text("Ваш план: "+choice.localPlan,color=colors.text)
+                    Text("На сервере: "+(choice.serverPlan?:"пусто"),color=colors.text)
+                    OutlineButton("Подтвердить мой план",{
+                        if(!protectedBusy){protectedBusy=true;scope.launch{
+                            try{
+                                if(sync.confirmProtectedPlan(choice)){
+                                    protectedChosen=null;protectedChoices=null
+                                    messages.show("Ваш вариант подготовлен. Ожидается подтверждение сервера.");onSyncNow()
+                                }else messages.show("Данные изменились. Откройте сверку снова.")
+                            }finally{protectedBusy=false}
+                        }}
+                    },Modifier.fillMaxWidth().testTag("sync-protected-confirm-plan"))
+                    OutlineButton("Отмена",{protectedChosen=null},Modifier.fillMaxWidth())
+                }
+            }
             state.problem?.let {
                 Text(
                     SyncFormat.problem(it),

@@ -58,7 +58,7 @@ class OwnerProtectedOrdinaryE2EProofTest{
         val ledger1=ordinary(db1,0);var ledger2=ordinary(db2,1)
         fun sync(db:com.akenory.personalka.data.db.PersonalkaDatabase,i:Int,ledger:OwnerProtectedOrdinaryLedgerProof)=
             SyncRepository(db,api,MemoryTokens(tokens[i]),if(i==0)prefs1 else prefs2,owner={"a@example.test"},
-                protectedProof=ProtectedPlanLedgerProof(db,client,canonicalClockProof=true){"https://localhost"},protectedOrdinary=ledger){if(i==0)clock1 else clock2}
+                protectedProof=ProtectedPlanLedgerProof(db,client,canonicalClockProof=true){"https://localhost"},protectedOrdinary=ledger,protectedCalendar=CalendarRepository(db){if(i==0)clock1 else clock2}){if(i==0)clock1 else clock2}
         val sync1=sync(db1,0,ledger1);var sync2=sync(db2,1,ledger2)
         try{
             val settings=SettingsRepository(db1){clock1}
@@ -119,6 +119,22 @@ class OwnerProtectedOrdinaryE2EProofTest{
             assertEquals("Offline second same clock",latest.local?.get("plan")?.jsonPrimitive?.content)
             assertEquals(base.row,latest.base);assertEquals(1,db2.syncDao().pending())
             assertEquals(0,db1.syncDao().pending())
+            // Unprotected legacy tombstone still travels through original ordinary sync on both devices.
+            now+=2000
+            val deletion=buildJsonObject{put("entity","client");put("id",unrelated);put("version",0);put("updated_at",now+1000);put("deleted_at",now+1000);put("data",JsonObject(emptyMap()))}
+            assertEquals("accepted",api.push(tokens[0],SyncRules.SCHEMA_VERSION,devices[0],listOf(deletion))["results"]!!.jsonArray.single().jsonObject["status"]!!.jsonPrimitive.content)
+            assertTrue(sync1.sync());assertTrue(sync2.sync());assertNull(db1.clientDao().client(unrelated));assertNull(db2.clientDao().client(unrelated))
+            assertEquals(1,db2.syncDao().pending())
+            // Explicit narrow user keep-plan preview. A stale preview cannot change local data.
+            val stalePreview=sync2.protectedPlanPreviews().single{it.trainingId==id}
+            cal1.diaries.savePlan(id,"Third server plan after preview")
+            assertTrue(sync1.sync());assertTrue(sync2.sync())
+            assertFalse(sync2.confirmProtectedPlan(stalePreview));assertEquals(local2,db2.trainingDao().training(id))
+            val confirmed=sync2.protectedPlanPreviews().single{it.trainingId==id}
+            assertEquals("Offline second same clock",confirmed.localPlan);assertEquals("Third server plan after preview",confirmed.serverPlan)
+            assertTrue(sync2.confirmProtectedPlan(confirmed))
+            assertTrue(sync2.sync());assertEquals(0,db2.syncDao().pending());assertEquals(0,sync2.state.value.protectedConflicts)
+            assertTrue(sync1.sync());assertEquals("Offline second same clock",db1.trainingDao().training(id)?.plan)
         }finally{
             db1.close();db2.close()
             for(file in listOf(file1,file2))listOf("","-wal","-shm","-journal").forEach{File(file.absolutePath+it).delete()}

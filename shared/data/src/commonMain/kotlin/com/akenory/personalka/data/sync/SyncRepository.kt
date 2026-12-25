@@ -8,6 +8,7 @@ import androidx.room3.useWriterConnection
 import com.akenory.personalka.data.account.AccountException
 import com.akenory.personalka.data.account.TokenStore
 import com.akenory.personalka.data.account.string
+import com.akenory.personalka.data.calendar.CalendarRepository
 import com.akenory.personalka.data.db.PersonalkaDatabase
 import com.akenory.personalka.data.db.entity.SyncOutboxEntity
 import com.akenory.personalka.data.prefs.DevicePrefs
@@ -103,6 +104,7 @@ class SyncRepository(
     private val owner: () -> String? = { null },
     private val protectedProof: ProtectedPlanLedgerProof? = null,
     private val protectedOrdinary:OwnerProtectedOrdinaryLedgerProof?=null,
+    private val protectedCalendar:CalendarRepository?=null,
     private val clock: () -> Long,
 ) {
     private val _state = MutableStateFlow(
@@ -130,6 +132,14 @@ class SyncRepository(
     }
 
     internal fun assistantLedger():ProtectedPlanLedgerProof?=protectedProof
+    suspend fun protectedPlanPreviews():List<OwnerProtectedOrdinaryLedgerProof.PlanConflictPreview> = busy.withLock{
+        if(protectedCalendar==null||otherAccount())emptyList() else protectedOrdinary?.planPreviews().orEmpty()
+    }
+    suspend fun confirmProtectedPlan(preview:OwnerProtectedOrdinaryLedgerProof.PlanConflictPreview):Boolean=busy.withLock{
+        if(otherAccount())return@withLock false
+        val calendar=protectedCalendar?:return@withLock false
+        protectedOrdinary?.confirmKeepPlan(preview,calendar)==true
+    }
 
     /** Test-only command worker shares exact ordinary exchange serialization. */
     internal suspend fun <T> exclusiveProtectedProof(block:suspend ()->T):T = busy.withLock {

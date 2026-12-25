@@ -3,6 +3,8 @@ package com.akenory.personalka.data.sync
 import androidx.room3.PooledConnection
 import androidx.room3.immediateTransaction
 import androidx.room3.useWriterConnection
+import androidx.room3.withWriteTransaction
+import com.akenory.personalka.data.calendar.CalendarRepository
 import com.akenory.personalka.data.account.serverCall
 import com.akenory.personalka.data.assistant.AssistantMobileCredential
 import com.akenory.personalka.data.db.PersonalkaDatabase
@@ -80,14 +82,22 @@ class OwnerProtectedOrdinaryLedgerProof(
             val snapshot=p.request?:error("ordinary immutable request unavailable")
             return@immediateTransaction Prepared.Ready(Intent(p,op,snapshot))
         }
-        if(row==null||!eligible(ref,row)){mark(ref,"CONFLICT");return@immediateTransaction Prepared.Skipped}
+        val snapshot=if(row==null){
+            val out=one("SELECT updatedAt FROM sync_outbox WHERE entity=? AND rowId=?",ref.entity,ref.id){it.getLong(0)}
+                ?:error("ordinary delete outbox unavailable")
+            val at=maxOf(clock(),out)
+            buildJsonObject{put("id",ref.id);put("version",0);put("updatedAt",at);put("deletedAt",at);put("__hardDelete",true);put("__outboxAt",out)}
+        }else{
+            if(row.text("id")!=ref.id){mark(ref,"CONFLICT");return@immediateTransaction Prepared.Skipped}
+            row
+        }
         val op="ord_"+Ids.newId(clock())
-        run("UPDATE sync_cas_pending SET operationId=?,requestJson=?,state='PREPARED' WHERE entity=? AND rowId=?",op,row.toString(),ref.entity,ref.id)
-        Prepared.Ready(Intent(p,op,row))
+        run("UPDATE sync_cas_pending SET operationId=?,requestJson=?,state='PREPARED' WHERE entity=? AND rowId=?",op,snapshot.toString(),ref.entity,ref.id)
+        Prepared.Ready(Intent(p,op,snapshot))
     }}
     private fun change(i:Intent)=buildJsonObject{
         put("entity",i.pending.ref.entity);put("id",i.pending.ref.id);put("version",requireNotNull(i.snapshot.n("version")))
-        put("updated_at",requireNotNull(i.snapshot.n("updatedAt")));put("deleted_at",JsonNull);put("data",i.snapshot)
+        put("updated_at",requireNotNull(i.snapshot.n("updatedAt")));put("deleted_at",i.snapshot["deletedAt"]?:JsonNull);put("data",if(i.snapshot["__hardDelete"]==JsonPrimitive(true))JsonObject(emptyMap())else i.snapshot)
     }
     private suspend fun cas(token:String,device:String,i:Intent):JsonObject{
         val key=credential()?:error("protected ordinary installation unavailable")
@@ -115,6 +125,7 @@ class OwnerProtectedOrdinaryLedgerProof(
                     if(result.text("entity")!=i.pending.ref.entity||result.text("id")!=i.pending.ref.id||result.n("version")!=i.snapshot.n("version"))error("ordinary protected response mismatch")
                     when(result.text("status")){
                         "protected_conflict"->{
+                            if(!eligible(i.pending.ref,i.snapshot)){conflict(i,buildJsonObject{put("status","protected_conflict")});return@repeat}
                             val response=cas(token,device,i)
                             when(response.text("status")){
                                 "accepted"->{
@@ -129,7 +140,7 @@ class OwnerProtectedOrdinaryLedgerProof(
                                 else->error("ordinary CAS status")
                             }
                         }
-                        "accepted"->ack(i,result.n("seq")?:error("ordinary sequence"),i.snapshot,false)
+                        "accepted"->ack(i,result.n("seq")?:error("ordinary sequence"),i.snapshot.takeIf{eligible(i.pending.ref,it)},false)
                         "stale","club_only"->ack(i,null,null,false)
                         else->error("ordinary protected status")
                     }
@@ -148,7 +159,8 @@ class OwnerProtectedOrdinaryLedgerProof(
         }
         val local=SyncOutbox.read(this,ref.entity,ref.id)
         val out=one("SELECT updatedAt FROM sync_outbox WHERE entity=? AND rowId=?",ref.entity,ref.id){it.getLong(0)}
-        if(local!=i.snapshot||out!=i.snapshot.n("updatedAt")||(seq!=null&&old.seq>seq)){
+        val exact=if(i.snapshot["__hardDelete"]==JsonPrimitive(true))local==null&&out==i.snapshot.n("__outboxAt") else local==i.snapshot&&out==i.snapshot.n("updatedAt")
+        if(!exact||(seq!=null&&old.seq>seq)){
             mark(ref,"ACK_NEWER");return@immediateTransaction
         }
         if(cas&&canonical!=null){
@@ -159,6 +171,7 @@ class OwnerProtectedOrdinaryLedgerProof(
         }
         SyncOutbox.forget(this,ref.entity,ref.id)
         run("DELETE FROM sync_cas_pending WHERE entity=? AND rowId=?",ref.entity,ref.id)
+        if(!eligible(ref,i.snapshot))run("DELETE FROM sync_cas_shadow WHERE entity=? AND rowId=?",ref.entity,ref.id)
     }}
     private suspend fun conflict(i:Intent,response:JsonObject)=db.useWriterConnection{connection->connection.immediateTransaction{
         val ref=i.pending.ref;val p=pending(ref)?:error("ordinary conflict pending unavailable")
@@ -184,10 +197,18 @@ class OwnerProtectedOrdinaryLedgerProof(
         val raw=change["data"]as? JsonObject?:return@with false
         val seq=change.n("seq")?:return@with false
         val old=shadow(ref);val protected=change.text("protected_epoch")
-        if(old==null&&protected==null)return@with false
+        val p=pending(ref);val queued=SyncOutbox.pending(this,ref.entity,ref.id)
+        if(protected==null){
+            if(old==null)return@with (p!=null)
+            // Unprotected rows retain the existing LWW pull behavior, including tombstones. Only keep a first
+            // base if a local pending edit is still in flight; otherwise ordinary apply/rememberClean re-primes it.
+            if(p==null&&!queued){run("DELETE FROM sync_cas_shadow WHERE entity=? AND rowId=?",ref.entity,ref.id);return@with false}
+            if(p==null)unknownConflict(this,ref.entity,ref.id)
+            if(seq>old.seq)updateShadow(ref,epoch,seq,raw)
+            return@with true
+        }
         if(!eligible(ref,raw)||seq<=0||raw.n("version")!=change.n("version")||
             (protected!=null&&(protected!=epoch||raw.n("updatedAt")!=change.n("updated_at"))))error("protected incoming revision")
-        val p=pending(ref);val queued=SyncOutbox.pending(this,ref.entity,ref.id)
         if(old!=null&&(seq<old.seq||(seq==old.seq&&old.row!=raw)))error("protected incoming sequence")
         if(p!=null||queued){
             if(p==null)unknownConflict(this,ref.entity,ref.id)
@@ -224,6 +245,66 @@ class OwnerProtectedOrdinaryLedgerProof(
         val server=shadow(ref)
         Conflict(ref,p.base,SyncOutbox.read(this,ref.entity,ref.id),server?.row,server?.seq,p.state)
     }}
+    class PlanConflictPreview internal constructor(
+        val trainingId:String,val trainingStart:String?,val originalPlan:String?,val localPlan:String,val serverPlan:String?,val serverSeq:Long,
+        internal val base:JsonObject,internal val local:JsonObject,internal val server:JsonObject,
+    ){override fun toString()="PlanConflictPreview(redacted)"}
+    private fun onlyPlanChange(base:JsonObject,local:JsonObject)=base.keys==local.keys&&
+        base.filterKeys{it !in setOf("plan","version","updatedAt")}==local.filterKeys{it !in setOf("plan","version","updatedAt")}
+    /** Explicit single-field user choice only. Unsupported/multi-field/delete conflicts keep all data for later reconciliation. */
+    suspend fun previewKeepPlan(trainingId:String):PlanConflictPreview?=db.useWriterConnection{connection->connection.immediateTransaction{
+        val ref=DiaryRowRef("training",trainingId)
+        val p=pending(ref)?.takeIf{it.state in setOf("CONFLICT","ACK_NEWER")}?:return@immediateTransaction null
+        val base=p.base?:return@immediateTransaction null
+        val local=SyncOutbox.read(this,ref.entity,ref.id)?:return@immediateTransaction null
+        val server=shadow(ref)?:return@immediateTransaction null
+        val desired=local.text("plan")?.takeIf{it.isNotBlank()}?:return@immediateTransaction null
+        if(!onlyPlanChange(base,local)||desired==base.text("plan")||desired==server.row.text("plan")||
+            !eligible(ref,server.row)||server.row.text("owner")!="SELF"||server.row.text("conductedBy")!="SELF"||
+            server.row.text("status")!="PLANNED")return@immediateTransaction null
+        PlanConflictPreview(trainingId,server.row.text("start"),base.text("plan"),desired,server.row.text("plan"),server.seq,base,local,server.row)
+    }}
+    suspend fun planPreviews():List<PlanConflictPreview>{
+        val ids=db.useWriterConnection{connection->connection.immediateTransaction{
+            usePrepared("SELECT rowId FROM sync_cas_pending WHERE entity='training' AND state IN ('CONFLICT','ACK_NEWER') ORDER BY rowId LIMIT 20"){s->
+                buildList{while(s.step())add(s.getText(0))}
+            }
+        }}
+        return ids.mapNotNull{previewKeepPlan(it)}
+    }
+    private class ResolveRollback:RuntimeException()
+    /** No generic row write from assistant. Confirmed plan value is applied through actual ordinary domain repository,
+     * against latest exact canonical row. First base is replaced only because the owner explicitly chose the plan.
+     * Other local fields cannot be discarded (preview only supports plan-only conflict). */
+    suspend fun confirmKeepPlan(preview:PlanConflictPreview,calendar:CalendarRepository):Boolean=try{
+        db.withWriteTransaction{
+            val ref=DiaryRowRef("training",preview.trainingId)
+            val valid=db.useWriterConnection{connection->connection.immediateTransaction{
+                val p=pending(ref)?:return@immediateTransaction false
+                val server=shadow(ref)?:return@immediateTransaction false
+                val local=SyncOutbox.read(this,ref.entity,ref.id)?:return@immediateTransaction false
+                if(p.state !in setOf("CONFLICT","ACK_NEWER")||p.base!=preview.base||local!=preview.local||
+                    server.seq!=preview.serverSeq||server.row!=preview.server||!onlyPlanChange(preview.base,local))return@immediateTransaction false
+                val columns=SyncOutbox.columns(this,ref.entity)
+                if(server.row.keys!=columns)return@immediateTransaction false
+                SyncOutbox.write(this,ref.entity,server.row,columns)
+                if(SyncOutbox.read(this,ref.entity,ref.id)!=server.row)throw ResolveRollback()
+                SyncOutbox.forget(this,ref.entity,ref.id)
+                run("DELETE FROM sync_cas_pending WHERE entity=? AND rowId=?",ref.entity,ref.id)
+                true
+            }}
+            if(!valid)throw ResolveRollback()
+            calendar.diaries.savePlan(preview.trainingId,preview.localPlan)
+            val saved=db.useWriterConnection{connection->connection.immediateTransaction{
+                val p=pending(ref)?:return@immediateTransaction false
+                val local=SyncOutbox.read(this,ref.entity,ref.id)?:return@immediateTransaction false
+                p.state=="PENDING"&&p.seq==preview.serverSeq&&p.base==preview.server&&local.text("plan")==preview.localPlan&&
+                    onlyPlanChange(preview.server,local)&&SyncOutbox.pending(this,ref.entity,ref.id)
+            }}
+            if(!saved)throw ResolveRollback()
+            true
+        }
+    }catch(_:ResolveRollback){false}
     private suspend fun PooledConnection.run(sql:String,vararg args:Any?){
         usePrepared(sql){s->args.forEachIndexed{idx,v->s.param(idx+1,v)};while(s.step())Unit}
     }
