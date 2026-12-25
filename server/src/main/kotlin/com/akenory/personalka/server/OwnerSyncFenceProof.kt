@@ -1,0 +1,82 @@
+package com.akenory.personalka.server
+
+import kotlinx.serialization.json.*
+import java.security.MessageDigest
+import java.sql.Connection
+import io.ktor.http.HttpStatusCode
+
+/**
+ * Synthetic-only proof of an owner fence and authenticated mobile per-row CAS. No assistant cookie,
+ * no production config or enrollment route. This is not a general sync replacement.
+ * The only typed payload is an ordinary mobile edit to plan of an existing own training.
+ */
+class OwnerSyncFenceProof internal constructor(
+    private val owner: String, private val sessions: Map<Long, String>, private val now: () -> Long,
+) {
+    private fun epoch(c: Connection, coach: Coach): String? =
+        if (coach.id != owner) null else c.queryOne("SELECT epoch FROM owner_sync_fence WHERE coach_id=?", owner) { it.getString(1) }
+
+    fun rejectLegacy(c: Connection, coach: Coach) {
+        if(coach.id != owner) return
+        c.queryOne("SELECT pg_advisory_xact_lock(hashtext('sync'))") {}
+        if(epoch(c,coach)!=null) throw Errors.updateRequired() // old client stops before push/pull or queue disposal
+    }
+
+    private fun forbidden(): Nothing = throw ApiException(HttpStatusCode.Forbidden,"forbidden","Недоступно")
+    private fun bad(): Nothing = throw Errors.badRequest("Неверная команда")
+    private fun conflict() = buildJsonObject { put("status","conflict") }
+    private fun accepted(op:String,seq:Long,version:Long,updated:Long) = buildJsonObject {
+        put("status","accepted");put("operation_id",op);put("seq",seq);put("version",version);put("updated_at",updated)
+    }
+    private data class Receipt(val session:Long,val device:String,val hash:ByteArray,val seq:Long,val version:Long,val updated:Long)
+
+    fun plan(c:Connection,coach:Coach,session:Long,body:JsonObject): JsonObject {
+        if(coach.id!=owner) forbidden()
+        val device=body.text("device_id")
+        if(sessions[session]!=device || device.isBlank()) forbidden()
+        if(body.keys!=setOf("schema_version","device_id","capability","epoch","operation_id","training_id","base_seq","version","updated_at","plan")) bad()
+        if(body.text("capability")!="owner_cas_plan_proof_v1") forbidden()
+        fun num(name:String):Long=(body[name] as? JsonPrimitive)?.takeUnless{it.isString}?.longOrNull?:bad()
+        val epochValue=body.text("epoch")
+        val op=body.text("operation_id")
+        val id=body.text("training_id")
+        val base=num("base_seq");val ver=num("version");val updated=num("updated_at")
+        val plan=body["plan"]?.let { it as? JsonPrimitive }?.takeIf{it.isString}?.content ?:bad()
+        if(!op.matches(Regex("[A-Za-z0-9_-]{16,64}"))||id.isBlank()||id.length>64||base<=0||ver<=1||updated<=0||plan.isBlank()||plan.length>2048)bad()
+        c.queryOne("SELECT pg_advisory_xact_lock(hashtext('sync'))") {}
+        if(epoch(c,coach)!=epochValue || epochValue.isBlank())forbidden()
+        // Fingerprint immutable typed command; no content persisted in receipt or emitted in logs.
+        val normalized=buildJsonObject {
+            put("device_id",device);put("epoch",epochValue);put("operation_id",op);put("training_id",id)
+            put("base_seq",base);put("version",ver);put("updated_at",updated);put("plan",plan)
+        }
+        val digest=MessageDigest.getInstance("SHA-256").digest(normalized.toString().toByteArray(Charsets.UTF_8))
+        val receipt=c.queryOne("""SELECT session_id,device_id,request_hash,canonical_seq,canonical_version,canonical_updated_at
+            FROM owner_sync_cas_receipt WHERE coach_id=? AND epoch=? AND operation_id=?""",owner,epochValue,op){
+            Receipt(it.getLong(1),it.getString(2),it.getBytes(3),it.getLong(4),it.getLong(5),it.getLong(6))
+        }
+        if(receipt!=null){
+            if(receipt.session!=session||receipt.device!=device||!MessageDigest.isEqual(receipt.hash,digest))return conflict()
+            return accepted(op,receipt.seq,receipt.version,receipt.updated)
+        }
+        val row=c.queryOne("""SELECT seq,version,updated_at,data::text FROM sync_row
+            WHERE owner=? AND entity='training' AND id=? AND deleted_at IS NULL""",owner,id){
+            listOf(it.getLong(1),it.getLong(2),it.getLong(3)) to (Json.parseToJsonElement(it.getString(4)) as JsonObject)
+        }?:return conflict()
+        val (stamp,data)=row
+        if(stamp[0]!=base || stamp[1]+1!=ver || updated<=stamp[2] || updated>now() ||
+            data.text("id")!=id || (data["version"] as? JsonPrimitive)?.longOrNull!=stamp[1] ||
+            (data["updatedAt"] as? JsonPrimitive)?.longOrNull!=stamp[2] || data.text("owner")!="SELF" || data.text("conductedBy")!="SELF" ||
+            data.text("status")!="PLANNED" || data["groupId"] !in listOf(null,JsonNull) ||
+            data["seriesId"] !in listOf(null,JsonNull) || data["planCarriedFromId"] !in listOf(null,JsonNull) ||
+            data["planCarriedText"] !in listOf(null,JsonNull) || data.text("scope")=="CLUB")return conflict()
+        val changed=JsonObject(data+mapOf("plan" to JsonPrimitive(plan),"version" to JsonPrimitive(ver),"updatedAt" to JsonPrimitive(updated)))
+        val seq=c.queryOne("""UPDATE sync_row SET version=?,updated_at=?,device_id=?,data=?::jsonb,seq=nextval('sync_seq')
+            WHERE owner=? AND entity='training' AND id=? AND seq=? AND deleted_at IS NULL RETURNING seq""",
+            ver,updated,device,changed.toString(),owner,id,base){it.getLong(1)}?:return conflict()
+        c.update("""INSERT INTO owner_sync_cas_receipt
+            (coach_id,epoch,operation_id,session_id,device_id,request_hash,canonical_seq,canonical_version,canonical_updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?)""",owner,epochValue,op,session,device,digest,seq,ver,updated)
+        return accepted(op,seq,ver,updated)
+    }
+}

@@ -28,6 +28,7 @@ fun Application.trener(
     server: ServerState = ServerState(version, null),
     assistant: AssistantAccess? = null,
     assistantValidation: AssistantMoveValidationStage? = null,
+    syncFenceProof: OwnerSyncFenceProof? = null,
 ) {
     install(CallLogging) {
         // Токен кабинета в журнал не попадает (6.2): ссылка — как пароль.
@@ -38,7 +39,7 @@ fun Application.trener(
     routing {
         health(version, database)
         auth(database, auth)
-        sync(database, auth, sync)
+        sync(database, auth, sync, syncFenceProof)
         cabinets(database, auth, cabinets, limit)
         admin(database, auth)
         adminSite(database, auth, limit, server, cabinets, assistant)

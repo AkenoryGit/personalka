@@ -2,6 +2,10 @@
 
 ## Где остановились
 
+### Protected owner sync CAS compatibility proof · 25.12.2026 (отдельная изолированная ветка)
+
+[План и rollout gates](docs/assistant-sync-fence-architecture.md): V12 empty owner fence + receipts; test-only injection ordinary protected owner A legacy push/pull отказ 426, existing colleague B LWW, actual two Room phones compare exact source seq and ordinary plan-only CAS, durable hash receipt replay, guarded full snapshot ack, losing pending preserved. Production main не регистрирует proof, релиз/активация запрещены; это ещё не полноценная защищённая синхронизация, следующий gate durable base seq/index + conflict store/canonical pull/upgrade/rollback, затем assistant write. Synthetic exact CI ожидается.
+
 ### Дневник через чат · 25.12.2026 (проектирование)
 
 Запрос владельца: диктовка факта, поведения и плана следующего занятия в связанную запись проведённой тренировки. Разобраны реальные DiaryRepository/DiaryRules/NextTraining/PlanAnchor: три поля могут затронуть Training, Participation, следующую Training либо Client.pendingPlan. [Архитектура и ограничения](docs/assistant-diary-architecture.md): отдельные scope, минимальный поиск, DONE/own, create/append, никакой перезаписи неупомянутых полей, CAS всех сущностей, actual domain transaction, preview и подтверждение, защита pending sync. Только design, не рабочее разрешение; реализация после общих gate безопасных remote commands.

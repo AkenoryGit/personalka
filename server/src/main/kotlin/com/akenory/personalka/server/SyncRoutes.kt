@@ -34,7 +34,7 @@ import java.sql.Connection
  *
  * Версия схемы: старше предыдущей — 426 `update_required`, новее сервера — 503 `server_outdated`.
  */
-fun Route.sync(database: Database, auth: Auth, sync: Sync) {
+fun Route.sync(database: Database, auth: Auth, sync: Sync, fenceProof: OwnerSyncFenceProof? = null) {
     val accounts = auth.accounts
 
     /** Тренер, которому открыта синхронизация. */
@@ -58,6 +58,7 @@ fun Route.sync(database: Database, auth: Auth, sync: Sync) {
             val device = body.text("device_id").trim()
             val (changes, results) = database.tx { c ->
                 val coach = syncCoach(c, token, schemaVersion)
+                fenceProof?.rejectLegacy(c,coach)
                 if (device.isEmpty() || device.length > ID_MAX) throw Errors.badRequest("Нет идентификатора устройства")
                 val changes = changes(body)
                 sync.synced(c, coach.id)
@@ -90,6 +91,7 @@ fun Route.sync(database: Database, auth: Auth, sync: Sync) {
             val afterPurge = params["purged_seq"]?.toLongOrNull()
             val (rows, purged) = database.tx { c ->
                 val coach = syncCoach(c, token, schemaVersion)
+                fenceProof?.rejectLegacy(c,coach)
                 sync.synced(c, coach.id)
                 sync.pull(c, coach.id, since, limit + 1, afterPurge) ?: throw Errors.fullSync()
             }
@@ -118,6 +120,19 @@ fun Route.sync(database: Database, auth: Auth, sync: Sync) {
                     put("purged_seq", purged)
                 },
             )
+        }
+
+        // Synthetic test-only: no production composition injects the stage.
+        if (fenceProof != null) post("/sync/cas-proof/plan") {
+            val token=call.bearer()
+            val body=call.receiveObject()
+            val schemaVersion=(body["schema_version"] as? JsonPrimitive)?.intOrNull
+            val result=database.tx { c ->
+                val coach=syncCoach(c,token,schemaVersion)
+                val session=token?.let{accounts.session(c,it)}?.second?:throw Errors.unauthorized()
+                fenceProof.plan(c,coach,session,body)
+            }
+            call.respondJson(result)
         }
 
         delete("/account/data") {
