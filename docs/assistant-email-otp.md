@@ -21,4 +21,31 @@
 
 Branch-only workflow `assistant-otp-staging.yml` запускает отдельную тестовую PostgreSQL и настоящий Ktor на loopback HTTPS, но **test classpath** `AssistantOtpBrowserFixture` с FakeMailer (refuses nonfixture database/domain/owner). Код записывается только в mode600 временный файл runner, считывается тестом Playwright, никогда не печатается. Реальный Chromium проверяет форму отправки и проверки, secure cookie, иностранный browser challenge, replay, отсутствующие личные/чужие данные, обычный sync/push недоступен, выход; сравнивает хэш sync_row и пустые штатные account/admin/mail таблицы. Внешний staging не публикуется.
 
-Тестовый код и временный workflow не разрешают запуск на main/production. Результаты CI будут добавлены после завершения. 
+Тестовый код и временный workflow не разрешают запуск на main/production. Результаты подтверждены ниже. 
+
+
+## Результаты CI · 25.12.2026
+
+- Первый [№ 51783915806](https://github.com/AkenoryGit/personalka/actions/runs/51783915806), `40ddb0fd`, остановился при compileTestKotlin из-за опечатки в часах теста `now` → `clock`; это не была ошибка production Kotlin. Исправление и fixture в `bb85ed68`.
+- Полный [№ 51784387671](https://github.com/AkenoryGit/personalka/actions/runs/51784387671) коммита `bb85ed68a0eaa7d78a7eb5bcd5f5700f2bad064c` success: BUILD SUCCESSFUL, 1 588 тестов (Android 4, server 113, shared/data 326, shared/domain 818, shared/ui 320, tools/import 7), 0 ошибок и пропусков. Server +11 OTP тестов относительно 624. APK 629, schema совпала, release skipped. 
+- Браузерный [№ 51784387761](https://github.com/AkenoryGit/personalka/actions/runs/51784387761), job 160091019406, тот же exact commit, success. Настоящий Chromium/HTTPS loopback и Ktor test harness с отдельной PostgreSQL 16, fake mail только synthetic recipient в закрытый файл runner (без вывода кода). Все 16 PASS:
+  1. Анонимный браузер получает только OTP login.
+  2. Подписанная preauth cookie Secure/HttpOnly/SameSite.
+  3. Почта второго тренера не вызывает отправку FakeMailer.
+  4. Реальная same-origin форма отправки открывает challenge.
+  5. Challenge браузера заменяет preauth token.
+  6. Чужой браузер не может использовать код.
+  7. Неверный код отклонён.
+  8. Реальная форма verify открывает расписание для чтения.
+  9. Выдана отдельная secure session cookie, challenge очищен.
+  10. Форма периода показывает расписание и отметку свежести.
+  11. Чужие записи/личные поля отсутствуют.
+  12. Использованный код и оригинальный challenge нельзя проиграть повторно.
+  13. OTP session не пишет через штатный sync/push.
+  14. После выхода расписание недоступно.
+  15. Хэш полного содержимого синтетической sync_row до/после совпал.
+  16. Штатные coach_session, admin_session, mail_code, mail_send не затронуты (все пусты).
+ 
+Кроме браузерных сценариев тесты проверяют истечение, 5 попыток, глобальную квоту/кулдаун, отзыв предыдущего challenge при повторной отправке, смену получателя, недоступного владельца/серверную копию, disabled/key mode и отказ Mailer. Штатное приложение и прежние тесты также прошли.
+
+**Не выпущено.** Main и рабочий сервер 0.1.624 с отключённым ассистентом не изменялись. Ни одного реального кода/письма. Пробу работы фактического SMTP и реального аккаунта не выполняли: только отдельная явно разрешённая активация после следующего выпуска и проверки. В режиме OTP не требуются статический hash или пароль приложения; владелец вводит одноразовый код в приватный браузер, не в чат. Важное эксплуатационное ограничение: сессия живёт до 12 ч, новый вход/выход/перезапуск её отзывает, квота OTP сбрасывается при перезапуске процесса; это не постоянный фоновый коннектор. 
