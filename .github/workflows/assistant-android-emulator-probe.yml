@@ -44,7 +44,11 @@ jobs:
             timeout 480 "$SDK" --install "$image" || { echo "BLOCKED: SDK system image install failed or timed out"; exit 1; }
           fi
           echo "Using installed image: $image"
-          timeout 60 "$AVD" create avd --force --name personalka-fixture --package "$image" <<<no
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/personalka-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          timeout 60 "$AVD" create avd --force --name personalka-fixture --package "$image" --path "$ANDROID_AVD_HOME/personalka-fixture.avd" <<<no
+          test -f "$ANDROID_AVD_HOME/personalka-fixture.ini" || { echo "BLOCKED: AVD manager did not create expected index"; find "$ANDROID_AVD_HOME" -maxdepth 2 -type f | head -20; exit 1; }
+          timeout 20 "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx personalka-fixture
           timeout 20 "$ANDROID_HOME/emulator/emulator" -accel-check
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           "$ANDROID_HOME/emulator/emulator" -avd personalka-fixture -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -feature -Vulkan -cores 2 -memory 2048 > "$RUNNER_TEMP/personalka-emulator.log" 2>&1 &
