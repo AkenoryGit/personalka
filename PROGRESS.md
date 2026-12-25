@@ -3594,3 +3594,5 @@ Branch-only test fixture: actual Netty/PostgreSQL, fake local OTP, Chromium over
 
 - ~~**Сетка ставок клуба**~~ — закрыт 25.10.2026: Дмитрий прислал «Мотивацию тренеров», она встроена на шаге 3.6б.
 - ~~**СПТ в приложении (шаг 3.4)**~~ — закрыт 25.10.2026: Дмитрий согласился, сделано на шаге 3.7а.
+
+CI exact source e512e5a21420e86c7218e0a595989c9eb84da21c real Chromium #51815937308/job160191518608 success (11 PASS, actual browser + fake mail/HTTPS + synthetic Room worker/Netty/Postgres). Full #51815937233/job160191518240 success: 1627 tests, 0 failures/skips, APK. No production or real data.
