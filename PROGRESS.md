@@ -3602,3 +3602,5 @@ Request-only shared settings and server route; no execution grant or fence. Devi
 
 ### Device installation / execution lease V18 isolated proof
 Persistent synthetic two-installation credential hash and monotonic owner lease, concurrent claim and replay/revoke tests. No route, actual grant/fence, command integration or live state. CI pending.
+
+Verified exact source 1f19d5bfb037300020229dbe7655fca6346c1f14: targeted #51817115974/job160195289074 1 lease and 2 enrollment tests passed; full #51817115884/job160195429542 1630 tests zero failures/skips, APK. No production or actual credentials.
