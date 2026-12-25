@@ -91,8 +91,12 @@ class AssistantGrantTest {
         val admins = AdminSessions(auth.accounts)
         val owner = admins.form(db,a)
         val other = admins.form(db,b)
-        assertTrue("Доступ ассистента" in client.get("/admin/coaches/$a") { header(HttpHeaders.Cookie,owner.cookie) }.bodyAsText())
-        assertFalse("Доступ ассистента" in client.get("/admin/coaches/$b") { header(HttpHeaders.Cookie,owner.cookie) }.bodyAsText())
+        val myPage = client.get("/admin/coaches/$a") { header(HttpHeaders.Cookie,owner.cookie) }
+        assertTrue("Доступ ассистента" in myPage.bodyAsText())
+        assertEquals("same-origin",myPage.headers["Referrer-Policy"])
+        val theirPage = client.get("/admin/coaches/$b") { header(HttpHeaders.Cookie,owner.cookie) }
+        assertFalse("Доступ ассистента" in theirPage.bodyAsText())
+        assertEquals("no-referrer",theirPage.headers["Referrer-Policy"])
         assertFalse("Доступ ассистента" in client.get("/admin/coaches/$a") { header(HttpHeaders.Cookie,other.cookie) }.bodyAsText())
         assertEquals(HttpStatusCode.Forbidden,client.grant(owner,0,true,true,target=b).status)
         assertEquals(HttpStatusCode.Forbidden,client.grant(other,0,true,true).status)

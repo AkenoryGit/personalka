@@ -266,7 +266,7 @@ fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: Se
         }
         when (page) {
             null -> call.adminHtml { AdminHtml.login(this, null) }
-            is AdminCoachPage -> call.adminHtml { AdminHtml.coach(this, page) }
+            is AdminCoachPage -> call.adminHtml(sameOriginForms = page.assistantGrant != null) { AdminHtml.coach(this, page) }
             else -> call.adminRedirect()
         }
     }
@@ -293,7 +293,7 @@ fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: Se
         when (answer) {
             null -> call.adminHtml { AdminHtml.login(this, null) }
             false -> call.adminHtml { AdminHtml.login(this, AdminFormat.FORM_EXPIRED) }
-            is AdminCoachPage -> call.adminHtml { AdminHtml.coach(this, answer) }
+            is AdminCoachPage -> call.adminHtml(sameOriginForms = answer.assistantGrant != null) { AdminHtml.coach(this, answer) }
             else -> call.adminRedirect()
         }
     }
@@ -407,8 +407,9 @@ private suspend fun ApplicationCall.adminRedirect() {
  * на 401 и 403 браузер Samsung показывает свою заглушку «Страница недоступна» вместо нашей страницы с подсказкой
  * (проверка Дмитрия 27.10.2026) — что не так, пишет сама страница.
  */
-private suspend fun ApplicationCall.adminHtml(block: kotlinx.html.HTML.() -> Unit) {
-    cabinetHeaders()
+private suspend fun ApplicationCall.adminHtml(sameOriginForms: Boolean = false, block: kotlinx.html.HTML.() -> Unit) {
+    // Strict same-origin POST needs Chromium's real Origin. Only the owner's grant page allows same-origin referrers.
+    cabinetHeaders(if (sameOriginForms) "same-origin" else "no-referrer")
     response.headers.append("Content-Security-Policy", "form-action 'self'; frame-ancestors 'none'", safeOnly = false)
     respondHtml(HttpStatusCode.OK, block)
 }

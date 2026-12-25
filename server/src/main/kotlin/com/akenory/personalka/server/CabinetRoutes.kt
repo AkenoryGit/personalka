@@ -431,10 +431,10 @@ suspend fun ApplicationCall.cabinetHtml(status: HttpStatusCode = HttpStatusCode.
     respondHtml(status, block)
 }
 
-fun ApplicationCall.cabinetHeaders() {
+fun ApplicationCall.cabinetHeaders(referrerPolicy: String = "no-referrer") {
     response.header("Content-Security-Policy", "default-src 'self'")
     response.header("X-Robots-Tag", "noindex, nofollow")
-    response.header("Referrer-Policy", "no-referrer")
+    response.header("Referrer-Policy", referrerPolicy)
     response.header(HttpHeaders.CacheControl, "private, no-store")
     response.header("X-Content-Type-Options", "nosniff")
     response.header("X-Frame-Options", "DENY")
