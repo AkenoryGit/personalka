@@ -30,6 +30,7 @@ fun Application.trener(
     assistantValidation: AssistantMoveValidationStage? = null,
     syncFenceProof: OwnerSyncFenceProof? = null,
     assistantTypedMove: AssistantTypedMoveStage? = null,
+    assistantDiaryWire: AssistantDiaryWireStage? = null,
 ) {
     install(CallLogging) {
         // Токен кабинета в журнал не попадает (6.2): ссылка — как пароль.
@@ -50,6 +51,8 @@ fun Application.trener(
                 assistantMoveValidation(database, auth, it, sync.now, assistantValidation)
             if(assistantTypedMove!=null && it.mode==AssistantMode.DURABLE_OTP)
                 assistantTypedMoveProof(database,auth,it,sync.now,assistantTypedMove)
+            if(assistantDiaryWire!=null&&it.mode==AssistantMode.DURABLE_OTP)
+                assistantDiaryWireProof(database,auth,it,sync.now,assistantDiaryWire)
         }
     }
 }

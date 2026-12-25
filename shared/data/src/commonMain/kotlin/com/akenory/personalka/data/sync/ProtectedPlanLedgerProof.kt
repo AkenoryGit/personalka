@@ -201,8 +201,10 @@ class ProtectedPlanLedgerProof(
 
     /** Test-only hook into actual ordinary receive transaction. A protected row never reaches LWW. */
     internal suspend fun observeOrdinary(connection:PooledConnection,change:JsonObject):Boolean=with(connection){
-        if(change.text("entity")!="training")return@with false
+        val entity=change.text("entity")?:return@with false
         val id=change.text("id")?:return@with false
+        if(entity=="participation")return@with observeParticipation(id,change)
+        if(entity!="training")return@with false
         val prior=shadow(id)?:return@with false
         val data=change["data"] as? JsonObject?:throw IllegalStateException("protected incoming missing")
         val seq=change.n("seq")?:throw IllegalStateException("protected incoming seq")
@@ -214,6 +216,44 @@ class ProtectedPlanLedgerProof(
         true
     }
 
+
+    /** Actual protected ordinary pull for the diary participation row. No LWW or pending deletion. */
+    private suspend fun PooledConnection.observeParticipation(id:String,change:JsonObject):Boolean{
+        val old=one("SELECT epoch,seq,canonicalJson FROM sync_cas_shadow WHERE entity='participation' AND rowId=?",id){
+            Shadow(it.getText(0),it.getLong(1),parse(it.getText(2)))
+        }?:return false
+        val canonical=change["data"] as? JsonObject?:error("protected participation unavailable")
+        val seq=change.n("seq")?:error("protected participation seq")
+        val allowed=setOf("behavior","version","updatedAt")
+        if(canonical.text("id")!=id||canonical.text("coachId")!=old.row.text("coachId")||change["deleted_at"]!=JsonNull||
+            canonical["deletedAt"] !in listOf(null,JsonNull)||change.n("version")!=canonical.n("version")||
+            change.n("updated_at")!=canonical.n("updatedAt")||seq<old.seq||
+            (seq==old.seq&&canonical!=old.row)||(seq>old.seq&&(canonical.n("version")?:0L)<=(old.row.n("version")?:Long.MAX_VALUE)))
+            error("protected participation revision")
+        val queued=SyncOutbox.pending(this,"participation",id)
+        val state=one("SELECT state FROM sync_cas_pending WHERE entity='participation' AND rowId=?",id){it.getText(0)}
+        if(queued||state!=null){
+            if(!queued||state==null)error("protected participation pending")
+            if(seq>old.seq){
+                run("UPDATE sync_cas_shadow SET seq=?,canonicalJson=? WHERE entity='participation' AND rowId=?",seq,canonical.toString(),id)
+                if(state=="PENDING")run("UPDATE sync_cas_pending SET state='CONFLICT' WHERE entity='participation' AND rowId=?",id)
+            }
+            return true
+        }
+        val local=SyncOutbox.read(this,"participation",id)?:error("protected participation missing")
+        if(local.filterKeys{it !in allowed}!=canonical.filterKeys{it !in allowed})error("protected participation change")
+        if(local!=canonical){
+            val columns=SyncOutbox.columns(this,"participation")
+            if(canonical.keys!=columns)error("protected participation columns")
+            SyncOutbox.write(this,"participation",canonical,columns)
+            if(SyncOutbox.read(this,"participation",id)!=canonical)error("protected participation apply")
+            SyncOutbox.forget(this,"participation",id)
+            run("DELETE FROM sync_cas_pending WHERE entity='participation' AND rowId=?",id)
+        }
+        run("UPDATE sync_cas_shadow SET seq=?,canonicalJson=? WHERE entity='participation' AND rowId=?",seq,canonical.toString(),id)
+        return true
+    }
+
     internal suspend fun active():Boolean=db.useWriterConnection{connection->connection.immediateTransaction{
         one("SELECT COUNT(*) FROM sync_cas_mode"){it.getLong(0)}==1L
     }}
@@ -221,7 +261,7 @@ class ProtectedPlanLedgerProof(
     private fun validCanonical(id:String,seq:Long,incoming:JsonObject):Boolean =
         seq>0&&incoming.text("id")==id&&incoming.n("version")!=null&&incoming.n("updatedAt")!=null&&
         incoming["deletedAt"] in listOf(null,JsonNull)&&incoming.text("scope")!="CLUB"&&
-        incoming.text("owner")=="SELF"&&incoming.text("conductedBy")=="SELF"&&incoming.text("status")=="PLANNED"
+        incoming.text("owner")=="SELF"&&incoming.text("conductedBy")=="SELF"&&incoming.text("status") in setOf("PLANNED","DONE")
 
     private suspend fun PooledConnection.observeCanonical(id:String,epoch:String,seq:Long,incoming:JsonObject):Pull{
             val old=shadow(id)?:return Pull.REFUSED
@@ -243,7 +283,7 @@ class ProtectedPlanLedgerProof(
                 return Pull.CONFLICT
             }
             // Only clean plan-only change in proof; no tombstone, create, arbitrary row changes or domain side effects.
-            val allowed=setOf("plan","version","updatedAt")
+            val allowed=setOf("plan","fact","start","planCarriedFromId","planCarriedText","version","updatedAt")
             if(local.filterKeys{it !in allowed}!=incoming.filterKeys{it !in allowed})return Pull.REFUSED
             if(local==incoming){
                 updateShadow(id,old.epoch,seq,incoming)
