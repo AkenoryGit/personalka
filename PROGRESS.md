@@ -3602,3 +3602,7 @@ Request-only shared settings and server route; no execution grant or fence. Devi
 
 ### Device installation / execution lease V18 isolated proof
 Persistent synthetic two-installation credential hash and monotonic owner lease, concurrent claim and replay/revoke tests. No route, actual grant/fence, command integration or live state. CI pending.
+
+
+### Server clock / multi-device protected plan proof
+Synthetic-only server canonical timestamp normalization; exact sequence/version authoritative, two actual Room phones; colleague unchanged, tests pending. Remote move/diary normalization, safe lease integration/restore and real device onboarding still required. No activation.

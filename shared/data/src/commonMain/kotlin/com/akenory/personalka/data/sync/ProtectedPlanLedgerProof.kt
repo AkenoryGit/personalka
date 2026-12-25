@@ -21,7 +21,7 @@ import kotlinx.serialization.json.*
  * Explicit synthetic activation installs SQLite triggers; they retain first base and operation across restarts.
  */
 class ProtectedPlanLedgerProof(
-    private val db:PersonalkaDatabase,private val client:HttpClient,private val url:suspend ()->String,
+    private val db:PersonalkaDatabase,private val client:HttpClient,private val canonicalClockProof:Boolean=false,private val url:suspend ()->String,
 ) {
     class Intent internal constructor(internal val id:String,internal val epoch:String,internal val seq:Long,
         internal val operation:String,internal val snapshot:JsonObject)
@@ -87,7 +87,7 @@ class ProtectedPlanLedgerProof(
             val v=base.n("version")?:return@immediateTransaction null
             val t=base.n("updatedAt")?:return@immediateTransaction null
             if(row.text(field).isNullOrBlank()||row[field]==base[field]||row.n("version")!=v+1||
-                (row.n("updatedAt")?:0L)<=t||row.filterKeys{it !in excluded}!=base.filterKeys{it !in excluded}||
+                (if(canonicalClockProof)(row.n("updatedAt")?:0L)<=0L else (row.n("updatedAt")?:0L)<=t)||row.filterKeys{it !in excluded}!=base.filterKeys{it !in excluded}||
                 (expectedSeq!=null&&row.text(field)!=desired))return@immediateTransaction null
             run("UPDATE sync_cas_pending SET operationId=?,requestJson=?,state='PREPARED' WHERE entity='training' AND rowId=?",newOperation,row.toString(),id)
             Intent(id,p.epoch,baseSeq,newOperation,row)
@@ -127,9 +127,9 @@ class ProtectedPlanLedgerProof(
         if(answer["status"]==JsonPrimitive("conflict"))return Reply(i.operation,false,null,null,null)
         val seq=answer.n("seq")
         if(answer["status"]!=JsonPrimitive("accepted")||answer.text("operation_id")!=i.operation||
-            seq==null||seq<=i.seq||answer.n("version")!=version||answer.n("updated_at")!=updated)
+            seq==null||seq<=i.seq||answer.n("version")!=version||(if(canonicalClockProof)(answer.n("updated_at")?:0L)<=0L else answer.n("updated_at")!=updated))
             throw IllegalStateException("CAS protocol response")
-        return Reply(i.operation,true,seq,version,updated)
+        return Reply(i.operation,true,seq,version,requireNotNull(answer.n("updated_at")))
     }
 
     /** Receipt, shadow and exact outbox removal are one transaction. Losing/newer intents stay; no automatic rebase. */
@@ -149,17 +149,24 @@ class ProtectedPlanLedgerProof(
             val seq=r.seq?:return@immediateTransaction Ack.REFUSED
             val version=r.version?:return@immediateTransaction Ack.REFUSED
             val updated=r.updated?:return@immediateTransaction Ack.REFUSED
-            if(seq<=i.seq||version!=i.snapshot.n("version")||updated!=i.snapshot.n("updatedAt"))return@immediateTransaction Ack.REFUSED
+            if(seq<=i.seq||version!=i.snapshot.n("version")||(if(canonicalClockProof)updated<=0 else updated!=i.snapshot.n("updatedAt")))return@immediateTransaction Ack.REFUSED
+            val canonical=if(canonicalClockProof)JsonObject(i.snapshot+mapOf("updatedAt" to JsonPrimitive(updated))) else i.snapshot
             val observed=shadow(i.id)?:return@immediateTransaction Ack.REFUSED
-            if(observed.epoch!=i.epoch||(observed.seq==seq&&observed.row!=i.snapshot))return@immediateTransaction Ack.REFUSED
+            if(observed.epoch!=i.epoch||(observed.seq==seq&&observed.row!=canonical))return@immediateTransaction Ack.REFUSED
             run("INSERT INTO sync_cas_receipt(operationId,entity,rowId,epoch,seq,version,updatedAt) VALUES(?,'training',?,?,?,?,?)",
                 i.operation,i.id,i.epoch,seq,version,updated)
             run("UPDATE sync_cas_shadow SET seq=?,canonicalJson=? WHERE entity='training' AND rowId=? AND epoch=? AND seq<=?",
-                seq,i.snapshot.toString(),i.id,i.epoch,seq)
+                seq,canonical.toString(),i.id,i.epoch,seq)
             val actual=SyncOutbox.read(this,"training",i.id)
             val out=one("SELECT updatedAt FROM sync_outbox WHERE entity='training' AND rowId=?",i.id){it.getLong(0)}
-            if(actual==i.snapshot && out==updated){
-                run("DELETE FROM sync_outbox WHERE entity='training' AND rowId=? AND updatedAt=?",i.id,updated)
+            if(actual==i.snapshot && out==i.snapshot.n("updatedAt") && (!canonicalClockProof||observed.seq<=seq)){
+                if(canonicalClockProof&&actual!=canonical){
+                    val columns=SyncOutbox.columns(this,"training")
+                    if(canonical.keys!=columns)error("canonical receipt columns")
+                    SyncOutbox.write(this,"training",canonical,columns)
+                    if(SyncOutbox.read(this,"training",i.id)!=canonical)error("canonical receipt apply")
+                    SyncOutbox.forget(this,"training",i.id)
+                }else run("DELETE FROM sync_outbox WHERE entity='training' AND rowId=? AND updatedAt=?",i.id,updated)
                 run("DELETE FROM sync_cas_pending WHERE entity='training' AND rowId=?",i.id)
                 Ack.CLEARED
             }else{
