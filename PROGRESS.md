@@ -4,7 +4,7 @@
 
 ### Protected canonical pull · 25.12.2026 (отдельный proof)
 
-[Архитектура](docs/assistant-protected-pull-architecture.md): exact enrolled ordinary-mobile read single live own training, clean plan-only canonical apply without spurious outbox, dirty pending never overwrite, observed shadow + original base preserve conflict, PREPARED replays old receipt without shadow regression, actual two Room phones/Ktor test and reopen; no new schema or production route. Explicit reconciliation/complete protected sync/upgrade still required, no assistant write. Targeted/full CI pending.
+[Архитектура](docs/assistant-protected-pull-architecture.md): exact enrolled ordinary-mobile read single live own training, clean plan-only canonical apply without spurious outbox, dirty pending never overwrite, observed shadow + original base preserve conflict, PREPARED replays old receipt without shadow regression, actual two Room phones/Ktor test and reopen; no new schema or production route. Explicit reconciliation/complete protected sync/upgrade still required, no assistant write. Targeted #51809732367 success, 2 actual tests no fail/skip; full #51809732375 pending. [Single-device pilot preflight/recovery (design)](docs/assistant-single-device-pilot.md).
 
 ### Локальная долговечная CAS очередь · 25.12.2026 (отдельный proof)
 
