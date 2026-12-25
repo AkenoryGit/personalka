@@ -92,7 +92,7 @@ jobs:
             if [[ -n "$emu" ]]; then kill "$emu" 2>/dev/null || true; fi
             if [[ -n "$proxy_pid" ]]; then sudo kill "$proxy_pid" 2>/dev/null || true; fi
             if [[ -n "$server_pid" ]]; then kill -TERM -- "-$server_pid" 2>/dev/null || true; fi
-            rm -f "$RUNNER_TEMP"/assistant-runtime-{code,ready,active,phone-bound,key,crt}
+            rm -f "$RUNNER_TEMP"/assistant-runtime-{code,ready,active,phone-bound,key,crt,browser-state}
           }
           trap cleanup EXIT
           setsid ./gradlew --no-daemon :server:assistantRuntimeAndroidFixture --console=plain > "$RUNNER_TEMP/runtime-fixture.log" 2>&1 &
