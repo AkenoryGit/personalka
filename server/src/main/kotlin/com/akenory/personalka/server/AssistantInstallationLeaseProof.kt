@@ -44,6 +44,15 @@ class AssistantInstallationLeaseProof(private val owner: String, private val ran
             owner,credential.installation,session,capability){it.getBytes(1)} ?: return false
         return MessageDigest.isEqual(stored,hash(credential.secret))
     }
+    /** Existing authenticated installation; no lease is created by a status/poll/commit. */
+    fun live(c:Connection,coach:Coach,session:Long,credential:Credential?):Boolean =
+        credential!=null&&authorized(c,coach,session,credential,"protected_v1")
+    fun owned(c:Connection,coach:Coach,session:Long,credential:Credential?,command:String):Lease?{
+        if(!ownSession(c,coach,session)||credential==null)return null
+        lock(c)
+        if(!authorized(c,coach,session,credential,"protected_v1"))return null
+        return find(c,command)?.takeIf{it.installation==credential.installation}
+    }
     private fun find(c:Connection,command:String):Lease?=
         c.queryOne("SELECT command_id,installation_id,epoch,acknowledged FROM assistant_execution_lease_proof WHERE coach_id=? AND command_id=?",owner,command){
             Lease(it.getString(1),it.getString(2),it.getLong(3),it.getBoolean(4))

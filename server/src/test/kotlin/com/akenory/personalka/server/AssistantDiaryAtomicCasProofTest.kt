@@ -3,6 +3,7 @@ package com.akenory.personalka.server
 import com.akenory.personalka.data.account.MemoryTokens
 import com.akenory.personalka.data.account.AccountException
 import com.akenory.personalka.data.assistant.AssistantDiaryWireProofClient
+import com.akenory.personalka.data.assistant.AssistantMobileCredential
 import com.akenory.personalka.data.calendar.CalendarRepository
 import com.akenory.personalka.data.clients.ClientRepository
 import com.akenory.personalka.data.db.PersonalkaDatabase
@@ -39,7 +40,7 @@ class AssistantDiaryAtomicCasProofTest{
     private class Time(var n:Long)
     private inner class Fixture(
         val database:Database,val client:HttpClient,val token:String,val prefs:MemoryPrefs,val file:File,val time:Time,
-        val r:AssistantDiaryRequest,val grants:AssistantGrants,var db:PersonalkaDatabase,val canonicalClock:Boolean=false,
+        val r:AssistantDiaryRequest,val grants:AssistantGrants,var db:PersonalkaDatabase,val canonicalClock:Boolean=false,val credential:AssistantInstallationLeaseProof.Credential?=null,
     ){
         var deviceOffset=0L
         var calendar=CalendarRepository(db){time.n+deviceOffset}
@@ -48,7 +49,7 @@ class AssistantDiaryAtomicCasProofTest{
         var sync=SyncRepository(db,SyncApi(client){"http://localhost"},MemoryTokens(token),prefs,owner={"a@example.test"},protectedProof=ordinary){time.n+deviceOffset}
         val refs=r.dependencyRefs()
         fun worker(before:suspend ()->Unit={},after:suspend ()->Unit={})=
-            AssistantDiaryWireProofClient(db,calendar,sync,ledger,client,{"http://localhost"},{time.n+deviceOffset},before,after,canonicalClockProof=canonicalClock)
+            AssistantDiaryWireProofClient(db,calendar,sync,ledger,client,{"http://localhost"},{time.n+deviceOffset},before,after,canonicalClockProof=canonicalClock,installation=credential?.let{AssistantMobileCredential(it.installation,it.secret)})
         fun reopen(){
             db.close();db=personalkaDatabase(file.absolutePath)
             calendar=CalendarRepository(db){time.n+deviceOffset};ordinary=ProtectedPlanLedgerProof(db,client){"http://localhost"};ledger=ProtectedDiaryLedgerProof(db,canonicalClockProof=canonicalClock)
@@ -66,7 +67,7 @@ class AssistantDiaryAtomicCasProofTest{
         suspend fun pendingRefs()=db.syncDao().next(10).map{DiaryRowRef(it.entity,it.rowId)}.toSet()
     }
 
-    private fun withFixture(canonicalClock:Boolean=false,mode:String="full",block:suspend ApplicationTestBuilder.(Fixture)->Unit)=testApplication{
+    private fun withFixture(canonicalClock:Boolean=false,mode:String="full",leaseMode:Boolean=false,block:suspend ApplicationTestBuilder.(Fixture)->Unit)=testApplication{
         val database=Database.connect(TestDb.fresh())
         val access=requireNotNull(AssistantAccess.fromEnv("assistant.example.test",mapOf(
             "TRENER_ASSISTANT_ENABLED" to "true","TRENER_ASSISTANT_COACH_ID" to owner,"TRENER_ASSISTANT_MODE" to "durable_otp")))
@@ -76,11 +77,16 @@ class AssistantDiaryAtomicCasProofTest{
             c.update("INSERT INTO coach (id,email,display_name,password_hash,email_confirmed_at) VALUES (?,?,?,'unused',now())",owner,"a@example.test","Fixture")
             auth.accounts.openSession(c,owner,"Fixture chosen phone")
         }
-        val session=database.tx{assertNotNull(auth.accounts.session(it,token)).second}
+        val coachSession=database.tx{assertNotNull(auth.accounts.session(it,token))};val session=coachSession.second
+        val lease=if(leaseMode)AssistantInstallationLeaseProof(owner,reviewRequired=true)else null
+        val credential=if(lease==null)null else database.tx{c->
+            c.update("INSERT INTO assistant_enrollment_request(coach_id,session_id,reviewed_at) VALUES (?,?,now())",owner,session)
+            assertNotNull(lease.enroll(c,coachSession.first,session,true))
+        }
         val grants=AssistantGrants(access,{time.n})
         database.tx{c->assertTrue(grants.save(c,auth.accounts,0,true,true));c.update(
             "UPDATE assistant_grant SET diary_read=true,diary_create=true,revision=revision+1 WHERE coach_id=?",owner)}
-        val stage=AssistantDiaryWireStage(session,device,epoch,canonicalClockProof=canonicalClock)
+        val stage=AssistantDiaryWireStage(session,device,epoch,canonicalClockProof=canonicalClock,lease=lease)
         val client=createClient{
             followRedirects=false
             defaultRequest{
@@ -112,7 +118,7 @@ class AssistantDiaryAtomicCasProofTest{
             val req=AssistantDiaryRequest("fixture_diary_wire_command",t.sync.coachId,id,kid,p.id,rev(t.sync),rev(p.sync),t.start,
                 "Synthetic fact",if(mode in setOf("fact_only","client_plan"))null else "Synthetic behavior",if(target==null)null else "Synthetic next plan",target,time.n,time.n+300_000)
             val prefs=MemoryPrefs().apply{putString("sync.device",device)}
-            val fixture=Fixture(database,client,token,prefs,file,time,req,grants,db,canonicalClock);f=fixture
+            val fixture=Fixture(database,client,token,prefs,file,time,req,grants,db,canonicalClock,credential);f=fixture
             assertTrue(fixture.sync.connect());assertEquals(0,db.syncDao().pending())
             // Exact canonical rows from actual ordinary sync; no fabricated local base.
             val api=SyncApi(client){"http://localhost"}
@@ -190,10 +196,11 @@ class AssistantDiaryAtomicCasProofTest{
         assertEquals("Synthetic fact",f.canonical().getValue(f.refs[0]).second["fact"]!!.jsonPrimitive.content)
     }
 
-    @Test fun canonicalClockDiaryWithSkewAndLostReceipt()=withFixture(canonicalClock=true){f->
+    @Test fun canonicalClockDiaryWithSkewAndLostReceipt()=withFixture(canonicalClock=true,leaseMode=true){f->
         f.deviceOffset=-86_400_000
         assertFailsWith<IllegalStateException>{f.worker(before={f.time.n+=5_000},after={error("lost canonical diary reply")}).runNext(f.token,device,epoch)}
         assertEquals("COMMITTED",f.state());assertEquals(3,f.reserved());assertEquals(f.refs.toSet(),f.pendingRefs())
+        assertEquals(1,f.database.tx{c->c.queryOne("SELECT count(*) FROM assistant_execution_lease_proof WHERE coach_id=? AND NOT acknowledged",owner){it.getInt(1)}})
         val committed=f.canonical()
         val stamps=f.database.tx{c->c.queryOne("SELECT submitted_stamps::text,receipt::text FROM assistant_diary_wire_proof_intent WHERE coach_id=? AND command_id=?",owner,f.r.commandId){Json.parseToJsonElement(it.getString(1)).jsonArray to Json.parseToJsonElement(it.getString(2)).jsonArray}}!!
         assertTrue(stamps.first.zip(stamps.second).all{(submitted,canonical)->submitted.jsonObject["updated_at"]!=canonical.jsonObject["updated_at"]})
@@ -203,6 +210,7 @@ class AssistantDiaryAtomicCasProofTest{
         val localStamps=listOf(f.db.trainingDao().training(f.r.trainingId)!!.sync.updatedAt,f.db.trainingDao().participationsOf(f.r.trainingId).single().sync.updatedAt,
             f.db.trainingDao().training(requireNotNull(f.r.target).id)!!.sync.updatedAt)
         assertEquals(committed.values.map{it.second["updatedAt"]!!.jsonPrimitive.long},localStamps)
+        assertEquals(1,f.database.tx{c->c.queryOne("SELECT count(*) FROM assistant_execution_lease_proof WHERE coach_id=? AND acknowledged",owner){it.getInt(1)}})
         assertEquals(listOf("Synthetic fact","Synthetic behavior","Synthetic next plan"),f.localFields())
     }
 

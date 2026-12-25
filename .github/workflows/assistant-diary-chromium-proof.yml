@@ -2,7 +2,7 @@
 name: Ассистент — actual Chromium diary proof
 on:
   push:
-    branches: ['feature/assistant-write-consolidated-proof', 'feature/assistant-optional-diary-candidate', 'feature/assistant-owner-review-candidate']
+    branches: ['feature/assistant-write-consolidated-proof', 'feature/assistant-optional-diary-candidate', 'feature/assistant-owner-review-candidate', 'feature/assistant-lease-bound-command-candidate']
     paths:
       - 'server/**'
       - 'shared/**'
@@ -12,7 +12,7 @@ permissions:
   contents: read
 jobs:
   browser:
-    if: github.ref == 'refs/heads/feature/assistant-write-consolidated-proof' || github.ref == 'refs/heads/feature/assistant-optional-diary-candidate' || github.ref == 'refs/heads/feature/assistant-owner-review-candidate'
+    if: github.ref == 'refs/heads/feature/assistant-write-consolidated-proof' || github.ref == 'refs/heads/feature/assistant-optional-diary-candidate' || github.ref == 'refs/heads/feature/assistant-owner-review-candidate' || github.ref == 'refs/heads/feature/assistant-lease-bound-command-candidate'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     services:

@@ -2,6 +2,7 @@ package com.akenory.personalka.server
 
 import com.akenory.personalka.data.account.MemoryTokens
 import com.akenory.personalka.data.assistant.AssistantTypedMoveProofClient
+import com.akenory.personalka.data.assistant.AssistantMobileCredential
 import com.akenory.personalka.data.calendar.CalendarRepository
 import com.akenory.personalka.data.clients.ClientRepository
 import com.akenory.personalka.data.db.PersonalkaDatabase
@@ -46,7 +47,7 @@ class AssistantTypedMoveE2EProofTest {
     private data class Preview(val id:String,val secret:String)
     private inner class Fixture(
         val database:Database,val client:HttpClient,val token:String,val cookie:String,val csrf:String,val grants:AssistantGrants,
-        val prefs:MemoryPrefs,val file:File,val time:Time,val training:String,var db:PersonalkaDatabase,val canonicalClock:Boolean=false,
+        val prefs:MemoryPrefs,val file:File,val time:Time,val training:String,var db:PersonalkaDatabase,val canonicalClock:Boolean=false,val lease:AssistantInstallationLeaseProof?=null,val credential:AssistantInstallationLeaseProof.Credential?=null,val coachSession:Pair<Coach,Long>,
     ){
         var deviceOffset=0L
         var calendar=CalendarRepository(db){time.n+deviceOffset}
@@ -58,8 +59,8 @@ class AssistantTypedMoveE2EProofTest {
             ledger=ProtectedPlanLedgerProof(db,client,canonicalClockProof=canonicalClock){"http://localhost"}
             sync=SyncRepository(db,SyncApi(client){"http://localhost"},MemoryTokens(token),prefs,owner={"a@example.test"},protectedProof=ledger){time.n+deviceOffset}
         }
-        fun worker(before:suspend ()->Unit={},after:suspend ()->Unit={})=
-            AssistantTypedMoveProofClient(db,calendar,sync,ledger,client,{"http://localhost"},{time.n+deviceOffset},before,after,canonicalClockProof=canonicalClock)
+        fun worker(before:suspend ()->Unit={},after:suspend ()->Unit={},credential:AssistantInstallationLeaseProof.Credential?=this.credential)=
+            AssistantTypedMoveProofClient(db,calendar,sync,ledger,client,{"http://localhost"},{time.n+deviceOffset},before,after,canonicalClockProof=canonicalClock,installation=credential?.let{AssistantMobileCredential(it.installation,it.secret)})
         suspend fun preview(target:String="2026-12-26T17:00"):Preview{
             val response=client.submitForm("$root/preview",parameters{append("csrf",csrf);append("training",training);append("new_start",target)}){
                 header(HttpHeaders.Cookie,cookie);header("Origin",origin)
@@ -79,7 +80,7 @@ class AssistantTypedMoveE2EProofTest {
         suspend fun state(id:String):String?=database.tx{it.queryOne("SELECT state FROM assistant_move_write_intent WHERE coach_id=? AND command_id=?",owner,id){r->r.getString(1)}}
         suspend fun reserved():Int=database.tx{it.queryOne("SELECT count(*) FROM owner_sync_reserved_row WHERE coach_id=?",owner){r->r.getInt(1)}?:-1}
     }
-    private fun withFixture(canonicalClock:Boolean=false,block:suspend ApplicationTestBuilder.(Fixture)->Unit)=testApplication {
+    private fun withFixture(canonicalClock:Boolean=false,leaseMode:Boolean=false,block:suspend ApplicationTestBuilder.(Fixture)->Unit)=testApplication {
         val database=Database.connect(TestDb.fresh())
         val access=requireNotNull(AssistantAccess.fromEnv("assistant.example.test",mapOf(
             "TRENER_ASSISTANT_ENABLED" to "true","TRENER_ASSISTANT_COACH_ID" to owner,"TRENER_ASSISTANT_MODE" to "durable_otp")))
@@ -89,7 +90,12 @@ class AssistantTypedMoveE2EProofTest {
             c.update("INSERT INTO coach (id,email,display_name,password_hash,email_confirmed_at) VALUES (?,?,?,'unused',now())",owner,"a@example.test","Fixture")
             auth.accounts.openSession(c,owner,"Fixture chosen phone")
         }
-        val session=database.tx{assertNotNull(auth.accounts.session(it,token)).second}
+        val coachSession=database.tx{assertNotNull(auth.accounts.session(it,token))};val session=coachSession.second
+        val lease=if(leaseMode)AssistantInstallationLeaseProof(owner,reviewRequired=true)else null
+        val credential=if(lease==null)null else database.tx{c->
+            c.update("INSERT INTO assistant_enrollment_request(coach_id,session_id,reviewed_at) VALUES (?,?,now())",owner,session)
+            assertNotNull(lease.enroll(c,coachSession.first,session,true))
+        }
         val grants=AssistantGrants(access,{time.n})
         val (cookie,csrf)=database.tx{c->
             assertTrue(grants.save(c,auth.accounts,0,true,true))
@@ -105,7 +111,7 @@ class AssistantTypedMoveE2EProofTest {
         }
         application{trener(database,auth=auth,sync=Sync{time.n},assistant=access,
             syncFenceProof=OwnerSyncFenceProof(owner,mapOf(session to device),ordinarySession=session){time.n},
-            assistantTypedMove=AssistantTypedMoveStage(session,device,epoch,canonicalClockProof=canonicalClock))}
+            assistantTypedMove=AssistantTypedMoveStage(session,device,epoch,canonicalClockProof=canonicalClock,lease=lease))}
         val file=File.createTempFile("personalka-typed-move",".db");file.delete()
         val db=personalkaDatabase(file.absolutePath)
         var fixture:Fixture?=null
@@ -119,7 +125,7 @@ class AssistantTypedMoveE2EProofTest {
             time.n+=1000
             val id=assertNotNull(assertIs<SaveResult.Saved>(calendar.forms.create(TrainingDraft(LocalDateTime(2026,12,26,16,0),pt,listOf(kid),null,place,50))).createdId)
             val prefs=MemoryPrefs().apply{putString("sync.device",device)}
-            val f=Fixture(database,client,token,cookie,csrf,grants,prefs,file,time,id,db,canonicalClock);fixture=f
+            val f=Fixture(database,client,token,cookie,csrf,grants,prefs,file,time,id,db,canonicalClock,lease,credential,coachSession);fixture=f
             time.n+=1000;assertTrue(f.sync.connect());assertEquals(0,db.syncDao().pending())
             val base=f.canonical()
             assertTrue(f.ledger.enable(id,base.first,epoch,base.second))
@@ -180,11 +186,14 @@ class AssistantTypedMoveE2EProofTest {
         assertEquals(1,f.reserved())
     }
 
-    @Test fun canonicalClockMoveWithSkewAndLostReceipt()=withFixture(canonicalClock=true){f->
+    @Test fun canonicalClockMoveWithSkewAndLostReceipt()=withFixture(canonicalClock=true,leaseMode=true){f->
         val p=f.preview();assertEquals(HttpStatusCode.OK,f.confirm(p).status)
         f.deviceOffset=86_400_000
+        assertFailsWith<com.akenory.personalka.data.account.AccountException>{f.worker(credential=null).runNext(f.token,device,epoch)}
+        assertEquals("QUEUED",f.state(p.id));assertEquals(0,f.reserved());assertEquals(0,f.db.syncDao().pending())
         assertFailsWith<IllegalStateException>{f.worker(before={f.time.n+=5_000},after={error("lost canonical reply")}).runNext(f.token,device,epoch)}
         assertEquals("COMMITTED",f.state(p.id));assertEquals(1,f.reserved());assertEquals(1,f.db.syncDao().pending())
+        assertEquals(1,f.database.tx{c->c.queryOne("SELECT count(*) FROM assistant_execution_lease_proof WHERE coach_id=? AND NOT acknowledged",owner){it.getInt(1)}})
         val canonical=f.canonical()
         val rawStamp=f.database.tx{c->c.queryOne("SELECT submitted_updated_at,canonical_updated_at FROM assistant_move_write_intent WHERE coach_id=? AND command_id=?",owner,p.id){it.getLong(1) to it.getLong(2)}}!!
         assertNotEquals(rawStamp.first,rawStamp.second);assertEquals(rawStamp.second,canonical.second["updatedAt"]!!.jsonPrimitive.long)
@@ -192,7 +201,18 @@ class AssistantTypedMoveE2EProofTest {
         assertEquals("ACKNOWLEDGED",assertNotNull(f.worker().runNext(f.token,device,epoch)).state)
         assertEquals(canonical,f.canonical());assertEquals(0,f.reserved());assertEquals(0,f.db.syncDao().pending())
         assertEquals(rawStamp.second,f.db.trainingDao().training(f.training)!!.sync.updatedAt)
+        assertEquals(1,f.database.tx{c->c.queryOne("SELECT count(*) FROM assistant_execution_lease_proof WHERE coach_id=? AND acknowledged",owner){it.getInt(1)}})
         assertTrue("Сохранено и подтверждено телефоном" in f.confirm(p).bodyAsText())
+    }
+
+    @Test fun revokedInstallationCannotCommitAndUncertainLeaseCannotTransfer()=withFixture(canonicalClock=true,leaseMode=true){f->
+        val p=f.preview();assertEquals(HttpStatusCode.OK,f.confirm(p).status);val before=f.canonical()
+        assertFailsWith<com.akenory.personalka.data.account.AccountException>{
+            f.worker(before={f.database.tx{c->assertTrue(requireNotNull(f.lease).revoke(c,f.coachSession.first,f.coachSession.second,requireNotNull(f.credential)))}}).runNext(f.token,device,epoch)
+        }
+        assertEquals(before,f.canonical());assertEquals("RESERVED",f.state(p.id));assertEquals(1,f.reserved())
+        assertEquals(1,f.db.syncDao().pending())
+        assertEquals(1,f.database.tx{c->c.queryOne("SELECT count(*) FROM assistant_execution_lease_proof WHERE coach_id=? AND NOT acknowledged",owner){it.getInt(1)}})
     }
 
     @Test fun typedWriteProofAbsentByDefault()=testApplication{

@@ -21,7 +21,7 @@ import java.util.Base64
 import java.util.UUID
 
 /** Explicit synthetic route injection only. Main production never enables a write stage. */
-class AssistantTypedMoveStage internal constructor(internal val sessionId:Long,internal val deviceId:String,internal val epoch:String,internal val canonicalClockProof:Boolean=false)
+class AssistantTypedMoveStage internal constructor(internal val sessionId:Long,internal val deviceId:String,internal val epoch:String,internal val canonicalClockProof:Boolean=false,internal val lease:AssistantInstallationLeaseProof?=null)
 
 private const val WRITE_ROOT="/assistant/move-write-proof"
 private const val WRITE_MOBILE="/api/v1/assistant/move-write-proof"
@@ -56,11 +56,12 @@ private class MoveWriteStore(
     }
     fun csrf(c:Connection,key:String?):String?=if(revision(c)==null)null else grants.csrf(c,auth.accounts,key)
     fun fence(c:Connection):Boolean=c.queryOne("SELECT epoch FROM owner_sync_fence WHERE coach_id=?",access.coachId){it.getString(1)}==stage.epoch
-    fun mobile(c:Connection,token:String?,device:String?,epoch:String?,cap:String?):Boolean{
+    fun mobile(c:Connection,token:String?,device:String?,epoch:String?,cap:String?,credential:AssistantInstallationLeaseProof.Credential?):Boolean{
         if(token==null||device!=stage.deviceId||epoch!=stage.epoch||cap!=WRITE_CAP||!fence(c))return false
         if(grants.eligible(c,auth.accounts)==null)return false
         return c.queryOne("SELECT coach_id FROM coach_session WHERE id=? AND token_hash=? AND expires_at>now()",
-            stage.sessionId,Accounts.tokenHash(token)){it.getString(1)}==access.coachId
+            stage.sessionId,Accounts.tokenHash(token)){it.getString(1)}==access.coachId &&
+            (stage.lease==null||auth.accounts.byId(c,access.coachId)?.let{stage.lease.live(c,it,stage.sessionId,credential)}==true)
     }
     fun deps(c:Connection):String{
         val pair=c.queryOne("SELECT COALESCE(max(seq),0),count(*) FROM sync_row WHERE owner IN (?,?)",access.coachId,Sync.CLUB){
@@ -125,13 +126,18 @@ private class MoveWriteStore(
     }
     private fun reserved(c:Connection,row:WriteIntent)=c.queryOne("SELECT command_id FROM owner_sync_reserved_row WHERE coach_id=? AND epoch=? AND entity='training' AND row_id=?",
         access.coachId,stage.epoch,row.r.trainingId){it.getString(1)}==row.r.commandId
-    fun reserve(c:Connection,row:WriteIntent,rev:Long?):String{
-        if(row.state=="RESERVED")return invalid(c,row,rev)?.also{mark(c,row,it)}?:if(reserved(c,row))"RESERVED" else "CONFLICT"
+    private fun ownedLease(c:Connection,row:WriteIntent,credential:AssistantInstallationLeaseProof.Credential?)=auth.accounts.byId(c,access.coachId)?.let{stage.lease?.owned(c,it,stage.sessionId,credential,"move:"+row.r.commandId)}
+    fun reserve(c:Connection,row:WriteIntent,rev:Long?,credential:AssistantInstallationLeaseProof.Credential?):String{
+        if(row.state=="RESERVED")return invalid(c,row,rev)?.also{mark(c,row,it)}?:if(reserved(c,row)&&(stage.lease==null||ownedLease(c,row,credential)!=null))"RESERVED" else "CONFLICT"
         if(row.state!="QUEUED")return row.state
         invalid(c,row,rev)?.let{mark(c,row,it);return it}
         if(c.queryOne("SELECT 1 FROM owner_sync_reserved_row WHERE coach_id=? AND epoch=? AND entity='training' AND row_id=?",
             access.coachId,stage.epoch,row.r.trainingId){true}==true){
             mark(c,row,"CONFLICT");return "CONFLICT"
+        }
+        if(stage.lease!=null){
+            val coach=auth.accounts.byId(c,access.coachId)?:return "REVOKED"
+            if(credential==null||stage.lease.claim(c,coach,stage.sessionId,credential,"protected_v1","move:"+row.r.commandId)==null)return "QUEUED"
         }
         c.update("INSERT INTO owner_sync_reserved_row(coach_id,epoch,entity,row_id,command_id) VALUES(?,?,'training',?,?)",
             access.coachId,stage.epoch,row.r.trainingId,row.r.commandId)
@@ -140,7 +146,8 @@ private class MoveWriteStore(
     fun receipt(row:WriteIntent)=buildJsonObject{
         put("state",row.state);row.seq?.let{put("seq",it)};row.version?.let{put("version",it)};row.updated?.let{put("updated_at",it)}
     }
-    fun commit(c:Connection,row:WriteIntent,rev:Long?,version:Long,updated:Long):JsonObject{
+    fun commit(c:Connection,row:WriteIntent,rev:Long?,version:Long,updated:Long,credential:AssistantInstallationLeaseProof.Credential?):JsonObject{
+        if(stage.lease!=null&&ownedLease(c,row,credential)==null)return writeState("CONFLICT")
         if(!bound(row))return writeState("REVOKED")
         if(row.state in listOf("COMMITTED","ACKNOWLEDGED"))
             return if(row.version==version&&(row.submittedUpdated?:row.updated)==updated)receipt(row) else writeState("CONFLICT")
@@ -160,12 +167,17 @@ private class MoveWriteStore(
             WHERE coach_id=? AND command_id=? AND state='RESERVED'""",seq,version,canonicalUpdated,updated,access.coachId,row.r.commandId)
         return receipt(row.copy(state="COMMITTED",seq=seq,version=version,updated=canonicalUpdated,submittedUpdated=updated))
     }
-    fun ack(c:Connection,row:WriteIntent,seq:Long):JsonObject{
+    fun ack(c:Connection,row:WriteIntent,seq:Long,credential:AssistantInstallationLeaseProof.Credential?):JsonObject{
+        val execution=if(stage.lease!=null)ownedLease(c,row,credential)?:return writeState("CONFLICT")else null
         if(!bound(row)||row.seq!=seq)return writeState("CONFLICT")
         if(row.state=="ACKNOWLEDGED")return receipt(row)
         if(row.state!="COMMITTED"||!reserved(c,row))return writeState("CONFLICT")
         val current=c.queryOne("SELECT seq FROM sync_row WHERE owner=? AND entity='training' AND id=? AND deleted_at IS NULL",access.coachId,row.r.trainingId){it.getLong(1)}
         if(current!=seq)return writeState("CONFLICT")
+        if(stage.lease!=null){
+            val coach=auth.accounts.byId(c,access.coachId)?:return writeState("REVOKED")
+            if(credential==null||execution==null||!stage.lease.acknowledge(c,coach,stage.sessionId,credential,"protected_v1",execution,true))return writeState("CONFLICT")
+        }
         c.update("UPDATE assistant_move_write_intent SET state='ACKNOWLEDGED' WHERE coach_id=? AND command_id=? AND state='COMMITTED'",access.coachId,row.r.commandId)
         c.update("DELETE FROM owner_sync_reserved_row WHERE coach_id=? AND epoch=? AND entity='training' AND row_id=? AND command_id=?",
             access.coachId,stage.epoch,row.r.trainingId,row.r.commandId)
@@ -264,7 +276,7 @@ internal fun Route.assistantTypedMoveProof(database:Database,auth:Auth,access:As
         val result=database.tx{c->
             val rev=store.revision(c,true)
             c.queryOne("SELECT pg_advisory_xact_lock(hashtext('sync'))"){}
-            if(!store.mobile(c,call.bearer(),f.wText("device_id"),f.wText("epoch"),f.wText("capability")))return@tx null
+            if(!store.mobile(c,call.bearer(),f.wText("device_id"),f.wText("epoch"),f.wText("capability"),call.installationProofCredential()))return@tx null
             val row=store.next(c)?.let{store.stored(c,it,true)}?:return@tx buildJsonObject{put("command",JsonNull);if(stage.canonicalClockProof)put("server_now",now())}
             if(!store.bound(row))return@tx null
             if(row.state!="COMMITTED")store.invalid(c,row,rev)?.let{store.mark(c,row,it);return@tx buildJsonObject{put("command",JsonNull);if(stage.canonicalClockProof)put("server_now",now())}}
@@ -281,17 +293,17 @@ internal fun Route.assistantTypedMoveProof(database:Database,auth:Auth,access:As
         val result=database.tx{c->
             val rev=store.revision(c,true)
             c.queryOne("SELECT pg_advisory_xact_lock(hashtext('sync'))"){}
-            if(!store.mobile(c,call.bearer(),f.wText("device_id"),f.wText("epoch"),f.wText("capability")))return@tx null
+            if(!store.mobile(c,call.bearer(),f.wText("device_id"),f.wText("epoch"),f.wText("capability"),call.installationProofCredential()))return@tx null
             val row=store.stored(c,id,true)?:return@tx null
             if(!store.bound(row))return@tx null
             when(action){
-                "reserve"->writeState(store.reserve(c,row,rev))
+                "reserve"->writeState(store.reserve(c,row,rev,call.installationProofCredential()))
                 "refuse"->{
                     if(f.wText("reason")!="LOCAL_PENDING"&&!AssistantMoveRefusal.entries.any{it.name==f.wText("reason")})return@tx null
                     if(row.state in listOf("QUEUED","RESERVED")){store.mark(c,row,"CONFLICT");writeState("CONFLICT")}else writeState(row.state)
                 }
-                "commit"->store.commit(c,row,rev,f.wLong("version")?:return@tx null,f.wLong("updated_at")?:return@tx null)
-                else->store.ack(c,row,f.wLong("seq")?:return@tx null)
+                "commit"->store.commit(c,row,rev,f.wLong("version")?:return@tx null,f.wLong("updated_at")?:return@tx null,call.installationProofCredential())
+                else->store.ack(c,row,f.wLong("seq")?:return@tx null,call.installationProofCredential())
             }
         }?:return@post call.denied()
         call.respondJson(result)

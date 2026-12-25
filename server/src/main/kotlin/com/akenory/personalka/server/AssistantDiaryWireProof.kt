@@ -25,7 +25,7 @@ import kotlinx.html.*
 import kotlinx.datetime.LocalDate
 
 /** Synthetic only; fixture seeds already approved command, no browser/production enrollment or actual scope UI. */
-class AssistantDiaryWireStage internal constructor(internal val sessionId:Long,internal val deviceId:String,internal val epoch:String,key:ByteArray=ByteArray(32).also{SecureRandom().nextBytes(it)},internal val canonicalClockProof:Boolean=false) {
+class AssistantDiaryWireStage internal constructor(internal val sessionId:Long,internal val deviceId:String,internal val epoch:String,key:ByteArray=ByteArray(32).also{SecureRandom().nextBytes(it)},internal val canonicalClockProof:Boolean=false,internal val lease:AssistantInstallationLeaseProof?=null) {
     internal val payloadKey=key.copyOf().also{require(it.size==32)}
 }
 
@@ -75,10 +75,11 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
             if(lock)" FOR UPDATE"else "",access.coachId){it.getLong(1)}
     }
     private fun fence(c:Connection)=c.queryOne("SELECT epoch FROM owner_sync_fence WHERE coach_id=?",access.coachId){it.getString(1)}==stage.epoch
-    private fun mobile(c:Connection,token:String?,device:String?,epoch:String?,cap:String?):Boolean=
+    private fun mobile(c:Connection,token:String?,device:String?,epoch:String?,cap:String?,credential:AssistantInstallationLeaseProof.Credential?):Boolean=
         token!=null&&device==stage.deviceId&&epoch==stage.epoch&&cap==DIARY_CAP&&fence(c)&&grants.eligible(c,auth.accounts)!=null&&
             c.queryOne("SELECT coach_id FROM coach_session WHERE id=? AND token_hash=? AND expires_at>now()",
-                stage.sessionId,Accounts.tokenHash(token)){it.getString(1)}==access.coachId
+                stage.sessionId,Accounts.tokenHash(token)){it.getString(1)}==access.coachId&&
+            (stage.lease==null||auth.accounts.byId(c,access.coachId)?.let{stage.lease.live(c,it,stage.sessionId,credential)}==true)
 
     private val selections=LinkedHashMap<String,DiaryBrowserSelection>()
     private val browserPreviews=LinkedHashMap<String,DiaryBrowserPreview>()
@@ -276,12 +277,17 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
     private fun mark(c:Connection,row:Stored,state:String)=c.update("UPDATE assistant_diary_wire_proof_intent SET state=? WHERE coach_id=? AND command_id=? AND state IN ('QUEUED','RESERVED')",state,access.coachId,row.r.commandId)
     private fun reserved(c:Connection,row:Stored,ref:DiaryRowRef)=c.queryOne("SELECT command_id FROM owner_sync_reserved_row WHERE coach_id=? AND epoch=? AND entity=? AND row_id=?",
         access.coachId,stage.epoch,ref.entity,ref.id){it.getString(1)}==row.r.commandId
-    private fun reserve(c:Connection,row:Stored,rev:Long?):JsonObject{
-        if(row.state=="RESERVED")return invalid(c,row,rev)?.let{mark(c,row,it);dState(it)}?:dState(if(row.r.refs().all{reserved(c,row,it)})"RESERVED" else "CONFLICT")
+    private fun ownedLease(c:Connection,row:Stored,credential:AssistantInstallationLeaseProof.Credential?)=auth.accounts.byId(c,access.coachId)?.let{stage.lease?.owned(c,it,stage.sessionId,credential,"diary:"+row.r.commandId)}
+    private fun reserve(c:Connection,row:Stored,rev:Long?,credential:AssistantInstallationLeaseProof.Credential?):JsonObject{
+        if(row.state=="RESERVED")return invalid(c,row,rev)?.let{mark(c,row,it);dState(it)}?:dState(if(row.r.refs().all{reserved(c,row,it)}&&(stage.lease==null||ownedLease(c,row,credential)!=null))"RESERVED" else "CONFLICT")
         if(row.state!="QUEUED")return dState(row.state)
         invalid(c,row,rev)?.let{mark(c,row,it);return dState(it)}
         if(row.r.refs().any{ref->c.queryOne("SELECT 1 FROM owner_sync_reserved_row WHERE coach_id=? AND epoch=? AND entity=? AND row_id=?",
                 access.coachId,stage.epoch,ref.entity,ref.id){true}==true}){mark(c,row,"CONFLICT");return dState("CONFLICT")}
+        if(stage.lease!=null){
+            val coach=auth.accounts.byId(c,access.coachId)?:return dState("REVOKED")
+            if(credential==null||stage.lease.claim(c,coach,stage.sessionId,credential,"protected_v1","diary:"+row.r.commandId)==null)return dState("QUEUED")
+        }
         for(ref in row.r.refs())c.update("INSERT INTO owner_sync_reserved_row(coach_id,epoch,entity,row_id,command_id) VALUES (?,?,?,?,?)",
             access.coachId,stage.epoch,ref.entity,ref.id,row.r.commandId)
         mark(c,row,"RESERVED");return dState("RESERVED")
@@ -307,7 +313,8 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
         return rows
     }
     private fun receipt(row:Stored)=buildJsonObject{put("state",row.state);row.receipt?.let{put("rows",it)}}
-    private fun commit(c:Connection,row:Stored,rev:Long?,provided:JsonArray):JsonObject{
+    private fun commit(c:Connection,row:Stored,rev:Long?,provided:JsonArray,credential:AssistantInstallationLeaseProof.Credential?):JsonObject{
+        if(stage.lease!=null&&ownedLease(c,row,credential)==null)return dState("CONFLICT")
         val given=stamps(provided)?:return dState("CONFLICT")
         if(!bound(row))return dState("REVOKED")
         if(row.state in listOf("COMMITTED","ACKNOWLEDGED"))
@@ -341,7 +348,8 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
             results.toString(),provided.toString(),access.coachId,row.r.commandId)
         return receipt(row.copy(state="COMMITTED",receipt=results,submitted=provided))
     }
-    private fun ack(c:Connection,row:Stored,provided:JsonArray):JsonObject{
+    private fun ack(c:Connection,row:Stored,provided:JsonArray,credential:AssistantInstallationLeaseProof.Credential?):JsonObject{
+        val execution=if(stage.lease!=null)ownedLease(c,row,credential)?:return dState("CONFLICT")else null
         if(!bound(row)||provided!=row.receipt)return dState("CONFLICT")
         if(row.state=="ACKNOWLEDGED")return receipt(row)
         if(row.state!="COMMITTED")return dState("CONFLICT")
@@ -355,14 +363,18 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
             val current=c.queryOne("SELECT seq FROM sync_row WHERE owner=? AND entity=? AND id=? AND deleted_at IS NULL",access.coachId,ref.entity,ref.id){it.getLong(1)}
             if(current!=row.seqs[ref]||!reserved(c,row,ref))return dState("CONFLICT")
         }
+        if(stage.lease!=null){
+            val coach=auth.accounts.byId(c,access.coachId)?:return dState("REVOKED")
+            if(credential==null||execution==null||!stage.lease.acknowledge(c,coach,stage.sessionId,credential,"protected_v1",execution,true))return dState("CONFLICT")
+        }
         c.update("UPDATE assistant_diary_wire_proof_intent SET state='ACKNOWLEDGED' WHERE coach_id=? AND command_id=? AND state='COMMITTED'",access.coachId,row.r.commandId)
         c.update("DELETE FROM owner_sync_reserved_row WHERE coach_id=? AND epoch=? AND command_id=?",access.coachId,stage.epoch,row.r.commandId)
         return receipt(row.copy(state="ACKNOWLEDGED"))
     }
-    fun handle(c:Connection,token:String?,body:JsonObject,action:String):JsonObject?{
+    fun handle(c:Connection,token:String?,body:JsonObject,action:String,credential:AssistantInstallationLeaseProof.Credential?=null):JsonObject?{
         val rev=revision(c,true)
         c.queryOne("SELECT pg_advisory_xact_lock(hashtext('sync'))"){}
-        if(!mobile(c,token,body.dText("device_id"),body.dText("epoch"),body.dText("capability")))return null
+        if(!mobile(c,token,body.dText("device_id"),body.dText("epoch"),body.dText("capability"),credential))return null
         if(action=="poll"){
             val id=c.queryOne("SELECT command_id FROM assistant_diary_wire_proof_intent WHERE coach_id=? AND epoch=? AND state IN ('QUEUED','RESERVED','COMMITTED') ORDER BY issued_at,command_id LIMIT 1",access.coachId,stage.epoch){it.getString(1)}
             val row=id?.let{stored(c,it)}?:return buildJsonObject{put("command",JsonNull);if(stage.canonicalClockProof)put("server_now",now())}
@@ -373,9 +385,9 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
         val row=stored(c,body.dText("command_id")?:return null)?:return null
         if(!bound(row))return null
         return when(action){
-            "reserve"->reserve(c,row,rev)
+            "reserve"->reserve(c,row,rev,credential)
             "refuse"->{if(row.state in listOf("QUEUED","RESERVED")){mark(c,row,"CONFLICT");dState("CONFLICT")}else dState(row.state)}
-            "commit"->commit(c,row,rev,body["rows"] as? JsonArray?:return null)
+            "commit"->commit(c,row,rev,body["rows"] as? JsonArray?:return null,credential)
             "ack"->ack(c,row,body["rows"] as? JsonArray?:return null)
             else->null
         }
@@ -500,7 +512,7 @@ internal fun Route.assistantDiaryWireProof(database:Database,auth:Auth,access:As
         val keys=setOf("device_id","epoch","capability")+(if(action=="poll")emptySet() else setOf("command_id"))+
             (if(action in listOf("commit","ack"))setOf("rows")else emptySet())
         if(body.keys!=keys)return@post call.respond(HttpStatusCode.BadRequest)
-        val result=database.tx{c->store.handle(c,call.bearer(),body,action)}?:return@post call.respond(HttpStatusCode.Forbidden)
+        val result=database.tx{c->store.handle(c,call.bearer(),body,action,call.installationProofCredential())}?:return@post call.respond(HttpStatusCode.Forbidden)
         call.respondJson(result)
     }
 }

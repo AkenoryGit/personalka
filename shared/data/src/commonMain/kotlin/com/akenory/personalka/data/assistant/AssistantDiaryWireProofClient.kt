@@ -9,6 +9,7 @@ import com.akenory.personalka.data.sync.*
 import com.akenory.personalka.domain.assistant.*
 import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.http.ContentType
@@ -20,7 +21,7 @@ import kotlinx.serialization.json.*
 class AssistantDiaryWireProofClient(
     private val db:PersonalkaDatabase,private val calendar:CalendarRepository,private val sync:SyncRepository,
     private val ledger:ProtectedDiaryLedgerProof,private val http:HttpClient,private val url:suspend ()->String,private val clock:()->Long,
-    private val beforeCommit:suspend ()->Unit={},private val afterCommit:suspend ()->Unit={},private val canonicalClockProof:Boolean=false,
+    private val beforeCommit:suspend ()->Unit={},private val afterCommit:suspend ()->Unit={},private val canonicalClockProof:Boolean=false,private val installation:AssistantMobileCredential?=null,
 ){
     data class Outcome(val commandId:String,val state:String)
     private data class Command(val r:AssistantDiaryRequest,val epoch:String,val state:String,val seqs:Map<DiaryRowRef,Long>)
@@ -38,7 +39,7 @@ class AssistantDiaryWireProofClient(
     private suspend fun call(token:String,device:String,epoch:String,path:String,extra:Map<String,JsonElement> = emptyMap()):JsonObject{
         val body=JsonObject(mapOf("device_id" to JsonPrimitive(device),"epoch" to JsonPrimitive(epoch),"capability" to JsonPrimitive("assistant_diary_wire_proof_v1"))+extra)
         return serverCall{http.post(url().trimEnd('/')+"/api/v1/assistant/diary-wire-proof/"+path){
-            bearerAuth(token);setBody(TextContent(body.toString(),ContentType.Application.Json))
+            bearerAuth(token);installation?.let{header("X-Personalka-Installation",it.installation);header("X-Personalka-Installation-Secret",it.secret)};setBody(TextContent(body.toString(),ContentType.Application.Json))
         }}
     }
     private fun parse(row:JsonObject):Command{

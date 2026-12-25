@@ -3624,3 +3624,7 @@ Mandatory fact; omitted behavior/plan preserved, 1–3 actual mutation rows, exa
 
 ### V21 owner request recognition
 Exact owner web admin review using existing password/fake OTP, CSRF, origin and current request ID. Request is recognized only; still no execution credential, fence, activation or write scope. CI pending. No production changes.
+
+
+### Typed command lease binding (synthetic)
+Actual move/diary reserve/commit/ack bound to persistent own installation credential and owner-global lease; missing/revoked credential fails closed and uncertain lease retained. CI pending. No production.

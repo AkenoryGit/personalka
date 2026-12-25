@@ -10,6 +10,7 @@ import com.akenory.personalka.data.sync.SyncRepository
 import com.akenory.personalka.domain.assistant.*
 import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.http.ContentType
@@ -24,7 +25,7 @@ class AssistantTypedMoveProofClient(
     private val clock:()->Long,
     private val beforeCommit:suspend ()->Unit={},
     private val afterCommit:suspend ()->Unit={},
-    private val canonicalClockProof:Boolean=false,
+    private val canonicalClockProof:Boolean=false,private val installation:AssistantMobileCredential?=null,
 ){
     private fun engine(serverNow:Long?):AssistantMoveProof{
         if(serverNow==null)return AssistantMoveProof(db,calendar,clock=clock)
@@ -41,7 +42,7 @@ class AssistantTypedMoveProofClient(
     private suspend fun call(token:String,device:String,epoch:String,path:String,extra:Map<String,JsonElement> = emptyMap()):JsonObject{
         val body=JsonObject(mapOf("device_id" to JsonPrimitive(device),"epoch" to JsonPrimitive(epoch),"capability" to JsonPrimitive("assistant_typed_move_proof_v1"))+extra)
         return serverCall{http.post(url().trimEnd('/')+"/api/v1/assistant/move-write-proof/"+path){
-            bearerAuth(token);setBody(TextContent(body.toString(),ContentType.Application.Json))
+            bearerAuth(token);installation?.let{header("X-Personalka-Installation",it.installation);header("X-Personalka-Installation-Secret",it.secret)};setBody(TextContent(body.toString(),ContentType.Application.Json))
         }}
     }
     private fun parse(row:JsonObject):Command{
