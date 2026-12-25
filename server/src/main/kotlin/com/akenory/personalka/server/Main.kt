@@ -10,6 +10,7 @@ import io.ktor.server.plugins.calllogging.CallLogging
 import io.ktor.server.routing.routing
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
 import kotlin.system.exitProcess
 import kotlin.time.Duration.Companion.hours
@@ -33,7 +34,12 @@ fun Application.trener(
     assistantTypedMove: AssistantTypedMoveStage? = null,
     assistantDiaryWire: AssistantDiaryWireStage? = null,
     assistantEnrollmentProof: AssistantEnrollmentRequestProof? = null,
+    assistantWriteRuntime:AssistantWriteRuntime?=null,
 ) {
+    require(assistantWriteRuntime==null||(assistantWriteRuntime.owner==assistant?.coachId&&assistantEnrollmentProof==null&&assistantTypedMove==null&&assistantDiaryWire==null))
+    val enrollment=assistantWriteRuntime?.enrollment?:assistantEnrollmentProof
+    val move=assistantWriteRuntime?.move?:assistantTypedMove
+    val diary=assistantWriteRuntime?.diary?:assistantDiaryWire
     install(CallLogging) {
         // Токен кабинета в журнал не попадает (6.2): ссылка — как пароль.
         format { call -> "${call.response.status()}: ${call.request.local.method.value} ${maskCabinet(call.request.local.uri)}" }
@@ -43,19 +49,19 @@ fun Application.trener(
     routing {
         health(version, database)
         auth(database, auth)
-        assistantEnrollmentProof?.let { assistantEnrollmentRequest(database, auth, sync.now, it) }
+        enrollment?.let { assistantEnrollmentRequest(database, auth, sync.now, it) }
         sync(database, auth, sync, syncFenceProof,protectedCasProof?:ProtectedRegistryGuard(sync.now))
         cabinets(database, auth, cabinets, limit)
         admin(database, auth)
-        adminSite(database, auth, limit, server, cabinets, assistant, assistantEnrollmentProof)
+        adminSite(database, auth, limit, server, cabinets, assistant, enrollment,assistantWriteRuntime)
         assistant?.let {
-            assistantSite(database, auth, it, sync.now)
+            assistantSite(database, auth, it, sync.now,assistantWriteRuntime)
             if (assistantValidation != null && it.mode == AssistantMode.DURABLE_OTP)
                 assistantMoveValidation(database, auth, it, sync.now, assistantValidation)
-            if(assistantTypedMove!=null && it.mode==AssistantMode.DURABLE_OTP)
-                assistantTypedMoveProof(database,auth,it,sync.now,assistantTypedMove)
-            if(assistantDiaryWire!=null&&it.mode==AssistantMode.DURABLE_OTP)
-                assistantDiaryWireProof(database,auth,it,sync.now,assistantDiaryWire)
+            if(move!=null && it.mode==AssistantMode.DURABLE_OTP)
+                assistantTypedMoveProof(database,auth,it,sync.now,move)
+            if(diary!=null&&it.mode==AssistantMode.DURABLE_OTP)
+                assistantDiaryWireProof(database,auth,it,sync.now,diary)
         }
     }
 }
@@ -98,9 +104,12 @@ fun main() {
     log.info("Схема базы — версия ${database.schemaVersion}")
     val auth = Auth(config.mailer(), config.adminEmails)
     val sync = Sync()
+    val access=AssistantAccess.fromEnv(config.domain)
+    val writeRuntime=try{runBlocking{AssistantWriteRuntime.prepare(database,auth,access,config,sync.now,System.getenv())}}
+        catch(_:Exception){log.warn("Assistant write profile unavailable; ordinary guard and existing read-only access remain active");null}
     embeddedServer(Netty, port = config.port, host = config.host) {
         trener(database, auth = auth, sync = sync, server = ServerState(serverVersion, java.io.File(config.backupStatus)),
-            assistant = AssistantAccess.fromEnv(config.domain))
+            assistant = access,assistantWriteRuntime=writeRuntime)
         purgeDaily(database, sync)
     }.start(wait = true)
 }

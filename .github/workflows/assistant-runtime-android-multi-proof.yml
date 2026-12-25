@@ -106,7 +106,7 @@ jobs:
             for emu in "$emu1" "$emu2"; do if [[ -n "$emu" ]]; then kill "$emu" 2>/dev/null || true; fi; done
             if [[ -n "$proxy_pid" ]]; then sudo kill "$proxy_pid" 2>/dev/null || true; fi
             if [[ -n "$server_pid" ]]; then kill -TERM -- "-$server_pid" 2>/dev/null || true; fi
-            rm -f "$RUNNER_TEMP"/assistant-runtime-{key,crt} "$RUNNER_TEMP"/assistant-multi-{admin-code,browser-code,admin-state,browser-state,ready,params}
+            rm -f "$RUNNER_TEMP"/assistant-runtime-{key,crt} "$RUNNER_TEMP"/assistant-multi-{admin-code,browser-code,admin-state,browser-state,ready,params} "$RUNNER_TEMP"/assistant-multi-key-*.json
           }
           trap cleanup EXIT
           setsid ./gradlew --no-daemon :server:assistantRuntimeAndroidMultiFixture --console=plain > "$RUNNER_TEMP/runtime-fixture.log" 2>&1 &
@@ -117,7 +117,7 @@ jobs:
           sudo -n python3 .github/scripts/assistant-runtime-fixture-proxy.py "$RUNNER_TEMP/assistant-runtime.crt" "$RUNNER_TEMP/assistant-runtime.key" > "$RUNNER_TEMP/runtime-proxy.log" 2>&1 &
           proxy_pid=$!
           for i in {1..20}; do curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health >/dev/null && break; sleep 1; done
-          curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health | grep -qx 'схема 25'
+          curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health | grep -qx 'схема 26'
           SDK="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           AVD="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
           image="$( timeout 45 "$SDK" --list_installed | awk -F'|' '/system-images;android-.*;google_apis;x86_64/{gsub(/ /,"",$1);print $1;exit}' )"
@@ -150,6 +150,8 @@ jobs:
           browser(){ node "$RUNNER_TEMP/runtime-browser/assistant-runtime-android-multi-browser.mjs" "$1"; }
           run_test 5554 configurePrimary
           run_test 5556 configureSecondary
+          browser assert-no-write
+          test "$(psql -Atc "SELECT count(*) FROM assistant_grant WHERE enabled AND schedule_read AND NOT schedule_move_write AND NOT diary_read AND NOT diary_create")" = 1
           browser review
           run_test 5554 reportBinding
           run_test 5556 reportBinding
@@ -164,6 +166,8 @@ jobs:
           run_test 5554 prepareCohort
           run_test 5556 prepareCohort
           browser activate
+          browser grant
+          test "$(psql -Atc "SELECT count(*) FROM assistant_grant WHERE enabled AND schedule_read AND schedule_move_write AND diary_read AND diary_create")" = 1
           # Actual isolated secondary clock differs from primary; cert remains valid for 3 days.
           adb -s emulator-5556 root >/dev/null
           timeout 30 adb -s emulator-5556 wait-for-device
@@ -219,16 +223,40 @@ jobs:
             psql -Atc "SELECT md5(coalesce((SELECT string_agg(to_jsonb(x)::text,',' ORDER BY command_id) FROM assistant_move_write_intent x),'') || coalesce((SELECT string_agg(to_jsonb(x)::text,',' ORDER BY command_id) FROM assistant_diary_wire_proof_intent x),'') || coalesce((SELECT string_agg(to_jsonb(x)::text,',' ORDER BY command_id) FROM assistant_execution_lease_proof x),'') || coalesce((SELECT string_agg(to_jsonb(x)::text,',' ORDER BY entity,row_id) FROM owner_sync_reserved_row x),'') || coalesce((SELECT string_agg(to_jsonb(x)::text,',' ORDER BY entity,row_id) FROM owner_protected_row_proof x),''))"
           }
           digest="$(recovery_digest)"; [[ "$digest" =~ ^[0-9a-f]{32}$ ]]
+          browser revoke-write
+          test "$(psql -Atc "SELECT count(*) FROM assistant_grant WHERE enabled AND schedule_read AND NOT schedule_move_write AND NOT diary_read AND NOT diary_create")" = 1
+          test "$(recovery_digest)" = "$digest"
+          # Explicitly re-pair read-only after scope revocation, with existing OTP cooldown honored.
+          sleep 75
+          browser read-only-pair
+          test "$(recovery_digest)" = "$digest"
           # Replace test-only typed stage process by actual production-entrypoint guard-only jar.
           kill -TERM -- "-$server_pid" 2>/dev/null || true
           for i in {1..30}; do if ! curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health >/dev/null; then break; fi; sleep 1; done
           if curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health >/dev/null; then echo 'BLOCKED: old process still responds'; exit 1; fi
-          unset TRENER_ASSISTANT_ENABLED TRENER_ASSISTANT_COACH_ID TRENER_ASSISTANT_MODE TRENER_ASSISTANT_KEY_SHA256
+
+          # Current production-entrypoint artifact, write profile absent, existing read flags kept.
+          unset TRENER_ASSISTANT_WRITE_PROFILE TRENER_ASSISTANT_DIARY_KEY_FILE
+          export TRENER_ADMIN_EMAIL=a@example.test
+          setsid java -jar server/build/libs/personalka-server.jar > "$RUNNER_TEMP/runtime-current-disabled.log" 2>&1 &
+          server_pid=$!
+          for i in {1..45}; do curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health >/dev/null && break; sleep 1; done
+          curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health | grep -qx 'схема 26'
+          browser read-only-verify
+          for route in /assistant/move-write-proof /assistant/diary-proof; do
+            test "$(curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --silent -o /dev/null -w '%{http_code}' "https://assistant.example.test$route")" = 404
+          done
+          test "$(recovery_digest)" = "$digest"
+          echo 'PASS: actual current deployment artifact write-profile absent, existing durable-read survived, guard/recovery evidence unchanged'
+          kill -TERM -- "-$server_pid" 2>/dev/null || true
+          for i in {1..30}; do if ! curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health >/dev/null; then break; fi; sleep 1; done
+          if curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health >/dev/null; then echo 'BLOCKED: current disabled process still responds'; exit 1; fi
+          unset TRENER_ASSISTANT_ENABLED TRENER_ASSISTANT_COACH_ID TRENER_ASSISTANT_MODE TRENER_ASSISTANT_KEY_SHA256 TRENER_ASSISTANT_WRITE_PROFILE TRENER_ASSISTANT_DIARY_KEY_FILE
           export TRENER_ADMIN_EMAIL=a@example.test
           setsid java -jar "$RUNNER_TEMP/previous-guard.jar" > "$RUNNER_TEMP/runtime-guard.log" 2>&1 &
           server_pid=$!
           for i in {1..45}; do curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health >/dev/null && break; sleep 1; done
-          curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health | grep -qx 'схема 25'
+          curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health | grep -qx 'схема 26'
           for route in /assistant /assistant/move-write-proof /assistant/diary-proof; do
             test "$(curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --silent -o /dev/null -w '%{http_code}' "https://assistant.example.test$route")" = 404
           done

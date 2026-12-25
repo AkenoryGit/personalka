@@ -12,13 +12,13 @@ class DatabaseTest {
     fun firstStartMigratesAndSecondChangesNothing() {
         val config = TestDb.fresh()
         val created = Database.connect(config).use { database ->
-            assertEquals("25", database.schemaVersion)
+            assertEquals("26", database.schemaVersion)
             database.value("created_at")
         }
         Database.connect(config).use { database ->
-            assertEquals("25", database.schemaVersion)
+            assertEquals("26", database.schemaVersion)
             assertEquals(created, database.value("created_at"))
-            assertEquals(25, database.count("flyway_schema_history"))
+            assertEquals(26, database.count("flyway_schema_history"))
         }
     }
 

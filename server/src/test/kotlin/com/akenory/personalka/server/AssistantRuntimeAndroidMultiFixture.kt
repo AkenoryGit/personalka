@@ -11,6 +11,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
+import java.security.SecureRandom
+import java.util.Base64
 
 /** Disposable two-online-phone fixture. All owner decisions use actual browser admin, actual mobile report/bind. */
 object AssistantRuntimeAndroidMultiFixture{
@@ -21,7 +23,7 @@ object AssistantRuntimeAndroidMultiFixture{
         require(env["TRENER_DOMAIN"]=="assistant.example.test"&&env["TRENER_HOST"]=="127.0.0.1"&&env["TRENER_PORT"]=="8090")
         val owner="0193a1b2-0000-7000-8000-00000000000a"
         require(env["TRENER_ASSISTANT_COACH_ID"]==owner)
-        val config=ServerConfig.fromEnv(env)
+        val config=ServerConfig.fromEnv(env).copy(adminEmails=setOf("a@example.test"))
         val access=requireNotNull(AssistantAccess.fromEnv(config.domain,env));require(access.mode==AssistantMode.DURABLE_OTP)
         val temp=Path.of(requireNotNull(env["RUNNER_TEMP"])).toAbsolutePath().normalize()
         val mailer=object:Mailer{
@@ -36,20 +38,20 @@ object AssistantRuntimeAndroidMultiFixture{
         val db=Database.connect(config)
         val passwords=Passwords();val auth=Auth(mailer,setOf("a@example.test"),passwords)
         val grants=AssistantGrants(access,System::currentTimeMillis)
-        val enrollment=AssistantEnrollmentRequestProof(owner,bindingEnabled=true,workerEnabled=true,cohortEnabled=true)
-        val cohort=requireNotNull(enrollment.cohort)
-        val lease=AssistantInstallationLeaseProof(owner)
-        val registry=OwnerProtectedCasProof(owner,lease,System::currentTimeMillis)
         runBlocking{db.tx{c->
             c.update("INSERT INTO coach (id,email,display_name,password_hash,email_confirmed_at) VALUES (?,?,?,?,now())",owner,"a@example.test","Fixture",passwords.hash("Fixture-only-password-123"))
             c.update("INSERT INTO coach_feature (coach_id,feature) VALUES (?,'server_copy') ON CONFLICT DO NOTHING",owner)
             check(grants.save(c,auth.accounts,0,true,true))
-            c.update("UPDATE assistant_grant SET schedule_move_write=true,diary_read=true,diary_create=true,revision=revision+1 WHERE coach_id=?",owner)
         }}
+
+        // Actual production-profile preparation, using only disposable 0600 synthetic key material.
+        val keyFile=Files.createTempFile(temp,"assistant-multi-key-",".json",PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+        val key=ByteArray(32).also{SecureRandom().nextBytes(it)}
+        try{Files.writeString(keyFile,buildJsonObject{put("active","fixture-online");put("keys",buildJsonObject{put("fixture-online",Base64.getEncoder().encodeToString(key))})}.toString())}finally{key.fill(0)}
+        val runtime=requireNotNull(runBlocking{AssistantWriteRuntime.prepare(db,auth,access,config,System::currentTimeMillis,
+            mapOf(AssistantWriteRuntime.PROFILE to "scoped",AssistantWriteRuntime.KEY_FILE to keyFile.toString()))})
         val engine=embeddedServer(Netty,port=config.port,host=config.host){
-            trener(db,auth=auth,assistant=access,assistantEnrollmentProof=enrollment,protectedCasProof=registry,
-                assistantTypedMove=AssistantTypedMoveStage(0,"","",canonicalClockProof=true,lease=lease,runtimePriming=true,cohort=cohort,registry=registry),
-                assistantDiaryWire=AssistantDiaryWireStage(0,"","",canonicalClockProof=true,lease=lease,runtimePriming=true,cohort=cohort,registry=registry))
+            trener(db,auth=auth,assistant=access,assistantWriteRuntime=runtime)
         }.start(wait=false)
         try{runBlocking{
             Files.writeString(temp.resolve("assistant-multi-ready"),"ready")
@@ -71,6 +73,6 @@ object AssistantRuntimeAndroidMultiFixture{
                 }
                 delay(300)
             }
-        }}finally{engine.stop(1000,2000)}
+        }}finally{engine.stop(1000,2000);Files.deleteIfExists(keyFile)}
     }
 }

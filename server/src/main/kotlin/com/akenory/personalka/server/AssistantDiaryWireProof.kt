@@ -443,7 +443,7 @@ private fun ApplicationCall.diaryHeaders(){
 }
 private fun HTML.diaryShell(titleText:String,content:BODY.()->Unit){
     lang="ru";head{title{+titleText};meta(charset="utf-8")}
-    body{h1{+titleText};p{+"Изолированный тестовый дневник. Сохранение подтверждается только после телефона и сервера."};content()}
+    body{h1{+titleText};p{+"Дневник проведённой тренировки. Держите приложение открытым на выбранном устройстве; сохранение подтверждается только после телефона и сервера."};content()}
 }
 private fun diaryStatus(state:String)=when(state){
     "QUEUED"->"Ожидает телефон";"RESERVED"->"Телефон проверяет и сохраняет";"COMMITTED"->"Сервер сохранил, ожидает подтверждение телефона"

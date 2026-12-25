@@ -189,7 +189,7 @@ internal suspend fun <T> Database.assistantRead(block: (Connection) -> T): T = w
 }
 
 /** Disabled unless configured at installation. Independent routes, no database writes or existing auth side effects. */
-fun Route.assistantSite(database: Database, auth: Auth, access: AssistantAccess, now: () -> Long) {
+fun Route.assistantSite(database: Database, auth: Auth, access: AssistantAccess, now: () -> Long,writeRuntime:AssistantWriteRuntime?=null) {
     val sessions = AssistantSessions(now)
     val loginLimit = RateLimit(5, now) // independent global limit, not shared with application login
     val readLimit = RateLimit(30, now)
@@ -225,7 +225,7 @@ fun Route.assistantSite(database: Database, auth: Auth, access: AssistantAccess,
             val today = java.time.Instant.ofEpochMilli(now()).atZone(snapshot.zone).toLocalDate()
             val range = AssistantRange.parse(call.request.queryParameters["from"], call.request.queryParameters["to"], today)
             if (range == null) return@assistantRead View.Invalid
-            View.Schedule(snapshot, range, schedule(c, access, range))
+            View.Schedule(snapshot, range, schedule(c, access, range),writeRuntime?.kinds(c,accounts).orEmpty())
         }
         when (view) {
             null -> {
@@ -432,7 +432,7 @@ private suspend fun ApplicationCall.otpPrompt(
 
 private sealed interface View {
     data object Invalid : View
-    data class Schedule(val snapshot: AssistantSnapshot, val range: AssistantRange, val data: AssistantSchedule) : View
+    data class Schedule(val snapshot: AssistantSnapshot, val range: AssistantRange, val data: AssistantSchedule,val writeKinds:Set<String> = emptySet()) : View
 }
 
 private fun ApplicationCall.privateAssistantHeaders() {
@@ -477,6 +477,11 @@ private suspend fun ApplicationCall.assistantPage(view: View.Schedule, csrf: Str
         head { title { +"Персоналка — расписание" }; meta(charset = "utf-8"); meta(name = "viewport", content = "width=device-width, initial-scale=1") }
         body {
             h1 { +"Расписание: только чтение" }
+            if(view.writeKinds.isNotEmpty()){
+                p { +"Отдельные подтверждаемые операции. Для выполнения откройте приложение на выбранном устройстве." }
+                if("move" in view.writeKinds)p{a(href="/assistant/move-write-proof"){+"Перенести тренировку"}}
+                if("diary" in view.writeKinds)p{a(href="/assistant/diary-proof"){+"Записать дневник проведённой тренировки"}}
+            }
             p { +("Часовой пояс: " + snapshot.zone.id) }
             p { +("Последний обмен с сервером: " + (snapshot.syncedAt?.atZoneSameInstant(snapshot.zone)?.format(slotFormat) ?: "неизвестен")) }
             p { +"Показаны начала тренировок за выбранные даты, только записи, сохранённые на сервере. Изменения на телефоне могут ещё не прийти; отсутствие записи не гарантирует свободное время." }

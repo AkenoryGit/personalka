@@ -10,7 +10,7 @@ import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.Base64
 
-/** Separate server-owned grant. Only schedule.read exists; no inherited app/admin permissions. */
+/** Separate server-owned grant. Explicit scopes; no inherited app/admin permissions. */
 internal class AssistantGrants(private val access: AssistantAccess, private val now: () -> Long, private val random: SecureRandom = SecureRandom()) {
     val ownerId get() = access.coachId
     val origin get() = access.origin
@@ -26,9 +26,9 @@ internal class AssistantGrants(private val access: AssistantAccess, private val 
     }
 
     private fun policy(c: Connection, lock: Boolean = false): AssistantGrantPolicy =
-        c.queryOne("SELECT enabled, schedule_read, revision FROM assistant_grant WHERE coach_id = ?" + if (lock) " FOR UPDATE" else "", ownerId) {
-            AssistantGrantPolicy(it.getBoolean(1), it.getBoolean(2), it.getLong(3))
-        } ?: AssistantGrantPolicy(false, false, 0)
+        c.queryOne("SELECT enabled, schedule_read, revision,schedule_move_write,diary_read,diary_create FROM assistant_grant WHERE coach_id = ?" + if (lock) " FOR UPDATE" else "", ownerId) {
+            AssistantGrantPolicy(it.getBoolean(1), it.getBoolean(2), it.getLong(3),it.getBoolean(4),it.getBoolean(5),it.getBoolean(6))
+        } ?: AssistantGrantPolicy(false, false, 0,false,false,false)
     private fun ensure(c: Connection) {
         c.update("INSERT INTO assistant_grant (coach_id) VALUES (?) ON CONFLICT DO NOTHING", ownerId)
     }
@@ -50,7 +50,7 @@ internal class AssistantGrants(private val access: AssistantAccess, private val 
         val events = c.query("SELECT action, at FROM assistant_grant_audit WHERE coach_id = ? ORDER BY id DESC LIMIT 10", ownerId) {
             AssistantGrantEvent(it.getString(1), it.getObject(2, OffsetDateTime::class.java))
         }
-        return AssistantGrantStatus(p.enabled, p.scheduleRead, p.revision, eligible, expiry.takeIf { p.allowed && eligible }, events)
+        return AssistantGrantStatus(p.enabled, p.scheduleRead, p.revision, eligible, expiry.takeIf { p.allowed && eligible }, events,p.move,p.diaryRead&&p.diaryCreate)
     }
 
     /** Caller must verify admin session AND configured owner + same origin + CSRF. Stale revision cannot replay changes. */
@@ -58,10 +58,26 @@ internal class AssistantGrants(private val access: AssistantAccess, private val 
         ensure(c)
         val p = policy(c, lock = true)
         if (p.revision != expected || (enabled && scheduleRead && eligible(c, accounts) == null)) return false
-        if (p.enabled == enabled && p.scheduleRead == scheduleRead) return true
+        if (p.enabled == enabled && p.scheduleRead == scheduleRead && ((enabled&&scheduleRead)||(!p.move&&!p.diaryRead&&!p.diaryCreate))) return true
         invalidate(c)
-        c.update("UPDATE assistant_grant SET enabled = ?, schedule_read = ? WHERE coach_id = ?", enabled, scheduleRead, ownerId)
+        c.update("UPDATE assistant_grant SET enabled=?,schedule_read=?,schedule_move_write=CASE WHEN ? THEN schedule_move_write ELSE false END,diary_read=CASE WHEN ? THEN diary_read ELSE false END,diary_create=CASE WHEN ? THEN diary_create ELSE false END WHERE coach_id=?",enabled,scheduleRead,enabled&&scheduleRead,enabled&&scheduleRead,enabled&&scheduleRead,ownerId)
         audit(c, if (enabled && scheduleRead) "grant_enabled" else "grant_disabled")
+        return true
+    }
+
+
+    /** Independent narrow write scope, no inheritance from schedule.read. Only an explicit owner admin POST calls this.
+     * Enabling requires exact current eligible owner and all-device cohort; narrowing stays possible during recovery. */
+    fun saveWriteScopes(c:Connection,accounts:Accounts,expected:Long,move:Boolean,diary:Boolean,ready:()->Boolean):Boolean{
+        ensure(c)
+        val p=policy(c,lock=true)
+        if(p.revision!=expected)return false
+        val enabling=(move&&!p.move)||(diary&&!(p.diaryRead&&p.diaryCreate))
+        if(enabling&&(!p.allowed||eligible(c,accounts)==null||!ready()))return false
+        if(p.move==move&&p.diaryRead==diary&&p.diaryCreate==diary)return true
+        invalidate(c)
+        c.update("UPDATE assistant_grant SET schedule_move_write=?,diary_read=?,diary_create=? WHERE coach_id=?",move,diary,diary,ownerId)
+        audit(c,"write_scopes_changed")
         return true
     }
 
@@ -122,11 +138,12 @@ internal class AssistantGrants(private val access: AssistantAccess, private val 
     }
 }
 
-private data class AssistantGrantPolicy(val enabled: Boolean, val scheduleRead: Boolean, val revision: Long) {
+private data class AssistantGrantPolicy(val enabled: Boolean, val scheduleRead: Boolean, val revision: Long,val move:Boolean,val diaryRead:Boolean,val diaryCreate:Boolean) {
     val allowed get() = enabled && scheduleRead
 }
 data class AssistantGrantEvent(val action: String, val at: OffsetDateTime)
 data class AssistantGrantStatus(
     val enabled: Boolean, val scheduleRead: Boolean, val revision: Long, val eligible: Boolean,
     val expiresAt: OffsetDateTime?, val events: List<AssistantGrantEvent>,
+    val move:Boolean=false,val diary:Boolean=false,
 )

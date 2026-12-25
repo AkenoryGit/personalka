@@ -219,7 +219,7 @@ private fun ApplicationCall.writeHeaders(){
 }
 private fun HTML.writeShell(titleText:String,content:BODY.()->Unit){
     lang="ru";head{title{+titleText};meta(charset="utf-8")}
-    body{h1{+titleText};p{+"Изолированный тестовый перенос. Сохранение подтверждается только после телефона и сервера."};content()}
+    body{h1{+titleText};p{+"Перенос одной тренировки. Держите приложение открытым на выбранном устройстве; сохранение подтверждается только после телефона и сервера."};content()}
 }
 private fun displayState(state:String)=when(state){
     "QUEUED"->"Ожидает телефон";"RESERVED"->"Телефон проверяет и сохраняет";"COMMITTED"->"Сервер сохранил, ожидает подтверждение телефона"

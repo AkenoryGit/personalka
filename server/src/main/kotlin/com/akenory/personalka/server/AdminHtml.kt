@@ -274,7 +274,7 @@ object AdminHtml {
     private fun FlowContent.assistantGrant(page: AdminCoachPage, grant: AssistantGrantStatus) = section("sec") {
         id = "assistant-grant"
         h2 { +"Доступ ассистента" }
-        p("mut") { +"Отдельный доступ только к расписанию этого аккаунта. Не даёт входа в приложение, админку, чужие записи или права записи." }
+        p("mut") { +(if(page.assistantWriteScopesAvailable) "Отдельный доступ только к этому аккаунту. Чтение расписания и узкие подтверждаемые операции управляются отдельно. Нет входа в приложение, админку или чужие записи." else "Отдельный доступ только к расписанию этого аккаунта. Не даёт входа в приложение, админку, чужие записи или права записи.") }
         if (!grant.eligible) p("mut") { +"Аккаунт или серверная копия сейчас недоступны; чтение запрещено." }
         p("mut") { +(if (grant.expiresAt != null) "Браузер подтверждён до: " + grant.expiresAt.club() else "Нет действующего подтверждённого браузера.") }
         val endpoint = "/admin/coaches/${page.coach.coach.id}/assistant"
@@ -300,6 +300,19 @@ object AdminHtml {
             button(type = ButtonType.submit, classes = "btn") { +"Отозвать браузер" }
             p("mut") { +"Если разрешение оставлено включённым, для следующего входа снова потребуется почтовый код." }
         }
+
+        if(page.assistantWriteScopesAvailable){
+            h3{+"Отдельные права изменений"}
+            p("mut"){+(if(page.assistantWriteReady) "Все действующие устройства проверены. Выберите только нужные права." else "Новые права можно включить после проверки всех действующих устройств. Существующие права можно отозвать здесь.")}
+            form(action="/admin/coaches/${page.coach.coach.id}/assistant-write-scopes",method=FormMethod.post,classes="frm cf"){
+                csrf(page.session.csrf)
+                input(InputType.hidden,name="revision"){value=grant.revision.toString()}
+                label("chk"){input(InputType.checkBox,name="schedule_move"){checked=grant.move};+"Перенос одной запланированной тренировки"}
+                label("chk"){input(InputType.checkBox,name="diary_create"){checked=grant.diary};+"Найти своего клиента и конкретное проведённое занятие, записать дневник"}
+                p("mut"){+"Для выполнения нужен выбранный подключённый телефон или планшет с открытым приложением. Удаление, произвольные правки и данные коллег недоступны. Каждая команда требует отдельного подтверждения. Отзыв останавливает новые операции; незавершённые данные не стираются."}
+                button(type=ButtonType.submit,classes="btn"){+"Сохранить права изменений"}
+            }
+        }
         if (grant.events.isNotEmpty()) {
             h3 { +"Последние действия" }
             ul("card lst") {
@@ -310,6 +323,7 @@ object AdminHtml {
                         "device_paired" -> "Браузер подтверждён"
                         "device_revoked" -> "Браузер отозван"
                         "device_logout" -> "Выход браузера"
+                        "write_scopes_changed" -> "Изменены отдельные права записи"
                         else -> "Изменение доступа"
                     })
                 }

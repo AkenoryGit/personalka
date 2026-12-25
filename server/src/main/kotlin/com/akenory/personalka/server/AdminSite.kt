@@ -116,7 +116,7 @@ class AdminSessions(private val accounts: Accounts, private val random: SecureRa
  * Администратор — только почта из `TRENER_ADMIN_EMAIL` (отметка в базе её не заменит). Пароль и код считаются
  * попытками входа (5 в минуту на почту и на IP), у кода — 5 попыток. Каждый вход и действие пишутся в журнал.
  */
-fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: ServerState, cabinets: Cabinets, assistant: AssistantAccess? = null, assistantEnrollment: AssistantEnrollmentRequestProof?=null) {
+fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: ServerState, cabinets: Cabinets, assistant: AssistantAccess? = null, assistantEnrollment: AssistantEnrollmentRequestProof?=null,writeRuntime:AssistantWriteRuntime?=null) {
     val accounts = auth.accounts
     val codes = auth.codes
     val sessions = AdminSessions(accounts)
@@ -135,7 +135,9 @@ fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: Se
                 ?.status(c, accounts),
             assistantEnrollment?.takeIf{assistantGrants?.ownerId==it.owner && it.owner==session.coach.id && summary.coach.id==session.coach.id}?.requests(c),
             assistantEnrollment?.takeIf{assistantGrants?.ownerId==it.owner && it.owner==session.coach.id && summary.coach.id==session.coach.id}?.binding?.roster(c),
-            assistantEnrollment?.takeIf{assistantGrants?.ownerId==it.owner && it.owner==session.coach.id && summary.coach.id==session.coach.id}?.cohort?.status(c))
+            assistantEnrollment?.takeIf{assistantGrants?.ownerId==it.owner && it.owner==session.coach.id && summary.coach.id==session.coach.id}?.cohort?.status(c),
+            writeRuntime?.takeIf{it.owner==session.coach.id&&summary.coach.id==session.coach.id&&assistantGrants?.ownerId==it.owner}?.scopesAvailable==true,
+            writeRuntime?.takeIf{it.owner==session.coach.id&&summary.coach.id==session.coach.id&&assistantGrants?.ownerId==it.owner}?.ready(c,accounts)==true)
 
     get(AdminHtml.CSS_PATH) {
         val css = ADMIN_CSS ?: return@get call.respondText("", ContentType.Text.CSS, HttpStatusCode.NotFound)
@@ -334,6 +336,26 @@ fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: Se
     }
 
     // Recognize pending exact live request only. No installation credential, execution scope, fence or command is issued.
+
+    if(assistantGrants!=null&&writeRuntime!=null&&writeRuntime.scopesAvailable&&assistantGrants.ownerId==writeRuntime.owner)post("/admin/coaches/{id}/assistant-write-scopes"){
+        if(!call.adminLimit(limit))return@post
+        if(call.request.headers["Origin"]!=assistantGrants.origin)return@post call.respond(HttpStatusCode.Forbidden)
+        val form=call.form()
+        val required=setOf("csrf","revision")
+        if(!form.names().containsAll(required)||form.names().any{it !in required+setOf("schedule_move","diary_create")}||
+            form.names().any{form.getAll(it)?.size!=1})return@post call.respond(HttpStatusCode.BadRequest)
+        val revision=form["revision"]?.toLongOrNull()?.takeIf{it>=0}?:return@post call.respond(HttpStatusCode.BadRequest)
+        val id=call.parameters["id"].orEmpty()
+        val ok=database.tx{c->
+            val session=sessions.find(c,call.request.cookies[AdminSessions.COOKIE])?:return@tx false
+            if(id!=writeRuntime.owner||session.coach.id!=id||!session.coach.confirmed||session.coach.suspended||!sameText(session.csrf,form["csrf"]))return@tx false
+            assistantGrants.saveWriteScopes(c,accounts,revision,"schedule_move" in form.names(),"diary_create" in form.names()){writeRuntime.ready(c,accounts)}
+        }
+        if(!ok)return@post call.respond(HttpStatusCode.Forbidden)
+        call.cabinetHeaders();call.response.header(HttpHeaders.Location,"/admin/coaches/"+writeRuntime.owner)
+        call.respond(HttpStatusCode.SeeOther)
+    }
+
     if(assistantGrants!=null&&assistantEnrollment!=null&&assistantGrants.ownerId==assistantEnrollment.owner)post("/admin/coaches/{id}/assistant-device-review-proof"){
         if(!call.adminLimit(limit))return@post
         if(call.request.headers["Origin"]!=assistantGrants.origin)return@post call.respond(HttpStatusCode.Forbidden)
@@ -442,6 +464,7 @@ data class AdminCoachPage(
     val assistantEnrollmentRequests:List<AssistantEnrollmentReview>?=null,
     val assistantBindingRoster:AssistantInstallationBindingProof.Roster?=null,
     val assistantCohort:OwnerProtectedCohortProof.Status?=null,
+    val assistantWriteScopesAvailable:Boolean=false,val assistantWriteReady:Boolean=false,
 )
 
 /**

@@ -33,7 +33,7 @@ internal fun AssistantEnrollmentSection(account: AccountRepository, sync: SyncRe
     LaunchedEffect(shown.state,shown.requestId){cohort=if(shown.state=="bound")account.assistantCohort(sync.device)else null}
     SectionLabel("Помощник: подключение устройства")
     val message=when(shown.state){
-        "bound"->"Устройство привязано. Изменения через помощника выключены."
+        "bound"->"Устройство привязано. Права изменений владелец назначает отдельно."
         "approved"->"Владелец подтвердил проверку устройств. Завершите привязку."
         "reported"->"Проверка отправлена. Требуется подтверждение владельца."
         "revoked"->"Привязка отозвана. Можно отозвать старый запрос и начать заново."
@@ -83,6 +83,7 @@ internal fun AssistantEnrollmentSection(account: AccountRepository, sync: SyncRe
     cohort?.let{c->
         if(c.state!="OFF"){
             Text("Защищённая совместная работа: подготовлено ${c.ready} из ${c.active} устройств.",color=PersonalkaTheme.colors.textMuted)
+            if(c.state=="ACTIVE")Text("Для ожидающей команды откройте приложение на выбранном устройстве. После изменения прав может потребоваться снова открыть приложение.",color=PersonalkaTheme.colors.textMuted)
             val epoch=c.epoch
             if(c.state=="PREPARING"&&epoch!=null)OutlineButton("Подготовить базу этого устройства",{
                 if(!busy){
