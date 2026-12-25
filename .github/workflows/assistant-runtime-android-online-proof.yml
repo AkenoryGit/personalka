@@ -85,6 +85,8 @@ jobs:
         run: |
           set -euo pipefail
           unset TRENER_ASSISTANT_KEY_SHA256
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          test -x "$ANDROID_HOME/platform-tools/adb"
           server_pid=""; proxy_pid=""; emu=""
           cleanup() {
             if [[ -n "$emu" ]]; then kill "$emu" 2>/dev/null || true; fi
@@ -111,9 +113,9 @@ jobs:
           test -f "$ANDROID_AVD_HOME/runtime-fixture.ini"
           "$ANDROID_HOME/emulator/emulator" -avd runtime-fixture -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect -feature -Vulkan -cores 2 -memory 3072 > "$RUNNER_TEMP/runtime-emu.log" 2>&1 &
           emu=$!
-          timeout 120 adb wait-for-device
+          timeout 120 adb wait-for-device || { echo "BLOCKED: emulator did not connect"; tail -40 "$RUNNER_TEMP/runtime-emu.log"; exit 1; }
           for i in {1..120}; do [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]] && break; sleep 2; done
-          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 || { echo "BLOCKED: emulator boot timeout"; tail -40 "$RUNNER_TEMP/runtime-emu.log"; exit 1; }
           test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
           adb shell input keyevent 82
           adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
