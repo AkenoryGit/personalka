@@ -226,15 +226,7 @@ jobs:
           fi
           echo 'OK: reviewed pg_dump / pg_restore --list / age pipeline completed'
           [[ "$(stat -c '%U:%a' "$backupdir")" == root:700 ]] || fail 'backup directory mode changed'
-          IFS=
-          REMOTE
-          bash -n "$tmp/postflight.sh"
-          chmod 600 "$tmp/deploy"
-          if ! ssh -i "$tmp/deploy" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$tmp/known_hosts" -o ConnectTimeout=20 -o LogLevel=ERROR "root@$HOST" 'bash -s' < "$tmp/postflight.sh" 2>/dev/null; then
-            echo "FAIL: fresh protected backup not verified; do not release"
-            exit 1
-          fi
-\t' read -r stamp status detail < "$backupdir/status/backup-status" || fail 'new isolated backup status missing'
+          IFS=$'\t' read -r stamp status detail < "$backupdir/status/backup-status" || fail 'new isolated backup status missing'
           [[ "$status" == ok ]] || fail 'new backup status not ok'
           fresh=$(date -d "$stamp" +%s 2>/dev/null) || fail 'new backup timestamp invalid'
           now=$(date +%s)
@@ -271,6 +263,6 @@ jobs:
           bash -n "$tmp/postflight.sh"
           chmod 600 "$tmp/deploy"
           if ! ssh -i "$tmp/deploy" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$tmp/known_hosts" -o ConnectTimeout=20 -o LogLevel=ERROR "root@$HOST" 'bash -s' < "$tmp/postflight.sh" 2>/dev/null; then
-            echo "FAIL: enabled-state status check did not pass"
+            echo "FAIL: fresh protected backup not verified; do not release"
             exit 1
           fi
