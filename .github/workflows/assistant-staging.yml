@@ -16,7 +16,7 @@ permissions:
 jobs:
   browser:
     if: github.ref == 'refs/heads/design/assistant-integration'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 18
     services:
       postgres:
