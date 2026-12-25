@@ -60,7 +60,7 @@ try {
     await ap.goto(origin+"/admin/coaches/"+other);
     check(!await ap.locator("#assistant-grant").count(),"foreign coach page has no grant controls");
     const accountPage = await ap.goto(origin+account);
-    check((await accountPage.allHeaders())["referrer-policy"]==="same-origin","owner page sends strict same-origin referrer policy");
+    check((await accountPage.allHeaders())["referrer-policy"]==="same-origin" && await ap.locator('meta[name="referrer"]').getAttribute("content")==="same-origin","owner page sends strict same-origin referrer policy in header and HTML");
     const form=ap.locator('#assistant-grant form').first();
     check(await ap.locator("#assistant-grant").isVisible() && !await form.locator('input[name="enabled"]').isChecked(),"owner page default master off");
     const csrf=await form.locator('input[name="csrf"]').getAttribute("value");

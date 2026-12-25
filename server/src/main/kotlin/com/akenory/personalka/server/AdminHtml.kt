@@ -159,7 +159,7 @@ object AdminHtml {
     }
 
     /** Возможности тренера: переключатель и дата «до» у каждой; «Сохранить» заменяет все разом. */
-    fun coach(html: HTML, page: AdminCoachPage) = html.shell(narrow = true) {
+    fun coach(html: HTML, page: AdminCoachPage) = html.shell(narrow = true, sameOriginForms = page.assistantGrant != null) {
         div("ft") { a(href = "/admin") { +("← " + AdminFormat.ALL_COACHES) } }
         header("hd") {
             h1 { +ClubFormat.name(page.coach.coach.displayName, page.coach.coach.id == page.session.coach.id) }
@@ -341,13 +341,13 @@ object AdminHtml {
         a(href = href) { +text }
     }
 
-    private fun HTML.shell(narrow: Boolean, content: FlowContent.() -> Unit) {
+    private fun HTML.shell(narrow: Boolean, sameOriginForms: Boolean = false, content: FlowContent.() -> Unit) {
         lang = "ru"
         head {
             meta(charset = "utf-8")
             meta(name = "viewport", content = "width=device-width, initial-scale=1")
             meta(name = "robots", content = "noindex, nofollow")
-            meta(name = "referrer", content = "no-referrer")
+            meta(name = "referrer", content = if (sameOriginForms) "same-origin" else "no-referrer")
             meta(name = "color-scheme", content = "light dark")
             title { +AdminFormat.TITLE }
             link(rel = "stylesheet", href = CabinetHtml.CSS_PATH)
