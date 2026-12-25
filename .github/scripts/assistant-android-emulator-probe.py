@@ -46,13 +46,26 @@ passed("actual Android first-run UI launched")
 tap_label("Начать на телефоне")
 wait_label("Как вас зовут?")
 fields=edit_fields();tap(fields[0]);adb("shell","input","text","Fixture")
-fields=edit_fields();tap(fields[1]);adb("shell","input","text","Synthetic")
+wait_label("Fixture",15)
+adb("shell","input","keyevent","4")
+time.sleep(1)
+fields=edit_fields();tap(fields[1]);time.sleep(1)
+adb("shell","input","text","Synthetic")
+wait_label("Synthetic",15)
+passed("actual Android surname and given name entered")
+adb("shell","input","keyevent","4")
+time.sleep(1)
 # Bottom action sits above IME, or close keyboard if necessary.
 try: tap_label("Далее")
 except AssertionError:
     adb("shell","input","keyevent","4");tap_label("Далее")
 wait_label("Места и типы")
-tap_label("Готово")
+for attempt in range(6):
+    try:
+        tap(wait_label("Готово",6));break
+    except AssertionError:
+        adb("shell","input","swipe","500","1450","500","450","400")
+else: raise AssertionError("Actual onboarding finish control absent")
 wait_label("Ещё",90)
 passed("actual offline onboarding saved synthetic local Room profile")
 tap_label("Ещё")

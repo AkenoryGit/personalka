@@ -2,3 +2,5 @@ Isolated CI emulator feasibility only. Cloud executor has no SDK/adb/emulator/KV
 Bounded retry after first job stalls: use installed x86_64 API≥29 image if present; 8min image download limit, adb connection 120s, boot 240s, UI 240s, safe synthetic diagnostics; no user data or network. Pending.
 
 Bounded #51819464763/job160202773819: API30 image installed in ~55s, KVM and APK verified; adb120s failed because emulator reported Unknown AVD name, AVD manager/emulator path mismatch. Fix explicit ANDROID_AVD_HOME + path and assert index/list before launch; one bounded retry. UI not verified yet.
+
+#51820347794/job160205599740 booted actual Android API30, installed APK, launched MainActivity and PASS first-run UI. Failed automation before second onboarding page; hierarchy showed surname Fixture but given-name blank. Fix viewport, explicit IME close, verify both actual field text before advancing, bounded finish scroll. No app crash observed. Retry bounded.
