@@ -18,6 +18,7 @@ android {
         targetSdk = libs.versions.android.targetSdk.get().toInt()
         versionCode = buildNumber
         versionName = "0.1.$buildNumber"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -56,6 +57,8 @@ android {
 dependencies {
     implementation(libs.kotlinx.serialization.json)
     testImplementation("org.jetbrains.kotlin:kotlin-test-junit:${libs.versions.kotlin.get()}")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
     implementation(project(":shared:ui"))
     implementation(project(":shared:data"))
     implementation(libs.androidx.activity.compose)

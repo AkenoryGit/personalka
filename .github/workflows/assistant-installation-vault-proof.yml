@@ -1,0 +1,102 @@
+name: Ассистент — installation vault actual Android and iOS compile
+on:
+  push:
+    branches: ['feature/assistant-write-consolidated-proof']
+    paths:
+      - '.github/workflows/assistant-installation-vault-proof.yml'
+      - '.github/scripts/assistant-android-emulator-probe.py'
+      - 'shared/data/src/**/assistant/*InstallationVault*'
+      - 'shared/data/src/commonMain/kotlin/com/akenory/personalka/data/assistant/AssistantInstallationStore.kt'
+      - 'shared/data/src/commonTest/kotlin/com/akenory/personalka/data/assistant/AssistantInstallationStoreTest.kt'
+      - 'androidApp/src/androidTest/**'
+permissions:
+  contents: read
+jobs:
+  emulator:
+    if: github.ref == 'refs/heads/feature/assistant-write-consolidated-proof'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Verify emulator/KVM availability
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm || { echo "BLOCKED: hosted runner has no KVM"; exit 1; }
+          sudo chmod 666 /dev/kvm
+          test -n "${ANDROID_HOME:-}"
+          test -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          echo "PASS: hosted Android SDK and KVM available"
+      - name: Build actual Android APK from branch, not deployed
+        run: ./gradlew :androidApp:assembleDebug :androidApp:assembleDebugAndroidTest --console=plain
+      - name: Boot disposable offline Android emulator and exercise actual UI
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          AVD="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          echo "Installed SDK images:"
+          timeout 45 "$SDK" --list_installed | tail -50
+          image="$(timeout 45 "$SDK" --list_installed | awk -F'|' '/system-images;android-(29|30|31|32|33|34|35|36);.*;x86_64/{gsub(/^[ \t]+|[ \t]+$/, "", $1);print $1;exit}')"
+          if [[ -z "$image" ]]; then
+            image="system-images;android-30;google_apis;x86_64"
+            timeout 480 "$SDK" --install "$image" || { echo "BLOCKED: SDK system image install failed or timed out"; exit 1; }
+          fi
+          echo "Using installed image: $image"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/personalka-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          timeout 60 "$AVD" create avd --force --name personalka-fixture --package "$image" --path "$ANDROID_AVD_HOME/personalka-fixture.avd" <<<no
+          test -f "$ANDROID_AVD_HOME/personalka-fixture.ini" || { echo "BLOCKED: AVD manager did not create expected index"; find "$ANDROID_AVD_HOME" -maxdepth 2 -type f | head -20; exit 1; }
+          timeout 20 "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx personalka-fixture
+          timeout 20 "$ANDROID_HOME/emulator/emulator" -accel-check
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          "$ANDROID_HOME/emulator/emulator" -avd personalka-fixture -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -feature -Vulkan -cores 2 -memory 2048 > "$RUNNER_TEMP/personalka-emulator.log" 2>&1 &
+          emu=$!
+          trap 'tail -80 "$RUNNER_TEMP/personalka-emulator.log" || true; kill "$emu" 2>/dev/null || true' EXIT
+          timeout 120 adb wait-for-device || { echo "BLOCKED: emulator did not connect to adb"; exit 1; }
+          for i in {1..120}; do if [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]]; then break; fi; sleep 2; done
+          test "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1
+          adb shell input keyevent 82
+          adb shell wm size 1080x1920
+          adb shell wm density 400
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          test "$(adb shell getprop ro.kernel.qemu | tr -d "\r")" = 1
+          adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
+          adb install -r androidApp/build/outputs/apk/androidTest/debug/androidApp-debug-androidTest.apk
+          run_vault_test() {
+            local method="$1"; shift
+            local out
+            out="$(timeout 120 adb shell am instrument -w -e isolated_fixture yes -e class "com.akenory.personalka.android.InstallationVaultInstrumentedTest#$method" "$@" com.akenory.personalka.test/androidx.test.runner.AndroidJUnitRunner)"
+            printf "%s\n" "$out" | grep -Eq "^OK \\(1 test\\)" || { printf "%s\n" "$out"; return 1; }
+            echo "PASS: native vault $method"
+          }
+          run_vault_test roundTripCorruptionAndKeyLoss
+          run_vault_test concurrentCompareAndSwap
+          run_vault_test restartFixture -e stage seed
+          adb shell am force-stop com.akenory.personalka
+          run_vault_test restartFixture -e stage read
+          adb shell am start -W -n com.akenory.personalka/com.akenory.personalka.android.MainActivity
+          timeout 240 python3 .github/scripts/assistant-android-emulator-probe.py || { echo "BLOCKED: actual UI assertion or timeout"; adb shell uiautomator dump /sdcard/personalka-ui.xml || true; adb exec-out cat /sdcard/personalka-ui.xml | head -c 8000 || true; exit 1; }
+
+  ios-compile:
+    if: github.ref == 'refs/heads/feature/assistant-write-consolidated-proof'
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Compile device-only Keychain vault without signing or release secrets
+        run: ./gradlew :shared:data:compileKotlinIosSimulatorArm64 --console=plain
