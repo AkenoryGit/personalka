@@ -1,4 +1,4 @@
-# One-time read-only production status gate; this workflow must remain off main and release branches.
+# Read-only recheck after deployment SSH transport timed out; this workflow must remain off main and release branches.
 name: Персоналка — read-only preflight
 on:
   push:
