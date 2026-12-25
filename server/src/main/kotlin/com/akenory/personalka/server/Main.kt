@@ -29,6 +29,7 @@ fun Application.trener(
     assistant: AssistantAccess? = null,
     assistantValidation: AssistantMoveValidationStage? = null,
     syncFenceProof: OwnerSyncFenceProof? = null,
+    protectedCasProof:OwnerProtectedCasProof?=null,
     assistantTypedMove: AssistantTypedMoveStage? = null,
     assistantDiaryWire: AssistantDiaryWireStage? = null,
     assistantEnrollmentProof: AssistantEnrollmentRequestProof? = null,
@@ -43,7 +44,7 @@ fun Application.trener(
         health(version, database)
         auth(database, auth)
         assistantEnrollmentProof?.let { assistantEnrollmentRequest(database, auth, sync.now, it) }
-        sync(database, auth, sync, syncFenceProof)
+        sync(database, auth, sync, syncFenceProof,protectedCasProof)
         cabinets(database, auth, cabinets, limit)
         admin(database, auth)
         adminSite(database, auth, limit, server, cabinets, assistant, assistantEnrollmentProof)
