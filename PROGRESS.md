@@ -4,7 +4,7 @@
 
 ### Typed diary multi-row domain proof · 25.12.2026 (отдельная изолированная ветка)
 
-[Архитектура](docs/assistant-diary-multirow-proof.md): exact completed own individual lesson + client/participation revision, fact/create only, optional behavior/next plan exact target, no overwrite, real DiaryRepository three paths in one Room transaction, validate all changed rows/outbox and dry-run rollback. Synthetic actual Room + typed rules tests pending. Remote multirow CAS/lease still required; [общая device-agnostic архитектура](docs/assistant-device-agnostic-enrollment.md), без привязки к телефону/модели, no actual enrollment/deploy.
+[Архитектура](docs/assistant-diary-multirow-proof.md): exact completed own individual lesson + client/participation revision, fact/create only, optional behavior/next plan exact target, no overwrite, real DiaryRepository three paths in one Room transaction, validate all changed rows/outbox and dry-run rollback. Synthetic actual Room + typed rules #51812880302 successful: 7 tests 0 fail/skip; full #51812880230 pending. Remote multirow CAS/lease still required; [общая device-agnostic архитектура](docs/assistant-device-agnostic-enrollment.md), без привязки к телефону/модели, no actual enrollment/deploy.
 
 ### Typed assistant move E2E · 25.12.2026 (отдельный synthetic proof)
 
