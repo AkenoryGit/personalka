@@ -2,6 +2,10 @@
 
 ## Где остановились
 
+### Дневник через чат · 25.12.2026 (проектирование)
+
+Запрос владельца: диктовка факта, поведения и плана следующего занятия в связанную запись проведённой тренировки. Разобраны реальные DiaryRepository/DiaryRules/NextTraining/PlanAnchor: три поля могут затронуть Training, Participation, следующую Training либо Client.pendingPlan. [Архитектура и ограничения](docs/assistant-diary-architecture.md): отдельные scope, минимальный поиск, DONE/own, create/append, никакой перезаписи неупомянутых полей, CAS всех сущностей, actual domain transaction, preview и подтверждение, защита pending sync. Только design, не рабочее разрешение; реализация после общих gate безопасных remote commands.
+
 ### Долговечная очередь проверки переноса · 25.12.2026 (изолированная разработка)
 
 **Не remote write.** После проверки локального proof V11 добавляет отдельные таблицу typed intent/receipt и validation scope default false, test-only dependency injection; production main не регистрирует новые маршруты. В synthetic web preview показывает точное до/после и не пишет БД, explicit confirm создаёт один immutable queued validation intent, exact owner/session/grant revision/source seq/CSRF/Origin/TTL, idempotent повтор; отдельный mobile poll/receipt только exact зарегистрированный synthetic bearer session+device+capability. Actual mobile SyncRepository/Room проверяет typed command true dry-run через обычный calendar, отправляет только READY/refusal без локальной или серверной правки. Срок/ревизия/отзыв/конфликт и idempotent receipt, никакой обычной sync/push выдачи ассистенту. Реальные записи, аккаунт, grants и main не затрагиваются. [Архитектура и ограничения](docs/assistant-write-architecture.md). Следующий gate: durable commit ledger и CAS/сохранение офлайн конфликтов при обновлении телефона, enrollment/capability и настоящий write scope только после этого. Полный CI, cross-client synthetic validation плюс настоящий Chromium ожидаются.
