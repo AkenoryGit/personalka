@@ -47,7 +47,7 @@ class OwnerProtectedOrdinaryE2EProofTest{
         val access=requireNotNull(AssistantAccess.fromEnv("assistant.example.test",mapOf("TRENER_ASSISTANT_ENABLED" to "true","TRENER_ASSISTANT_COACH_ID" to owner,"TRENER_ASSISTANT_MODE" to "durable_otp")))
         val enrollment=AssistantEnrollmentRequestProof(owner,bindingEnabled=true,workerEnabled=true,cohortEnabled=true)
         val binding=assertNotNull(enrollment.binding);val cohort=assertNotNull(enrollment.cohort)
-        database.tx{c->val grants=AssistantGrants(access){now};assertTrue(grants.save(c,auth.accounts,0,true,true));c.update("UPDATE assistant_grant SET schedule_move_write=true,revision=revision+1 WHERE coach_id=?",owner)}
+        database.tx{c->val grants=AssistantGrants(access,{now});assertTrue(grants.save(c,auth.accounts,0,true,true));c.update("UPDATE assistant_grant SET schedule_move_write=true,revision=revision+1 WHERE coach_id=?",owner)}
         val lease=AssistantInstallationLeaseProof(owner)
         val registry=OwnerProtectedCasProof(owner,lease){now}
         class Vault:InstallationVault{

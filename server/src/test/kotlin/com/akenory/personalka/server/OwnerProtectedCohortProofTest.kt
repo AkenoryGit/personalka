@@ -33,7 +33,7 @@ class OwnerProtectedCohortProofTest{
                 c.update("INSERT INTO coach (id,email,display_name,password_hash,email_confirmed_at) VALUES (?,?,?,?,now())",id,email,"Fixture",passwords.hash(password))
                 c.update("INSERT INTO coach_feature (coach_id,feature) VALUES (?,'server_copy') ON CONFLICT DO NOTHING",id)
             }
-            val grants=AssistantGrants(access){now};assertTrue(grants.save(c,auth.accounts,0,true,true))
+            val grants=AssistantGrants(access,{now});assertTrue(grants.save(c,auth.accounts,0,true,true))
             c.update("UPDATE assistant_grant SET schedule_move_write=true,revision=revision+1 WHERE coach_id=?",owner)
             listOf(auth.accounts.openSession(c,owner,"Fixture A1"),auth.accounts.openSession(c,owner,"Fixture A2"),auth.accounts.openSession(c,other,"Fixture B"))
         }
