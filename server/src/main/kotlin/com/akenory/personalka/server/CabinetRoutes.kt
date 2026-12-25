@@ -458,7 +458,15 @@ private suspend fun ApplicationCall.seeOther(token: String) {
 }
 
 /** Адрес в журнале: токен кабинета и предпросмотра замаскирован (6.2) — `/c/AbCd…`, `/p/AbCd…`. */
-fun maskCabinet(path: String): String = CABINET_PATH.replace(path) { "/" + it.groupValues[1] + "/" + it.groupValues[2].take(4) + "…" }
+fun maskCabinet(path: String): String {
+    val route = path.substringBefore('?')
+    // Ассистент принимает пароль/код только POST-формой; даже ошибочно переданные в URL поля не должны быть в журнале.
+    if (route == "/assistant" || route.startsWith("/assistant/")) {
+        return route.takeIf { it in setOf("/assistant", "/assistant/login", "/assistant/logout", "/assistant/otp/send", "/assistant/otp/verify") }
+            ?: "/assistant/…"
+    }
+    return CABINET_PATH.replace(path) { "/" + it.groupValues[1] + "/" + it.groupValues[2].take(4) + "…" }
+}
 
 /** Ссылка кабинета `/c/` и предпросмотр `/p/` (6.4). */
 private val CABINET_PATH = Regex("/([cp])/([^/?#]+)")
