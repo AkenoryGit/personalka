@@ -57,6 +57,7 @@ android {
 dependencies {
     implementation(libs.kotlinx.serialization.json)
     testImplementation("org.jetbrains.kotlin:kotlin-test-junit:${libs.versions.kotlin.get()}")
+    androidTestImplementation(kotlin("test"))
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     implementation(project(":shared:ui"))

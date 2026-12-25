@@ -121,3 +121,12 @@ tasks.register<JavaExec>("assistantDiaryChromiumFixture") {
     classpath = sourceSets.test.get().runtimeClasspath
     mainClass.set("com.akenory.personalka.server.AssistantDiaryChromiumFixture")
 }
+
+
+// CI-only actual online Android fixture, never included in server jar.
+tasks.register<JavaExec>("assistantRuntimeAndroidFixture") {
+    group = "verification"
+    dependsOn("testClasses")
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("com.akenory.personalka.server.AssistantRuntimeAndroidFixture")
+}

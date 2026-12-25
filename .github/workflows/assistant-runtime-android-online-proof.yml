@@ -1,0 +1,155 @@
+name: Ассистент — actual online Android runtime proof
+on:
+  push:
+    branches: ['feature/assistant-write-consolidated-proof']
+    paths:
+      - '.github/workflows/assistant-runtime-android-online-proof.yml'
+      - '.github/scripts/assistant-runtime-*'
+      - 'server/src/test/kotlin/com/akenory/personalka/server/AssistantRuntimeAndroidFixture.kt'
+      - 'androidApp/src/androidTest/java/com/akenory/personalka/android/AssistantRuntimeOnlineInstrumentedTest.kt'
+permissions:
+  contents: read
+jobs:
+  online:
+    if: github.ref == 'refs/heads/feature/assistant-write-consolidated-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: assistant_fixture
+          POSTGRES_PASSWORD: assistant_fixture
+          POSTGRES_DB: assistant_runtime_android_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U assistant_fixture -d assistant_runtime_android_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TRENER_DB_URL: jdbc:postgresql://127.0.0.1:5432/assistant_runtime_android_test
+      TRENER_DB_USER: assistant_fixture
+      TRENER_DB_PASSWORD: assistant_fixture
+      TRENER_DOMAIN: assistant.example.test
+      TRENER_HOST: 127.0.0.1
+      TRENER_PORT: 8090
+      TRENER_ASSISTANT_ENABLED: true
+      TRENER_ASSISTANT_COACH_ID: 0193a1b2-0000-7000-8000-00000000000a
+      TRENER_ASSISTANT_MODE: durable_otp
+      PGHOST: 127.0.0.1
+      PGUSER: assistant_fixture
+      PGPASSWORD: assistant_fixture
+      PGDATABASE: assistant_runtime_android_test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Disposable fixture-only TLS trust anchor, no production CA changes
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+          openssl req -x509 -newkey rsa:2048 -nodes -days 3 -subj '/CN=assistant.example.test' \
+            -addext 'subjectAltName=DNS:assistant.example.test,IP:10.0.2.2' \
+            -addext 'basicConstraints=critical,CA:TRUE' \
+            -keyout "$RUNNER_TEMP/assistant-runtime.key" -out "$RUNNER_TEMP/assistant-runtime.crt" >/dev/null 2>&1
+          mkdir -p androidApp/src/debug/res/raw androidApp/src/debug/res/xml
+          cp "$RUNNER_TEMP/assistant-runtime.crt" androidApp/src/debug/res/raw/assistant_runtime_fixture_ca.pem
+          cat > androidApp/src/debug/res/xml/assistant_runtime_network_security.xml <<'XML'
+          <network-security-config>
+            <base-config cleartextTrafficPermitted="false"><trust-anchors><certificates src="@raw/assistant_runtime_fixture_ca"/></trust-anchors></base-config>
+          </network-security-config>
+          XML
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("androidApp/src/debug/AndroidManifest.xml")
+          s=p.read_text()
+          assert "networkSecurityConfig" not in s
+          p.write_text(s.replace("</manifest>",'<application android:networkSecurityConfig="@xml/assistant_runtime_network_security" /></manifest>'))
+          PY
+      - name: Build exact app code with temporary fixture CA only
+        run: ./gradlew :server:testClasses :androidApp:assembleDebug :androidApp:assembleDebugAndroidTest --console=plain
+      - name: Install Chromium and fixture SDK
+        run: |
+          npm install --prefix "$RUNNER_TEMP/runtime-browser" --no-audit --no-fund playwright@1.58.2
+          "$RUNNER_TEMP/runtime-browser/node_modules/.bin/playwright" install --with-deps chromium
+          cp .github/scripts/assistant-runtime-android-browser.mjs "$RUNNER_TEMP/runtime-browser/"
+          command -v psql || { sudo apt-get update && sudo apt-get install -y postgresql-client; }
+      - name: Actual Android process, native vault, real TLS, browser, worker and persisted receipts
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset TRENER_ASSISTANT_KEY_SHA256
+          server_pid=""; proxy_pid=""; emu=""
+          cleanup() {
+            if [[ -n "$emu" ]]; then kill "$emu" 2>/dev/null || true; fi
+            if [[ -n "$proxy_pid" ]]; then sudo kill "$proxy_pid" 2>/dev/null || true; fi
+            if [[ -n "$server_pid" ]]; then kill -TERM -- "-$server_pid" 2>/dev/null || true; fi
+            rm -f "$RUNNER_TEMP"/assistant-runtime-{code,ready,active,phone-bound,key,crt}
+          }
+          trap cleanup EXIT
+          setsid ./gradlew --no-daemon :server:assistantRuntimeAndroidFixture --console=plain > "$RUNNER_TEMP/runtime-fixture.log" 2>&1 &
+          server_pid=$!
+          for i in {1..120}; do [[ -f "$RUNNER_TEMP/assistant-runtime-ready" ]] && break; sleep 1; done
+          test -f "$RUNNER_TEMP/assistant-runtime-ready" || { tail -40 "$RUNNER_TEMP/runtime-fixture.log"; exit 1; }
+          printf '127.0.0.1 assistant.example.test\n' | sudo tee -a /etc/hosts >/dev/null
+          sudo -n python3 .github/scripts/assistant-runtime-fixture-proxy.py "$RUNNER_TEMP/assistant-runtime.crt" "$RUNNER_TEMP/assistant-runtime.key" > "$RUNNER_TEMP/runtime-proxy.log" 2>&1 &
+          proxy_pid=$!
+          for i in {1..20}; do curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health >/dev/null && break; sleep 1; done
+          curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health | grep -qx 'схема 22'
+          SDK="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          AVD="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          image="$( timeout 45 "$SDK" --list_installed | awk -F'|' '/system-images;android-.*;google_apis;x86_64/{gsub(/ /,"",$1);print $1;exit}' )"
+          if [[ -z "$image" ]]; then image="system-images;android-30;google_apis;x86_64"; timeout 480 "$SDK" --install "$image"; fi
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/runtime-avd"; mkdir -p "$ANDROID_AVD_HOME"
+          timeout 60 "$AVD" create avd --force --name runtime-fixture --package "$image" --path "$ANDROID_AVD_HOME/runtime-fixture.avd" <<<no
+          test -f "$ANDROID_AVD_HOME/runtime-fixture.ini"
+          "$ANDROID_HOME/emulator/emulator" -avd runtime-fixture -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect -feature -Vulkan -cores 2 -memory 3072 > "$RUNNER_TEMP/runtime-emu.log" 2>&1 &
+          emu=$!
+          timeout 120 adb wait-for-device
+          for i in {1..120}; do [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]] && break; sleep 2; done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          adb shell input keyevent 82
+          adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
+          adb install -r androidApp/build/outputs/apk/androidTest/debug/androidApp-debug-androidTest.apk
+          run_test(){
+            local method="$1"; shift
+            local out
+            out="$(timeout 240 adb shell am instrument -w -e isolated_fixture yes -e class "com.akenory.personalka.android.AssistantRuntimeOnlineInstrumentedTest#$method" "$@" com.akenory.personalka.test/androidx.test.runner.AndroidJUnitRunner)"
+            printf '%s\n' "$out" | grep -Eq '^OK \(1 test\)' || { printf '%s\n' "$out"; return 1; }
+            echo "PASS: actual online Android $method"
+          }
+          run_test configureAndBind
+          touch "$RUNNER_TEMP/assistant-runtime-phone-bound"
+          for i in {1..45}; do [[ -f "$RUNNER_TEMP/assistant-runtime-active" ]] && break; sleep 1; done
+          test -f "$RUNNER_TEMP/assistant-runtime-active" || { tail -40 "$RUNNER_TEMP/runtime-fixture.log"; exit 1; }
+          move_target="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["moveNew"])' "$RUNNER_TEMP/assistant-runtime-active")"
+          # Disposable emulator only. Real +24h skew when image permits root; ordinary baseline still tested if not.
+          skew=not_available
+          if adb root >/dev/null 2>&1 && timeout 30 adb wait-for-device; then
+            adb shell settings put global auto_time 0 || true
+            future="$(date -u -d '+24 hours' +%m%d%H%M%Y.%S)"
+            adb shell date -u "$future" >/dev/null 2>&1 || true
+            actual="$(adb shell date +%s | tr -d '\r')"; host="$(date +%s)"
+            if [[ "$actual" =~ ^[0-9]+$ ]] && ((actual-host>85000 && actual-host<88000)); then skew=verified_plus_24h; fi
+          fi
+          echo "Fixture device clock skew: $skew"
+          node "$RUNNER_TEMP/runtime-browser/assistant-runtime-android-browser.mjs" move
+          adb shell am force-stop com.akenory.personalka
+          run_test runMove -e move_target "$move_target"
+          node "$RUNNER_TEMP/runtime-browser/assistant-runtime-android-browser.mjs" diary
+          adb shell am force-stop com.akenory.personalka
+          run_test runDiary
+          adb shell am force-stop com.akenory.personalka
+          run_test verifyRestart -e move_target "$move_target"
+          test "$(psql -Atc "SELECT count(*) FROM assistant_move_write_intent WHERE state='ACKNOWLEDGED'")" = 1
+          test "$(psql -Atc "SELECT count(*) FROM assistant_diary_wire_proof_intent WHERE state='ACKNOWLEDGED' AND fact IS NULL AND behavior IS NULL AND next_plan IS NULL AND octet_length(payload_cipher)>16")" = 1
+          test "$(psql -Atc "SELECT count(*) FROM owner_sync_reserved_row")" = 0
+          test "$(psql -Atc "SELECT count(*) FROM assistant_execution_lease_proof WHERE NOT acknowledged")" = 0
+          echo 'PASS: actual app acknowledged move and encrypted diary, no reservations or unresolved leases after process restart'
