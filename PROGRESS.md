@@ -3598,3 +3598,7 @@
 
 ### Assistant enrollment request and multi-device proof (isolated)
 Request-only shared settings and server route; no execution grant or fence. Device-independent future lease and multi-device test matrix in docs/assistant-multidevice-acceptance.md. CI pending. No production changes.
+
+
+### Shared Account settings UI proof
+Actual App → More → Account using real shared Compose layout and synthetic FakeServer. Request/cancel and hidden for ordinary coach, existing sync connected. Targeted UI/full CI pending. No production changes.

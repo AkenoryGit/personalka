@@ -1,0 +1,33 @@
+name: Ассистент — actual shared account settings proof
+on:
+  push:
+    branches: ['feature/assistant-enrollment-ui-proof']
+    paths:
+      - 'shared/**'
+      - '.github/workflows/assistant-enrollment-ui-proof.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    if: github.ref == 'refs/heads/feature/assistant-enrollment-ui-proof'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Real shared Compose UI with fake server only
+        run: xvfb-run -a ./gradlew :shared:ui:jvmTest --tests '*SyncUiTest.assistantEnrollment*' --console=plain
+      - name: Verify actual request/cancel and ordinary account tests
+        run: |
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          files=list(pathlib.Path("shared/ui/build/test-results/jvmTest").glob("*SyncUiTest.xml"))
+          assert len(files)==1
+          s=ET.parse(files[0]).getroot()
+          assert int(s.attrib["tests"])==2 and int(s.attrib["failures"])==0 and int(s.attrib["errors"])==0 and int(s.attrib["skipped"])==0
+          print("PASS: actual shared UI request/cancel and ordinary account hidden")
+          PY

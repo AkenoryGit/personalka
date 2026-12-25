@@ -126,6 +126,39 @@ class SyncUiTest {
     }
 
     @Test
+    fun assistantEnrollmentRequestAndCancelThroughActualAccountSettings()=runComposeUiTest{
+        coach()
+        server.admin=EMAIL
+        server.assistantEnrollmentOwner=EMAIL
+        val phone=Phone(TestData.ready())
+        phone.signIn()
+        assertTrue(runBlocking{phone.sync.connect()})
+        show(phone);openData()
+        awaitNode(hasTestTag("assistant-enrollment-request"))
+        onNodeWithTag("assistant-enrollment-request").performScrollTo().performClick()
+        awaitNode(hasText("Запрос ожидает проверки. Изменения через помощника выключены."))
+        assertEquals(1,server.assistantEnrollmentRequests.size)
+        assertTrue(phone.sync.state.value.connected)
+        onNodeWithTag("assistant-enrollment-request").performScrollTo().performClick()
+        awaitNode(hasText("Это устройство не подключено к изменениям через помощника."))
+        assertTrue(server.assistantEnrollmentRequests.isEmpty())
+        assertTrue(phone.sync.state.value.connected)
+    }
+
+    @Test
+    fun assistantEnrollmentUnavailableToOrdinaryAccountDoesNotChangeSync()=runComposeUiTest{
+        coach()
+        server.assistantEnrollmentOwner="other@example.test"
+        val phone=Phone(TestData.ready())
+        phone.signIn()
+        assertTrue(runBlocking{phone.sync.connect()})
+        show(phone);openData()
+        onNodeWithTag("assistant-enrollment-request").assertDoesNotExist()
+        assertTrue(phone.sync.state.value.connected)
+        assertTrue(server.assistantEnrollmentRequests.isEmpty())
+    }
+
+    @Test
     fun signInTurnsOnCopyAndSignOutCanWipeThePhone() = runComposeUiTest {
         coach()
         val phone = Phone(TestData.ready())
