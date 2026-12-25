@@ -2,6 +2,10 @@
 
 ## Где остановились
 
+### Diary browser exact preview + encrypted durable payload · 25.12.2026 (отдельный synthetic proof)
+
+[Архитектура и owner UI proposal](docs/assistant-diary-browser-architecture.md): V16 AES-GCM only encrypted new intent payload, exact own client/date/DONE lesson bounded selection, same-origin/CSRF/revision explicit three fields/next target preview+confirm, duplicate status no re-write, actual mobile multi-row CAS proof reused. Same-name other coach and wrong chosen excluded, scope/default off, encrypted durable fields and actual Ktor/Room synthetic save targeted CI pending. No real user data/activation. Real Chromium and actual upgraded Android UI/device lease next.
+
 ### Atomic remote diary CAS synthetic proof · 25.12.2026 (отдельная изолированная ветка)
 
 [Архитектура](docs/assistant-diary-atomic-cas-architecture.md): V15 default-off synthetic diary flags and intent, explicitly seeded synthetic approved command (no real browser/owner), actual three-row local domain transaction + immutable bundle ledger, all reservations, one typed server atomic CAS/receipt, local all-or-none ack, lost reply/restart, mid-batch SQL failure, revoke and newer local desired pending. Actual Ktor/PostgreSQL/Room #51814127258 success, 5 tests zero fail/skip; full #51814127103 pending. No new mobile schema, no production caller, local fallback remains separate. Browser exact client/lesson preview/consent + secure retention and actual enrollment still required.
