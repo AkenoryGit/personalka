@@ -1,0 +1,187 @@
+package com.akenory.personalka.server
+
+import com.akenory.personalka.data.account.MemoryTokens
+import com.akenory.personalka.data.assistant.AssistantTypedMoveProofClient
+import com.akenory.personalka.data.calendar.CalendarRepository
+import com.akenory.personalka.data.clients.ClientRepository
+import com.akenory.personalka.data.db.PersonalkaDatabase
+import com.akenory.personalka.data.db.personalkaDatabase
+import com.akenory.personalka.data.prefs.MemoryPrefs
+import com.akenory.personalka.data.settings.SettingsRepository
+import com.akenory.personalka.data.sync.*
+import com.akenory.personalka.data.training.SaveResult
+import com.akenory.personalka.domain.ClubTime
+import com.akenory.personalka.domain.client.ClientDraft
+import com.akenory.personalka.domain.reference.CoachName
+import com.akenory.personalka.domain.reference.ReferenceRules
+import com.akenory.personalka.domain.sync.SyncRules
+import com.akenory.personalka.domain.training.TrainingDraft
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.defaultRequest
+import io.ktor.client.request.forms.submitForm
+import io.ktor.client.request.get
+import io.ktor.client.request.post
+import io.ktor.client.request.header
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.parameters
+import io.ktor.server.testing.ApplicationTestBuilder
+import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.flow.first
+import kotlinx.datetime.LocalDateTime
+import kotlinx.serialization.json.*
+import java.io.File
+import kotlin.test.*
+
+/** Actual browser forms + Ktor/PostgreSQL + on-disk Room + real CalendarRepository.move + protected ordinary sync. */
+class AssistantTypedMoveE2EProofTest {
+    private val owner="0193a1b2-0000-7000-8000-00000000000a"
+    private val epoch="fixture-assistant-move"
+    private val device="0193a1b2-1111-7000-8000-00000000001a"
+    private val origin="https://assistant.example.test"
+    private val root="/assistant/move-write-proof"
+    private class Time(var n:Long)
+    private data class Preview(val id:String,val secret:String)
+    private inner class Fixture(
+        val database:Database,val client:HttpClient,val token:String,val cookie:String,val csrf:String,val grants:AssistantGrants,
+        val prefs:MemoryPrefs,val file:File,val time:Time,val training:String,var db:PersonalkaDatabase,
+    ){
+        var calendar=CalendarRepository(db){time.n}
+        var ledger=ProtectedPlanLedgerProof(db,client){"http://localhost"}
+        var sync=SyncRepository(db,SyncApi(client){"http://localhost"},MemoryTokens(token),prefs,owner={"a@example.test"},protectedProof=ledger){time.n}
+        fun reopen(){
+            db.close();db=personalkaDatabase(file.absolutePath)
+            calendar=CalendarRepository(db){time.n}
+            ledger=ProtectedPlanLedgerProof(db,client){"http://localhost"}
+            sync=SyncRepository(db,SyncApi(client){"http://localhost"},MemoryTokens(token),prefs,owner={"a@example.test"},protectedProof=ledger){time.n}
+        }
+        fun worker(before:suspend ()->Unit={},after:suspend ()->Unit={})=
+            AssistantTypedMoveProofClient(db,calendar,sync,ledger,client,{"http://localhost"},{time.n},before,after)
+        suspend fun preview(target:String="2026-12-26T17:00"):Preview{
+            val response=client.submitForm("$root/preview",parameters{append("csrf",csrf);append("training",training);append("new_start",target)}){
+                header(HttpHeaders.Cookie,cookie);header("Origin",origin)
+            }
+            assertEquals(HttpStatusCode.OK,response.status)
+            val html=response.bodyAsText()
+            assertTrue("Подтвердите перенос" in html)
+            assertTrue("Было:" in html&&"Стало:" in html)
+            fun hidden(name:String)=assertNotNull(Regex("""name="$name" value="([^"]+)"""").find(html)).groupValues[1]
+            return Preview(hidden("command"),hidden("preview"))
+        }
+        suspend fun confirm(p:Preview,src:String=origin):HttpResponse=client.submitForm("$root/confirm",parameters{
+            append("csrf",csrf);append("command",p.id);append("preview",p.secret)
+        }){header(HttpHeaders.Cookie,cookie);header("Origin",src)}
+        suspend fun canonical():Pair<Long,JsonObject> = database.tx{c->assertNotNull(c.queryOne(
+            "SELECT seq,data::text FROM sync_row WHERE owner=? AND entity='training' AND id=?",owner,training){it.getLong(1) to Json.parseToJsonElement(it.getString(2)).jsonObject})}
+        suspend fun state(id:String):String?=database.tx{it.queryOne("SELECT state FROM assistant_move_write_intent WHERE coach_id=? AND command_id=?",owner,id){r->r.getString(1)}}
+        suspend fun reserved():Int=database.tx{it.queryOne("SELECT count(*) FROM owner_sync_reserved_row WHERE coach_id=?",owner){r->r.getInt(1)}?:-1}
+    }
+    private fun withFixture(block:suspend ApplicationTestBuilder.(Fixture)->Unit)=testApplication {
+        val database=Database.connect(TestDb.fresh())
+        val access=requireNotNull(AssistantAccess.fromEnv("assistant.example.test",mapOf(
+            "TRENER_ASSISTANT_ENABLED" to "true","TRENER_ASSISTANT_COACH_ID" to owner,"TRENER_ASSISTANT_MODE" to "durable_otp")))
+        val auth=Auth(NoMailer,setOf("a@example.test"))
+        val time=Time(ClubTime.toMillis(LocalDateTime(2026,12,26,15,40)))
+        val token=database.tx{c->
+            c.update("INSERT INTO coach (id,email,display_name,password_hash,email_confirmed_at) VALUES (?,?,?,'unused',now())",owner,"a@example.test","Fixture")
+            auth.accounts.openSession(c,owner,"Fixture chosen phone")
+        }
+        val session=database.tx{assertNotNull(auth.accounts.session(it,token)).second}
+        val grants=AssistantGrants(access,{time.n})
+        val (cookie,csrf)=database.tx{c->
+            assertTrue(grants.save(c,auth.accounts,0,true,true))
+            c.update("UPDATE assistant_grant SET schedule_move_write=true,revision=revision+1 WHERE coach_id=?",owner)
+            val k=assertNotNull(grants.open(c,auth.accounts,"a@example.test",2))
+            "assistant_device="+k to assertNotNull(grants.csrf(c,auth.accounts,k))
+        }
+        val client=createClient{
+            followRedirects=false
+            defaultRequest{
+                header("X-Personalka-Proof-Device",device);header("X-Personalka-Proof-Capability","single_executor_proof_v1");header("X-Personalka-Proof-Epoch",epoch)
+            }
+        }
+        application{trener(database,auth=auth,sync=Sync{time.n},assistant=access,
+            syncFenceProof=OwnerSyncFenceProof(owner,mapOf(session to device),ordinarySession=session){time.n},
+            assistantTypedMove=AssistantTypedMoveStage(session,device,epoch))}
+        val file=File.createTempFile("personalka-typed-move",".db");file.delete()
+        val db=personalkaDatabase(file.absolutePath)
+        var fixture:Fixture?=null
+        try{
+            val settings=SettingsRepository(db){time.n}
+            settings.completeFirstRun(CoachName("Тестов","Тест"),ReferenceRules.defaultPlaces,ReferenceRules.defaultTypes)
+            val calendar=CalendarRepository(db){time.n}
+            val kid=ClientRepository(db){time.n++}.create(ClientDraft("Тестовый","Клиент"))
+            val pt=settings.types.first().single{it.shortName=="ПТ"}.id
+            val place=settings.places.first().single{it.shortName=="ББ"}.id
+            time.n+=1000
+            val id=assertNotNull(assertIs<SaveResult.Saved>(calendar.forms.create(TrainingDraft(LocalDateTime(2026,12,26,16,0),pt,listOf(kid),null,place,50))).createdId)
+            val prefs=MemoryPrefs().apply{putString("sync.device",device)}
+            val f=Fixture(database,client,token,cookie,csrf,grants,prefs,file,time,id,db);fixture=f
+            time.n+=1000;assertTrue(f.sync.connect());assertEquals(0,db.syncDao().pending())
+            val base=f.canonical()
+            assertTrue(f.ledger.enable(id,base.first,epoch,base.second))
+            database.tx{it.update("INSERT INTO owner_sync_fence(coach_id,epoch) VALUES (?,?)",owner,epoch)}
+            block(f)
+        }finally{
+            (fixture?.db?:db).close()
+            listOf("","-wal","-shm","-journal").forEach{File(file.absolutePath+it).delete()}
+        }
+    }
+
+    @Test fun browserConfirmRealDomainMoveLostResponseRestartAndReceipt()=withFixture{f->
+        val local=assertNotNull(f.db.trainingDao().training(f.training));val people=f.db.trainingDao().participationsOf(f.training)
+        val before=f.canonical();val p=f.preview()
+        assertEquals(HttpStatusCode.Forbidden,f.confirm(p,"https://wrong.example.test").status)
+        assertNull(f.state(p.id));assertEquals(before,f.canonical())
+        val first=f.confirm(p);assertEquals(HttpStatusCode.OK,first.status);assertTrue("Ожидает телефон" in first.bodyAsText())
+        assertEquals(HttpStatusCode.OK,f.confirm(p).status);assertEquals("QUEUED",f.state(p.id));assertEquals(0,f.reserved())
+        assertEquals(before,f.canonical());assertEquals(local,f.db.trainingDao().training(f.training))
+        f.time.n+=1000
+        assertFailsWith<IllegalStateException>{f.worker(after={error("synthetic lost response")}).runNext(f.token,device,epoch)}
+        assertEquals("COMMITTED",f.state(p.id));assertEquals(1,f.reserved())
+        val committed=f.canonical()
+        assertTrue(committed.first>before.first);assertEquals("2026-12-26T17:00",committed.second["start"]!!.jsonPrimitive.content)
+        assertEquals(1,f.db.syncDao().pending())
+        val moved=assertNotNull(f.db.trainingDao().training(f.training))
+        assertEquals(LocalDateTime(2026,12,26,17,0),moved.start)
+        assertEquals(local,moved.copy(start=local.start,sync=local.sync));assertEquals(people,f.db.trainingDao().participationsOf(f.training))
+        assertTrue("ожидает подтверждение телефона" in f.confirm(p).bodyAsText())
+        f.reopen()
+        val done=assertNotNull(f.worker().runNext(f.token,device,epoch))
+        assertEquals(p.id,done.commandId);assertEquals("ACKNOWLEDGED",done.state)
+        assertEquals("ACKNOWLEDGED",f.state(p.id));assertEquals(0,f.reserved());assertEquals(0,f.db.syncDao().pending())
+        assertEquals(committed,f.canonical());assertEquals(moved,f.db.trainingDao().training(f.training))
+        assertTrue("Сохранено и подтверждено телефоном" in f.confirm(p).bodyAsText())
+        assertNull(f.worker().runNext(f.token,device,epoch));assertEquals(committed,f.canonical())
+    }
+
+    @Test fun offlinePendingRefusesBeforeReservationAndDoesNotChangeLocalDesired()=withFixture{f->
+        val before=f.canonical();val p=f.preview();assertEquals(HttpStatusCode.OK,f.confirm(p).status)
+        f.time.n+=1000
+        f.calendar.diaries.savePlan(f.training,"Unsynced local plan")
+        val local=assertNotNull(f.db.trainingDao().training(f.training));val out=f.db.syncDao().next(2).single()
+        val result=assertNotNull(f.worker().runNext(f.token,device,epoch))
+        assertEquals("CONFLICT",result.state);assertEquals("CONFLICT",f.state(p.id));assertEquals(0,f.reserved())
+        assertEquals(before,f.canonical());assertEquals(local,f.db.trainingDao().training(f.training));assertEquals(out,f.db.syncDao().next(2).single())
+    }
+
+    @Test fun revokeAfterLocalDomainBeforeServerCommitPreservesPendingAndReservation()=withFixture{f->
+        val before=f.canonical();val p=f.preview();assertEquals(HttpStatusCode.OK,f.confirm(p).status)
+        f.time.n+=1000
+        val result=assertNotNull(f.worker(before={f.database.tx{assertTrue(f.grants.revoke(it,3))}}).runNext(f.token,device,epoch))
+        assertEquals("REVOKED",result.state);assertEquals("REVOKED",f.state(p.id));assertEquals(1,f.reserved())
+        assertEquals(before,f.canonical())
+        assertEquals(LocalDateTime(2026,12,26,17,0),f.db.trainingDao().training(f.training)?.start)
+        assertEquals(f.training,f.db.syncDao().next(2).single().rowId);assertEquals("CONFLICT",f.ledger.state(f.training))
+        assertFalse(f.sync.sync());assertEquals(before,f.canonical())
+        assertEquals(1,f.reserved())
+    }
+
+    @Test fun typedWriteProofAbsentByDefault()=testApplication{
+        val db=Database.connect(TestDb.fresh());application{trener(db)}
+        assertEquals(HttpStatusCode.NotFound,client.get(root).status)
+        assertEquals(HttpStatusCode.NotFound,client.post("/api/v1/assistant/move-write-proof/poll").status)
+    }
+}

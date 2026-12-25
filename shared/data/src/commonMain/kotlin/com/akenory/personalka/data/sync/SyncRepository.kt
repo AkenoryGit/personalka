@@ -116,6 +116,11 @@ class SyncRepository(
 
     private val busy = Mutex()
 
+    /** Test-only command worker shares exact ordinary exchange serialization. */
+    internal suspend fun <T> exclusiveProtectedProof(block:suspend ()->T):T = busy.withLock {
+        check(protectedProof!=null) { "Protected proof not configured" };block()
+    }
+
     /** Постоянный id этого устройства для сервера (7.2): создаётся один раз и больше не меняется. */
     val device: String
         get() = prefs.string(DEVICE) ?: Ids.newId(clock()).also { prefs.putString(DEVICE, it) }

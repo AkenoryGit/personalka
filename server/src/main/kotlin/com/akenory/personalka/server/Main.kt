@@ -29,6 +29,7 @@ fun Application.trener(
     assistant: AssistantAccess? = null,
     assistantValidation: AssistantMoveValidationStage? = null,
     syncFenceProof: OwnerSyncFenceProof? = null,
+    assistantTypedMove: AssistantTypedMoveStage? = null,
 ) {
     install(CallLogging) {
         // Токен кабинета в журнал не попадает (6.2): ссылка — как пароль.
@@ -47,6 +48,8 @@ fun Application.trener(
             assistantSite(database, auth, it, sync.now)
             if (assistantValidation != null && it.mode == AssistantMode.DURABLE_OTP)
                 assistantMoveValidation(database, auth, it, sync.now, assistantValidation)
+            if(assistantTypedMove!=null && it.mode==AssistantMode.DURABLE_OTP)
+                assistantTypedMoveProof(database,auth,it,sync.now,assistantTypedMove)
         }
     }
 }

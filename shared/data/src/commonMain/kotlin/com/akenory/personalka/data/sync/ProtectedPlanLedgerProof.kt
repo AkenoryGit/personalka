@@ -63,27 +63,54 @@ class ProtectedPlanLedgerProof(
     private fun parse(s:String)=Json.parseToJsonElement(s).jsonObject
 
     /** First prepare persists immutable request; restart/retry returns exact previous operation even if newer local edit. */
-    suspend fun prepare(id:String,newOperation:String):Intent?=db.useWriterConnection{connection->
-        connection.immediateTransaction {
+    suspend fun prepare(id:String,newOperation:String):Intent?=prepareField(id,newOperation,"plan",null,null,null,null)
+
+    /** Only actual guarded domain start change for this exact queued command. No arbitrary row payload. */
+    internal suspend fun prepareMove(id:String,command:String,oldStart:String,newStart:String,seq:Long,epoch:String):Intent?=
+        prepareField(id,command,"start",oldStart,newStart,seq,epoch)
+
+    private suspend fun prepareField(id:String,newOperation:String,field:String,old:String?,desired:String?,expectedSeq:Long?,expectedEpoch:String?):Intent?=
+        db.useWriterConnection{connection->connection.immediateTransaction {
             val p=pending(id)?:return@immediateTransaction null
             val baseSeq=p.seq?:return@immediateTransaction null
             val base=p.base?.let(::parse)?:return@immediateTransaction null
-            if(p.state=="PREPARED"&&p.op!=null&&p.request!=null)
-                return@immediateTransaction Intent(id,p.epoch,baseSeq,p.op,parse(p.request))
+            if(expectedSeq!=null&&(baseSeq!=expectedSeq||p.epoch!=expectedEpoch||base.text(field)!=old))return@immediateTransaction null
+            if(p.state=="PREPARED"&&p.op!=null&&p.request!=null){
+                val snapshot=parse(p.request)
+                if(expectedSeq!=null&&(p.op!=newOperation||snapshot.text(field)!=desired))return@immediateTransaction null
+                return@immediateTransaction Intent(id,p.epoch,baseSeq,p.op,snapshot)
+            }
             if(p.state!="PENDING"||!newOperation.matches(Regex("[A-Za-z0-9_-]{16,64}")))return@immediateTransaction null
-            if(one("SELECT COUNT(*) FROM sync_outbox"){it.getLong(0)}!=1L||
-                !SyncOutbox.pending(this,"training",id))return@immediateTransaction null
+            if(one("SELECT COUNT(*) FROM sync_outbox"){it.getLong(0)}!=1L||!SyncOutbox.pending(this,"training",id))return@immediateTransaction null
             val row=SyncOutbox.read(this,"training",id)?:return@immediateTransaction null
-            val excluded=setOf("plan","version","updatedAt")
+            val excluded=setOf(field,"version","updatedAt")
             val v=base.n("version")?:return@immediateTransaction null
             val t=base.n("updatedAt")?:return@immediateTransaction null
-            if(row.text("plan").isNullOrBlank()||row["plan"]==base["plan"]||row.n("version")!=v+1||
-                (row.n("updatedAt")?:0L)<=t||row.filterKeys{it !in excluded}!=base.filterKeys{it !in excluded})
-                return@immediateTransaction null
+            if(row.text(field).isNullOrBlank()||row[field]==base[field]||row.n("version")!=v+1||
+                (row.n("updatedAt")?:0L)<=t||row.filterKeys{it !in excluded}!=base.filterKeys{it !in excluded}||
+                (expectedSeq!=null&&row.text(field)!=desired))return@immediateTransaction null
             run("UPDATE sync_cas_pending SET operationId=?,requestJson=?,state='PREPARED' WHERE entity='training' AND rowId=?",newOperation,row.toString(),id)
             Intent(id,p.epoch,baseSeq,newOperation,row)
-        }
-    }
+        }}
+
+    internal suspend fun acceptedReceipt(id:String,epoch:String,operation:String):Reply?=db.useWriterConnection{connection->connection.immediateTransaction{
+        if(pending(id)!=null||SyncOutbox.pending(this,"training",id))return@immediateTransaction null
+        val shadow=shadow(id)?:return@immediateTransaction null
+        if(shadow.epoch!=epoch||SyncOutbox.read(this,"training",id)!=shadow.row)return@immediateTransaction null
+        val receipt=one("SELECT seq,version,updatedAt FROM sync_cas_receipt WHERE operationId=? AND entity='training' AND rowId=? AND epoch=?",
+            operation,id,epoch){listOf(it.getLong(0),it.getLong(1),it.getLong(2))}?:return@immediateTransaction null
+        if(receipt[0]!=shadow.seq)return@immediateTransaction null
+        Reply(operation,true,receipt[0],receipt[1],receipt[2])
+    }}
+
+    /** Only after server confirmed release: exact canonical local row, no pending. New local edits keep shadow protected. */
+    internal suspend fun retire(id:String,epoch:String,seq:Long):Boolean=db.useWriterConnection{connection->connection.immediateTransaction{
+        if(pending(id)!=null||SyncOutbox.pending(this,"training",id))return@immediateTransaction false
+        val shadow=shadow(id)?:return@immediateTransaction true
+        if(shadow.epoch!=epoch||shadow.seq!=seq||SyncOutbox.read(this,"training",id)!=shadow.row)return@immediateTransaction false
+        run("DELETE FROM sync_cas_shadow WHERE entity='training' AND rowId=? AND epoch=? AND seq=?",id,epoch,seq)
+        true
+    }}
 
     /** Ordinary mobile proof API; assistant token never used. Network failures retain persisted request. */
     suspend fun send(token:String,device:String,i:Intent):Reply {
