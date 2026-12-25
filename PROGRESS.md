@@ -4,7 +4,7 @@
 
 ### Atomic remote diary CAS synthetic proof · 25.12.2026 (отдельная изолированная ветка)
 
-[Архитектура](docs/assistant-diary-atomic-cas-architecture.md): V15 default-off synthetic diary flags and intent, explicitly seeded synthetic approved command (no real browser/owner), actual three-row local domain transaction + immutable bundle ledger, all reservations, one typed server atomic CAS/receipt, local all-or-none ack, lost reply/restart, mid-batch SQL failure, revoke and newer local desired pending. Actual Ktor/PostgreSQL/Room #51814127258 success, 5 tests zero fail/skip; full #51814127103 pending. No new mobile schema, no production caller, local fallback remains separate. Browser exact client/lesson preview/consent + secure retention and actual enrollment still required.
+[Архитектура](docs/assistant-diary-atomic-cas-architecture.md): V15 default-off synthetic diary flags and intent, explicitly seeded synthetic approved command (no real browser/owner), actual three-row local domain transaction + immutable bundle ledger, all reservations, one typed server atomic CAS/receipt, local all-or-none ack, lost reply/restart, mid-batch SQL failure, revoke and newer local desired pending. Actual Ktor/PostgreSQL/Room #51814127258 success, 5 tests zero fail/skip; full #51814127103 success, 1,625 tests zero fail/skip, APK0.1.666. No new mobile schema, no production caller, local fallback remains separate. Browser exact client/lesson preview/consent + secure retention and actual enrollment still required.
 
 ### Typed diary multi-row domain proof · 25.12.2026 (отдельная изолированная ветка)
 
