@@ -3598,3 +3598,7 @@
 
 ### Assistant enrollment request and multi-device proof (isolated)
 Request-only shared settings and server route; no execution grant or fence. Device-independent future lease and multi-device test matrix in docs/assistant-multidevice-acceptance.md. CI pending. No production changes.
+
+
+### Device installation / execution lease V18 isolated proof
+Persistent synthetic two-installation credential hash and monotonic owner lease, concurrent claim and replay/revoke tests. No route, actual grant/fence, command integration or live state. CI pending.
