@@ -1,0 +1,103 @@
+name: Ассистент — actual pre-activation rollback to 647-source server
+on:
+  push:
+    branches: ['feature/assistant-write-consolidated-proof']
+    paths:
+      - '.github/workflows/assistant-pre-activation-rollback-proof.yml'
+      - '.github/scripts/assistant-empty-guard-rollback.py'
+permissions:
+  contents: read
+jobs:
+  empty-guard-rollback:
+    if: github.ref == 'refs/heads/feature/assistant-write-consolidated-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: assistant_fixture
+          POSTGRES_PASSWORD: assistant_fixture
+          POSTGRES_DB: assistant_pre_activation_rollback_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U assistant_fixture -d assistant_pre_activation_rollback_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TRENER_DB_URL: jdbc:postgresql://127.0.0.1:5432/assistant_pre_activation_rollback_test
+      TRENER_DB_USER: assistant_fixture
+      TRENER_DB_PASSWORD: assistant_fixture
+      TRENER_DOMAIN: assistant.example.test
+      TRENER_HOST: 127.0.0.1
+      TRENER_PORT: 8090
+      TRENER_ADMIN_EMAIL: a@example.test
+      TRENER_ASSISTANT_ENABLED: true
+      TRENER_ASSISTANT_COACH_ID: 0193a1b2-0000-7000-8000-00000000000a
+      TRENER_ASSISTANT_MODE: durable_otp
+      PGHOST: 127.0.0.1
+      PGUSER: assistant_fixture
+      PGPASSWORD: assistant_fixture
+      PGDATABASE: assistant_pre_activation_rollback_test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Build current actual guard jar and exact old release source
+        run: |
+          set -euo pipefail
+          ./gradlew :server:serverJar --console=plain
+          previous=556d674c92c5916c23c1a97270ffe7164378c280
+          git fetch --no-tags --depth=1 origin "$previous"
+          git worktree add --detach "$RUNNER_TEMP/empty-old" "$previous"
+          test "$(git -C "$RUNNER_TEMP/empty-old" rev-parse HEAD)" = "$previous"
+          ( cd "$RUNNER_TEMP/empty-old" && GITHUB_RUN_NUMBER=647 ./gradlew :server:serverJar --console=plain )
+          test "$(sha256sum server/build/libs/personalka-server.jar | cut -d' ' -f1)" != "$(sha256sum "$RUNNER_TEMP/empty-old/server/build/libs/personalka-server.jar" | cut -d' ' -f1)"
+      - name: Actual binary rollback ONLY on separate empty-registry synthetic PostgreSQL
+        run: |
+          set -euo pipefail
+          test "$PGDATABASE" = assistant_pre_activation_rollback_test
+          test "$TRENER_DB_URL" = jdbc:postgresql://127.0.0.1:5432/assistant_pre_activation_rollback_test
+          unset TRENER_ASSISTANT_WRITE_PROFILE TRENER_ASSISTANT_DIARY_KEY_FILE TRENER_ASSISTANT_KEY_SHA256
+          command -v psql || { sudo apt-get update && sudo apt-get install -y postgresql-client; }
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=assistant.example.test' \
+            -addext 'subjectAltName=DNS:assistant.example.test' -addext 'basicConstraints=critical,CA:TRUE' \
+            -keyout "$RUNNER_TEMP/assistant-runtime.key" -out "$RUNNER_TEMP/assistant-runtime.crt" >/dev/null 2>&1
+          printf '127.0.0.1 assistant.example.test\n' | sudo tee -a /etc/hosts >/dev/null
+          proxy_pid=""; server_pid=""
+          cleanup(){
+            if [[ -n "$server_pid" ]]; then kill -TERM -- "-$server_pid" 2>/dev/null || true; fi
+            if [[ -n "$proxy_pid" ]]; then sudo kill "$proxy_pid" 2>/dev/null || true; fi
+            rm -f "$RUNNER_TEMP"/assistant-runtime-{key,crt} "$RUNNER_TEMP/assistant-empty-rollback-state"
+          }
+          trap cleanup EXIT
+          sudo -n python3 .github/scripts/assistant-runtime-fixture-proxy.py "$RUNNER_TEMP/assistant-runtime.crt" "$RUNNER_TEMP/assistant-runtime.key" > "$RUNNER_TEMP/empty-proxy.log" 2>&1 &
+          proxy_pid=$!
+          health(){ curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health; }
+          start_server(){
+            setsid java -jar "$1" > "$RUNNER_TEMP/empty-server.log" 2>&1 &
+            server_pid=$!
+            for i in {1..45}; do health >/dev/null && break; sleep 1; done
+            health | grep -qx 'схема 26' || { tail -30 "$RUNNER_TEMP/empty-server.log"; return 1; }
+          }
+          stop_server(){
+            kill -TERM -- "-$server_pid" 2>/dev/null || true
+            for i in {1..30}; do if ! health >/dev/null; then break; fi; sleep 1; done
+            if health >/dev/null; then echo 'BLOCKED: old process still responds'; return 1; fi
+            server_pid=""
+          }
+          start_server server/build/libs/personalka-server.jar
+          python3 .github/scripts/assistant-empty-guard-rollback.py seed
+          stop_server
+          for table in owner_protected_row_proof owner_sync_reserved_row assistant_execution_lease_proof assistant_move_write_intent assistant_diary_wire_proof_intent owner_protected_ordinary_receipt_proof owner_sync_fence assistant_installation_proof owner_protected_cohort_proof assistant_enrollment_request; do
+            test "$(psql -Atc "SELECT count(*) FROM $table")" = 0
+          done
+          # Never start 647-source binary if any protected evidence exists.
+          start_server "$RUNNER_TEMP/empty-old/server/build/libs/personalka-server.jar"
+          health | grep -qx 'версия 0.1.647'
+          python3 .github/scripts/assistant-empty-guard-rollback.py verify-old
