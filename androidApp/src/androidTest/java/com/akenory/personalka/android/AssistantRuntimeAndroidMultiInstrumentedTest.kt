@@ -33,7 +33,7 @@ class AssistantRuntimeAndroidMultiInstrumentedTest{
         }
         error("fixture expected binding state not reached: "+expected)
     }
-    @Test fun configurePrimary()=runBlocking{
+    @Test fun configurePrimary():Unit=runBlocking{
         fixture()
         assertNull(app.settings.coach.first())
         app.settings.completeFirstRun(CoachName("Fixture","Coach"),ReferenceRules.defaultPlaces,ReferenceRules.defaultTypes)
@@ -57,7 +57,7 @@ class AssistantRuntimeAndroidMultiInstrumentedTest{
         assertEquals(0,app.database.syncDao().pending())
         assertNotNull(app.account.assistantEnrollment("request"),"actual mobile request")
     }
-    @Test fun configureSecondary()=runBlocking{
+    @Test fun configureSecondary():Unit=runBlocking{
         fixture();assertNull(app.settings.coach.first())
         app.settings.completeFirstRun(CoachName("Fixture","Coach"),ReferenceRules.defaultPlaces,ReferenceRules.defaultTypes)
         val local=assertNotNull(app.database.coachDao().currentCoach())
@@ -66,19 +66,19 @@ class AssistantRuntimeAndroidMultiInstrumentedTest{
         assertTrue(app.sync.connect(takeFromServer=true));assertEquals(0,app.database.syncDao().pending())
         assertNotNull(app.account.assistantEnrollment("request"))
     }
-    @Test fun reportBinding()=runBlocking{
+    @Test fun reportBinding():Unit=runBlocking{
         fixture();status("reviewed")
         assertTrue(app.sync.sync())
         val ready=assertNotNull(app.sync.assistantReadiness())
         assertEquals("reported",assertNotNull(app.account.reportAssistantInstallation(ready)).state)
     }
-    @Test fun bind()=runBlocking{
+    @Test fun bind():Unit=runBlocking{
         fixture();status("approved")
         assertTrue(app.sync.sync())
         assertEquals("bound",assertNotNull(app.account.bindAssistantInstallation(assertNotNull(app.sync.assistantReadiness()))).state)
         assertEquals(0,app.database.syncDao().pending())
     }
-    @Test fun prepareCohort()=runBlocking{
+    @Test fun prepareCohort():Unit=runBlocking{
         fixture()
         val readiness=assertNotNull(app.sync.assistantReadiness())
         val device=readiness.deviceId
@@ -88,13 +88,13 @@ class AssistantRuntimeAndroidMultiInstrumentedTest{
         assertNotNull(app.account.assistantCohort(device,snapshot))
     }
     private fun argument(key:String)=assertNotNull(InstrumentationRegistry.getArguments().getString(key))
-    @Test fun offlineMovePlan()=runBlocking{
+    @Test fun offlineMovePlan():Unit=runBlocking{
         fixture()
         val row=app.database.trainingDao().allTrainings().single{it.start.toString()==argument("move_old")}
         app.calendar.diaries.savePlan(row.id,"Synthetic offline plan")
         assertEquals(1,app.database.syncDao().pending())
     }
-    @Test fun syncMoveConflict()=runBlocking{
+    @Test fun syncMoveConflict():Unit=runBlocking{
         fixture();assertTrue(app.sync.sync())
         assertEquals(1,app.sync.state.value.protectedConflicts)
         assertEquals(1,app.database.syncDao().pending())
@@ -102,7 +102,7 @@ class AssistantRuntimeAndroidMultiInstrumentedTest{
         assertEquals("Synthetic offline plan",preview.localPlan)
         assertEquals(argument("move_old"),app.database.trainingDao().training(preview.trainingId)?.start.toString())
     }
-    @Test fun pullDiaryAndResolve()=runBlocking{
+    @Test fun pullDiaryAndResolve():Unit=runBlocking{
         fixture();assertTrue(app.sync.sync());assertEquals(1,app.sync.state.value.protectedConflicts)
         verifyDiary(false)
         val preview=app.sync.protectedPlanPreviews().single()
@@ -113,21 +113,21 @@ class AssistantRuntimeAndroidMultiInstrumentedTest{
         assertEquals("Synthetic offline plan",app.database.trainingDao().training(preview.trainingId)?.plan)
         verifyDiary()
     }
-    @Test fun syncResolved()=runBlocking{
+    @Test fun syncResolved():Unit=runBlocking{
         fixture();assertTrue(app.sync.sync());verifyResolved()
     }
     private suspend fun verifyResolved(){
         val row=app.database.trainingDao().allTrainings().single{it.start.toString()==argument("move_target")}
         assertEquals("Synthetic offline plan",row.plan);verifyDiary()
     }
-    @Test fun runMove()=runBlocking{
+    @Test fun runMove():Unit=runBlocking{
         fixture()
         val target=assertNotNull(InstrumentationRegistry.getArguments().getString("move_target"))
         assertEquals(AssistantWorkerLifecycle.State.ACKNOWLEDGED,app.assistantWorker.runOnce())
         assertTrue(app.database.trainingDao().allTrainings().any{it.start.toString()==target})
         assertEquals(0,app.database.syncDao().pending())
     }
-    @Test fun runDiary()=runBlocking{
+    @Test fun runDiary():Unit=runBlocking{
         fixture()
         assertEquals(AssistantWorkerLifecycle.State.ACKNOWLEDGED,app.assistantWorker.runOnce())
         verifyDiary()
@@ -139,7 +139,7 @@ class AssistantRuntimeAndroidMultiInstrumentedTest{
         assertEquals(1,trainings.count{it.plan=="Synthetic online next plan"&&it.planCarriedFromId==source.id})
         if(clean) assertEquals(0,app.database.syncDao().pending())
     }
-    @Test fun verifyRestart()=runBlocking{
+    @Test fun verifyRestart():Unit=runBlocking{
         fixture()
         val target=assertNotNull(InstrumentationRegistry.getArguments().getString("move_target"))
         assertTrue(app.database.trainingDao().allTrainings().any{it.start.toString()==target})
