@@ -253,7 +253,7 @@ class AssistantOtpSiteTest {
         val challenge = client.challenge()
         database.tx { c -> c.update("UPDATE coach SET status='SUSPENDED' WHERE id = ?", a) }
         assertEquals(HttpStatusCode.Forbidden, client.verify(challenge, mailer.messages.single().code).status)
-        now += 60_001L
+        clock += 60_001L
         database.tx { c -> c.update("UPDATE coach SET status='ACTIVE', email_confirmed_at=NULL WHERE id = ?", a) }
         assertEquals(HttpStatusCode.Unauthorized, client.send(client.form(), emailA).status)
         assertEquals(1, mailer.messages.size)

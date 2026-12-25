@@ -87,3 +87,11 @@ tasks.test {
     useJUnit()
     environment("LC_ALL", "C.UTF-8")
 }
+
+// CI-only real-browser OTP fixture. Never included in the server jar or deployed.
+tasks.register<JavaExec>("assistantOtpBrowserFixture") {
+    group = "verification"
+    dependsOn("testClasses")
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("com.akenory.personalka.server.AssistantOtpBrowserFixture")
+}
