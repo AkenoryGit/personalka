@@ -2,6 +2,10 @@
 
 ## Где остановились
 
+### Selected upgraded ordinary sync + reserved row · 25.12.2026 (отдельный proof)
+
+[Архитектура](docs/assistant-single-elector-sync-architecture.md): V13 empty reservation, exact synthetic selected capability/session/device/epoch, ordinary A unaffected rows proceed, protected rows не через LWW, whole batch guard, canonical observation in actual SyncRepository page transaction, protected pending explicit unresolved, older A denied harmlessly and B wire29 unchanged. Local Room31/wire30 no change, actual ordinary sync+typed CAS proof pending CI. No production config/caller/activation; real enrollment/consent/upgrade/recovery and command execution remain.
+
 ### Protected canonical pull · 25.12.2026 (отдельный proof)
 
 [Архитектура](docs/assistant-protected-pull-architecture.md): exact enrolled ordinary-mobile read single live own training, clean plan-only canonical apply without spurious outbox, dirty pending never overwrite, observed shadow + original base preserve conflict, PREPARED replays old receipt without shadow regression, actual two Room phones/Ktor test and reopen; no new schema or production route. Explicit reconciliation/complete protected sync/upgrade still required, no assistant write. Targeted #51809732367 success, 2 actual tests no fail/skip; full #51809732375 pending. [Single-device pilot preflight/recovery (design)](docs/assistant-single-device-pilot.md).

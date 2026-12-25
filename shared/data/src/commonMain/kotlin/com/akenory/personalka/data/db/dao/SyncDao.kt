@@ -23,6 +23,13 @@ interface SyncDao {
     @Query("SELECT * FROM sync_outbox ORDER BY updatedAt, entity, rowId LIMIT :limit")
     suspend fun next(limit: Int): List<SyncOutboxEntity>
 
+    /** Synthetic upgraded sync: never send a reserved row through legacy LWW. Local-only ledger must be active. */
+    @Query("SELECT * FROM sync_outbox o WHERE NOT EXISTS (SELECT 1 FROM sync_cas_shadow s WHERE s.entity=o.entity AND s.rowId=o.rowId) ORDER BY updatedAt, entity, rowId LIMIT :limit")
+    suspend fun nextUnreserved(limit:Int):List<SyncOutboxEntity>
+
+    @Query("SELECT (SELECT COUNT(*) FROM sync_outbox o WHERE EXISTS (SELECT 1 FROM sync_cas_shadow s WHERE s.entity=o.entity AND s.rowId=o.rowId)) + (SELECT COUNT(*) FROM sync_cas_pending)")
+    suspend fun protectedPending():Int
+
     /** Отправленное убирается, только если запись не менялась после чтения: новая правка уйдёт следующей пачкой. */
     @Query("DELETE FROM sync_outbox WHERE entity = :entity AND rowId = :rowId AND updatedAt = :updatedAt")
     suspend fun sent(entity: String, rowId: String, updatedAt: Long)

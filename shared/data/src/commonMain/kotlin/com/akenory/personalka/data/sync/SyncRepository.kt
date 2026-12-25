@@ -97,6 +97,7 @@ class SyncRepository(
     private val tokens: TokenStore,
     private val prefs: DevicePrefs,
     private val owner: () -> String? = { null },
+    private val protectedProof: ProtectedPlanLedgerProof? = null,
     private val clock: () -> Long,
 ) {
     private val _state = MutableStateFlow(
@@ -129,6 +130,7 @@ class SyncRepository(
      * кроме отказа сервера ([SyncProblem.CLOSED], [SyncProblem.SUSPENDED], [SyncProblem.SIGNED_OUT]) — тогда не подключается.
      */
     suspend fun connect(takeFromServer: Boolean = false): Boolean = busy.withLock {
+        if(protectedProof?.active()==true)return@withLock fail(SyncProblem.FAILED,"PROTECTED_MODE_RECONCILE")
         val token = tokens.read() ?: return@withLock fail(SyncProblem.SIGNED_OUT)
         if (takeFromServer) {
             val buffer = RestoreBuffer(db)
@@ -287,6 +289,7 @@ class SyncRepository(
      * `false`, сервер остаётся подключённым.
      */
     suspend fun disconnect(): Boolean = busy.withLock {
+        if(protectedProof?.active()==true)return@withLock fail(SyncProblem.FAILED,"PROTECTED_MODE_RECONCILE")
         val token = tokens.read() ?: return@withLock fail(SyncProblem.SIGNED_OUT)
         // Под чужим аккаунтом «Отключиться» стёрло бы на сервере его данные.
         if (otherAccount()) return@withLock false
@@ -318,13 +321,14 @@ class SyncRepository(
         } finally {
             _state.update { it.copy(running = false) }
         }
+        if(protectedProof!=null&&db.syncDao().protectedPending()>0)return fail(SyncProblem.FAILED,"PROTECTED_PENDING")
         return done()
     }
 
     /** Вся очередь — пачками; убирается только то, что сервер принял, счёл старым или отклонил как данные клуба. */
     private suspend fun push(token: String) {
         while (true) {
-            val batch = db.syncDao().next(SyncRules.PUSH_MAX)
+            val batch = if(protectedProof==null)db.syncDao().next(SyncRules.PUSH_MAX) else db.syncDao().nextUnreserved(SyncRules.PUSH_MAX)
             if (batch.isEmpty()) return
             val changes = db.useReaderConnection { connection ->
                 connection.deferredTransaction { batch.map { change(this, it) } }
@@ -388,7 +392,7 @@ class SyncRepository(
             val page = try {
                 api.pull(token, SyncRules.SCHEMA_VERSION, since, limit, purged)
             } catch (e: AccountException) {
-                if (e.code == SyncApi.FULL_SYNC && !restarted && since > 0) {
+                if (e.code == SyncApi.FULL_SYNC && !restarted && since > 0 && protectedProof?.active()!=true) {
                     restarted = true
                     if (restore == null) prefs.pullFromStart() else restore.clear()
                     since = 0
@@ -432,6 +436,7 @@ class SyncRepository(
             val entity = change.string("entity") ?: throw serverError()
             val id = change.string("id") ?: throw serverError()
             if (entity !in SyncRules.ENTITIES) continue
+            if(protectedProof?.observeOrdinary(connection,change)==true)continue
             val updatedAt = (change["updated_at"] as? JsonPrimitive)?.longOrNull ?: throw serverError()
             val stamp = SyncStamp(updatedAt, change.string("device_id").orEmpty())
             val pending = SyncOutbox.pending(connection, entity, id)

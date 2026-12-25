@@ -20,5 +20,5 @@ fun androidSync(
     serverUrl: suspend () -> String?,
 ): SyncRepository {
     val api = SyncApi(serverClient()) { serverUrl()?.takeIf { it.isNotBlank() } ?: AccountApi.DEFAULT_URL }
-    return SyncRepository(database, api, KeystoreTokens(context), prefs, owner, System::currentTimeMillis)
+    return SyncRepository(database, api, KeystoreTokens(context), prefs, owner, clock = System::currentTimeMillis)
 }

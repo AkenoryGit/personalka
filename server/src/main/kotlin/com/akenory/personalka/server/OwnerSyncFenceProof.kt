@@ -11,15 +11,31 @@ import io.ktor.http.HttpStatusCode
  * The only typed payload is an ordinary mobile edit to plan of an existing own training.
  */
 class OwnerSyncFenceProof internal constructor(
-    private val owner: String, private val sessions: Map<Long, String>, private val now: () -> Long,
+    private val owner: String, private val sessions: Map<Long, String>,
+    private val ordinarySession: Long? = null, private val now: () -> Long,
 ) {
     private fun epoch(c: Connection, coach: Coach): String? =
         if (coach.id != owner) null else c.queryOne("SELECT epoch FROM owner_sync_fence WHERE coach_id=?", owner) { it.getString(1) }
 
-    fun rejectLegacy(c: Connection, coach: Coach) {
-        if(coach.id != owner) return
-        c.queryOne("SELECT pg_advisory_xact_lock(hashtext('sync'))") {}
-        if(epoch(c,coach)!=null) throw Errors.updateRequired() // old client stops before push/pull or queue disposal
+
+    /** Optional exact selected session for synthetic ordinary sync; all other fenced legacy requests fail closed. */
+    fun ordinary(c:Connection,coach:Coach,session:Long?,device:String?,capability:String?,epochHeader:String?):Boolean{
+        if(coach.id!=owner)return false
+        c.queryOne("SELECT pg_advisory_xact_lock(hashtext('sync'))"){}
+        val ep=epoch(c,coach)?:return false
+        val selected=ordinarySession?:throw Errors.updateRequired()
+        if(session!=selected||device.isNullOrBlank()||sessions[selected]!=device||
+            capability!="single_executor_proof_v1"||epochHeader!=ep)throw Errors.updateRequired()
+        return true
+    }
+
+    private fun reserved(c:Connection,id:String,entity:String,epoch:String):Boolean=
+        c.queryOne("SELECT 1 FROM owner_sync_reserved_row WHERE coach_id=? AND epoch=? AND entity=? AND row_id=?",owner,epoch,entity,id){true}==true
+
+    /** Whole ordinary batch refused, never 'stale' or accepted for reserved rows. */
+    fun rejectReservedPush(c:Connection,coach:Coach,changes:List<Change>){
+        val ep=epoch(c,coach)?:return
+        if(changes.any{reserved(c,it.id,it.entity,ep)})throw ApiException(HttpStatusCode.Conflict,"protected_row_pending","Защищённая запись требует подтверждения")
     }
 
     private fun forbidden(): Nothing = throw ApiException(HttpStatusCode.Forbidden,"forbidden","Недоступно")
@@ -33,7 +49,7 @@ class OwnerSyncFenceProof internal constructor(
     fun plan(c:Connection,coach:Coach,session:Long,body:JsonObject): JsonObject {
         if(coach.id!=owner) forbidden()
         val device=body.text("device_id")
-        if(sessions[session]!=device || device.isBlank()) forbidden()
+        if(sessions[session]!=device || device.isBlank() || (ordinarySession!=null&&session!=ordinarySession)) forbidden()
         if(body.keys!=setOf("schema_version","device_id","capability","epoch","operation_id","training_id","base_seq","version","updated_at","plan")) bad()
         if(body.text("capability")!="owner_cas_plan_proof_v1") forbidden()
         fun num(name:String):Long=(body[name] as? JsonPrimitive)?.takeUnless{it.isString}?.longOrNull?:bad()
@@ -44,7 +60,7 @@ class OwnerSyncFenceProof internal constructor(
         val plan=body["plan"]?.let { it as? JsonPrimitive }?.takeIf{it.isString}?.content ?:bad()
         if(!op.matches(Regex("[A-Za-z0-9_-]{16,64}"))||id.isBlank()||id.length>64||base<=0||ver<=1||updated<=0||plan.isBlank()||plan.length>2048)bad()
         c.queryOne("SELECT pg_advisory_xact_lock(hashtext('sync'))") {}
-        if(epoch(c,coach)!=epochValue || epochValue.isBlank())forbidden()
+        if(epoch(c,coach)!=epochValue || epochValue.isBlank() || (ordinarySession!=null&&!reserved(c,id,"training",epochValue)))forbidden()
         // Fingerprint immutable typed command; no content persisted in receipt or emitted in logs.
         val normalized=buildJsonObject {
             put("device_id",device);put("epoch",epochValue);put("operation_id",op);put("training_id",id)
@@ -84,14 +100,14 @@ class OwnerSyncFenceProof internal constructor(
     fun read(c:Connection,coach:Coach,session:Long,body:JsonObject):JsonObject{
         if(coach.id!=owner)forbidden()
         val device=body.text("device_id")
-        if(device.isBlank()||sessions[session]!=device)forbidden()
+        if(device.isBlank()||sessions[session]!=device||(ordinarySession!=null&&session!=ordinarySession))forbidden()
         if(body.keys!=setOf("schema_version","device_id","capability","epoch","training_id"))bad()
         if(body.text("capability")!="owner_cas_plan_proof_v1")forbidden()
         val epochValue=body.text("epoch")
         val id=body.text("training_id")
         if(id.isBlank()||id.length>64)bad()
         c.queryOne("SELECT pg_advisory_xact_lock(hashtext('sync'))"){}
-        if(epoch(c,coach)!=epochValue||epochValue.isBlank())forbidden()
+        if(epoch(c,coach)!=epochValue||epochValue.isBlank()||(ordinarySession!=null&&!reserved(c,id,"training",epochValue)))forbidden()
         val row=c.queryOne("""SELECT seq,version,updated_at,data::text FROM sync_row
             WHERE owner=? AND entity='training' AND id=? AND deleted_at IS NULL""",owner,id){
             listOf(it.getLong(1),it.getLong(2),it.getLong(3)) to (Json.parseToJsonElement(it.getString(4)) as JsonObject)

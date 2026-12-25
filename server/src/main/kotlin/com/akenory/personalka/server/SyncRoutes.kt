@@ -58,9 +58,12 @@ fun Route.sync(database: Database, auth: Auth, sync: Sync, fenceProof: OwnerSync
             val device = body.text("device_id").trim()
             val (changes, results) = database.tx { c ->
                 val coach = syncCoach(c, token, schemaVersion)
-                fenceProof?.rejectLegacy(c,coach)
+                val ordinary=fenceProof?.ordinary(c,coach,token?.let{accounts.session(c,it)}?.second,
+                    call.request.headers["X-Personalka-Proof-Device"]?.takeIf{it==device},
+                    call.request.headers["X-Personalka-Proof-Capability"],call.request.headers["X-Personalka-Proof-Epoch"])==true
                 if (device.isEmpty() || device.length > ID_MAX) throw Errors.badRequest("Нет идентификатора устройства")
                 val changes = changes(body)
+                if(ordinary)fenceProof?.rejectReservedPush(c,coach,changes)
                 sync.synced(c, coach.id)
                 changes to sync.push(c, coach, device, changes)
             }
@@ -91,7 +94,9 @@ fun Route.sync(database: Database, auth: Auth, sync: Sync, fenceProof: OwnerSync
             val afterPurge = params["purged_seq"]?.toLongOrNull()
             val (rows, purged) = database.tx { c ->
                 val coach = syncCoach(c, token, schemaVersion)
-                fenceProof?.rejectLegacy(c,coach)
+                fenceProof?.ordinary(c,coach,token?.let{accounts.session(c,it)}?.second,
+                    call.request.headers["X-Personalka-Proof-Device"],call.request.headers["X-Personalka-Proof-Capability"],
+                    call.request.headers["X-Personalka-Proof-Epoch"])
                 sync.synced(c, coach.id)
                 sync.pull(c, coach.id, since, limit + 1, afterPurge) ?: throw Errors.fullSync()
             }
