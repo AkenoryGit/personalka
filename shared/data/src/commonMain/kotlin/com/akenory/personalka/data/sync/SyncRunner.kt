@@ -27,7 +27,7 @@ class SyncRunner(private val sync: SyncRepository) {
     fun start(scope: CoroutineScope): Job = scope.launch {
         launch {
             sync.pending.collectLatest { count ->
-                if (count > 0 && !sync.state.value.running && sync.state.value.problem == null) {
+                if (count > sync.state.value.protectedConflicts && !sync.state.value.running && sync.state.value.problem == null) {
                     delay(SyncRules.QUIET_MS)
                     now()
                 }
@@ -44,7 +44,7 @@ class SyncRunner(private val sync: SyncRepository) {
             }
             val s = sync.state.value
             val refused = s.problem != null && s.problem !in SyncRepository.RETRIED
-            val pause = if (!s.connected) SyncRules.PERIOD_MS else SyncRules.nextPause(s.failures, sync.pendingNow(), refused)
+            val pause = if (!s.connected) SyncRules.PERIOD_MS else SyncRules.nextPause(s.failures, (sync.pendingNow()-s.protectedConflicts).coerceAtLeast(0), refused)
             withTimeoutOrNull(pause) { wake.receive() }
         }
     }

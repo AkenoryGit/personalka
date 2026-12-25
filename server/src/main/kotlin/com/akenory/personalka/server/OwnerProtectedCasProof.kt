@@ -18,8 +18,9 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
     fun mark(c:Connection,entity:String,rowId:String,expectedSeq:Long,epoch:String):Boolean{
         if(entity !in entities||!id.matches(rowId)||!epochPattern.matches(epoch)||expectedSeq<=0)return false
         lock(c)
-        val actual=c.queryOne("SELECT seq FROM sync_row WHERE owner=? AND entity=? AND id=? AND deleted_at IS NULL",owner,entity,rowId){it.getLong(1)}
-        if(actual!=expectedSeq)return false
+        val actual=current(c,entity,rowId)?:return false
+        if(actual.seq!=expectedSeq||actual.data.text("id")!=rowId||actual.data.text("scope")=="CLUB"||
+            actual.data.n("version")!=actual.version||actual.data.n("updatedAt")!=actual.updated)return false
         val old=protectedEpoch(c,owner,entity,rowId)
         if(old!=null)return old==epoch
         return c.update("INSERT INTO owner_protected_row_proof(coach_id,entity,row_id,epoch,initial_seq) VALUES (?,?,?,?,?)",owner,entity,rowId,epoch,expectedSeq)==1

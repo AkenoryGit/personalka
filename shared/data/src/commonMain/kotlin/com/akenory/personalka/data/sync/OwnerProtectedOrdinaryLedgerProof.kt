@@ -1,0 +1,233 @@
+package com.akenory.personalka.data.sync
+
+import androidx.room3.PooledConnection
+import androidx.room3.immediateTransaction
+import androidx.room3.useWriterConnection
+import com.akenory.personalka.data.account.serverCall
+import com.akenory.personalka.data.assistant.AssistantMobileCredential
+import com.akenory.personalka.data.db.PersonalkaDatabase
+import com.akenory.personalka.domain.Ids
+import com.akenory.personalka.domain.assistant.DiaryRowRef
+import com.akenory.personalka.domain.sync.SyncRules
+import io.ktor.client.HttpClient
+import io.ktor.client.request.*
+import io.ktor.http.ContentType
+import io.ktor.http.content.TextContent
+import kotlinx.serialization.json.*
+
+/** Owner opt-in proof, never created by ordinary production platform factories. Passive canonical bases exist
+ * before local edits; same Room outbox/trigger ledger protects first base and immutable operation. No automatic rebase. */
+class OwnerProtectedOrdinaryLedgerProof(
+    private val db:PersonalkaDatabase,private val api:SyncApi,private val secure:HttpClient,private val url:suspend ()->String,
+    private val credential:suspend ()->AssistantMobileCredential?,private val clock:()->Long,
+){
+    private val entities=setOf("training","participation","client")
+    private data class Shadow(val epoch:String,val seq:Long,val row:JsonObject)
+    private data class Pending(val ref:DiaryRowRef,val epoch:String,val seq:Long?,val base:JsonObject?,val op:String?,val request:JsonObject?,val state:String)
+    private data class Intent(val pending:Pending,val op:String,val snapshot:JsonObject)
+    private sealed interface Prepared{
+        data object Empty:Prepared
+        data object Skipped:Prepared
+        data class Ready(val intent:Intent):Prepared
+    }
+    class Conflict internal constructor(val ref:DiaryRowRef,val base:JsonObject?,val local:JsonObject?,val server:JsonObject?,val seq:Long?,val state:String){
+        override fun toString()="ProtectedConflict(redacted)"
+    }
+    private fun JsonObject.n(k:String)=(this[k]as? JsonPrimitive)?.takeUnless{it.isString}?.longOrNull
+    private fun JsonObject.text(k:String)=(this[k]as? JsonPrimitive)?.takeIf{it.isString}?.contentOrNull
+    private fun parse(s:String)=Json.parseToJsonElement(s).jsonObject
+    private fun eligible(ref:DiaryRowRef,row:JsonObject)=ref.entity in entities&&row.text("id")==ref.id&&row.text("scope")!="CLUB"&&row["deletedAt"] in listOf(null,JsonNull)
+    private suspend fun PooledConnection.mode()=one("SELECT epoch FROM sync_cas_mode WHERE id='owner'"){it.getText(0)}
+    private suspend fun PooledConnection.shadow(ref:DiaryRowRef)=one("SELECT epoch,seq,canonicalJson FROM sync_cas_shadow WHERE entity=? AND rowId=?",ref.entity,ref.id){Shadow(it.getText(0),it.getLong(1),parse(it.getText(2)))}
+    private suspend fun PooledConnection.pending(ref:DiaryRowRef)=one("SELECT epoch,baseSeq,baseJson,operationId,requestJson,state FROM sync_cas_pending WHERE entity=? AND rowId=?",ref.entity,ref.id){
+        fun str(i:Int)=if(it.getColumnType(i)==androidx.sqlite.SQLITE_DATA_NULL)null else it.getText(i)
+        Pending(ref,it.getText(0),if(it.getColumnType(1)==androidx.sqlite.SQLITE_DATA_NULL)null else it.getLong(1),str(2)?.let(::parse),str(3),str(4)?.let(::parse),it.getText(5))
+    }
+    /** Explicit clean full baseline from actual ordinary pull. Existing pending/unknown bases are never adopted or wiped. */
+    suspend fun activate(epoch:String,bases:List<DiaryCanonicalBase>):Boolean=db.useWriterConnection{connection->connection.immediateTransaction{
+        if(epoch.isBlank()||bases.isEmpty()||bases.map{it.ref}.toSet().size!=bases.size||mode()!=null||
+            one("SELECT count(*) FROM sync_outbox"){it.getLong(0)}!=0L||
+            one("SELECT count(*) FROM sync_cas_pending"){it.getLong(0)}!=0L||
+            bases.any{it.seq<=0||!eligible(it.ref,it.row)||SyncOutbox.read(this,it.ref.entity,it.ref.id)!=it.row})return@immediateTransaction false
+        run("INSERT INTO sync_cas_mode(id,epoch) VALUES('owner',?)",epoch)
+        for(b in bases)updateShadow(b.ref,epoch,b.seq,b.row)
+        for(entity in entities)for((event,key) in listOf("INSERT" to "NEW.id","UPDATE" to "NEW.id","DELETE" to "OLD.id")){
+            run("""CREATE TRIGGER IF NOT EXISTS proof_cas_${entity}_${event.lowercase()} AFTER $event ON $entity BEGIN
+                INSERT INTO sync_cas_pending(entity,rowId,epoch,baseSeq,baseJson,operationId,requestJson,state)
+                SELECT '$entity',$key,m.epoch,s.seq,s.canonicalJson,NULL,NULL,'PENDING'
+                FROM sync_cas_mode m JOIN sync_cas_shadow s ON s.entity='$entity' AND s.rowId=$key AND s.epoch=m.epoch
+                WHERE m.id='owner' AND NOT EXISTS(SELECT 1 FROM sync_cas_pending WHERE entity='$entity' AND rowId=$key);
+                END""")
+        }
+        true
+    }}
+    private suspend fun PooledConnection.updateShadow(ref:DiaryRowRef,epoch:String,seq:Long,row:JsonObject){
+        run("""INSERT INTO sync_cas_shadow(entity,rowId,epoch,seq,canonicalJson) VALUES(?,?,?,?,?)
+            ON CONFLICT(entity,rowId) DO UPDATE SET epoch=excluded.epoch,seq=excluded.seq,canonicalJson=excluded.canonicalJson""",
+            ref.entity,ref.id,epoch,seq,row.toString())
+    }
+    private suspend fun PooledConnection.mark(ref:DiaryRowRef,state:String){run("UPDATE sync_cas_pending SET state=? WHERE entity=? AND rowId=?",state,ref.entity,ref.id)}
+    private suspend fun prepare():Prepared=db.useWriterConnection{connection->connection.immediateTransaction{
+        val ref=one("""SELECT entity,rowId FROM sync_cas_pending WHERE state='PENDING' OR (state='PREPARED' AND substr(operationId,1,4)='ord_')
+            ORDER BY entity,rowId LIMIT 1"""){DiaryRowRef(it.getText(0),it.getText(1))}?:return@immediateTransaction Prepared.Empty
+        val p=pending(ref)?:return@immediateTransaction Prepared.Empty
+        val row=SyncOutbox.read(this,ref.entity,ref.id)
+        if(p.seq==null||p.base==null||p.epoch!=mode()||!SyncOutbox.pending(this,ref.entity,ref.id)){
+            mark(ref,"CONFLICT");return@immediateTransaction Prepared.Skipped
+        }
+        if(p.state=="PREPARED"){
+            val op=p.op?:error("ordinary receipt identity unavailable")
+            val snapshot=p.request?:error("ordinary immutable request unavailable")
+            return@immediateTransaction Prepared.Ready(Intent(p,op,snapshot))
+        }
+        if(row==null||!eligible(ref,row)){mark(ref,"CONFLICT");return@immediateTransaction Prepared.Skipped}
+        val op="ord_"+Ids.newId(clock())
+        run("UPDATE sync_cas_pending SET operationId=?,requestJson=?,state='PREPARED' WHERE entity=? AND rowId=?",op,row.toString(),ref.entity,ref.id)
+        Prepared.Ready(Intent(p,op,row))
+    }}
+    private fun change(i:Intent)=buildJsonObject{
+        put("entity",i.pending.ref.entity);put("id",i.pending.ref.id);put("version",requireNotNull(i.snapshot.n("version")))
+        put("updated_at",requireNotNull(i.snapshot.n("updatedAt")));put("deleted_at",JsonNull);put("data",i.snapshot)
+    }
+    private suspend fun cas(token:String,device:String,i:Intent):JsonObject{
+        val key=credential()?:error("protected ordinary installation unavailable")
+        val body=buildJsonObject{
+            put("schema_version",SyncRules.SCHEMA_VERSION);put("device_id",device);put("capability","protected_ordinary_cas_v1")
+            put("epoch",i.pending.epoch);put("operation_id",i.op);put("entity",i.pending.ref.entity);put("id",i.pending.ref.id)
+            put("base_seq",requireNotNull(i.pending.seq));put("version",requireNotNull(i.snapshot.n("version")));put("updated_at",requireNotNull(i.snapshot.n("updatedAt")));put("data",i.snapshot)
+        }
+        return serverCall{secure.post(url().trimEnd('/')+"/api/v1/sync/protected-cas-proof/write"){
+            bearerAuth(token);header("X-Personalka-Installation",key.installation);header("X-Personalka-Installation-Secret",key.secret)
+            setBody(TextContent(body.toString(),ContentType.Application.Json))
+        }}
+    }
+    /** Existing ordinary push first, so unprotected owner rows retain original LWW. Protected result never clears pending.
+     * Exact immutable snapshot then attempts CAS. Other pending rows continue even when one is in conflict. */
+    internal suspend fun flush(token:String,device:String){
+        repeat(100){
+            when(val work=prepare()){
+                Prepared.Empty->return
+                Prepared.Skipped->Unit
+                is Prepared.Ready->{
+                    val i=work.intent
+                    val result=(api.push(token,SyncRules.SCHEMA_VERSION,device,listOf(change(i)))["results"]as? JsonArray)?.singleOrNull()as? JsonObject
+                        ?:error("ordinary protected response unavailable")
+                    if(result.text("entity")!=i.pending.ref.entity||result.text("id")!=i.pending.ref.id||result.n("version")!=i.snapshot.n("version"))error("ordinary protected response mismatch")
+                    when(result.text("status")){
+                        "protected_conflict"->{
+                            val response=cas(token,device,i)
+                            when(response.text("status")){
+                                "accepted"->{
+                                    if(response.text("operation_id")!=i.op)error("ordinary CAS receipt mismatch")
+                                    val seq=response.n("seq")?:error("ordinary CAS sequence")
+                                    val version=response.n("version")?:error("ordinary CAS version")
+                                    val updated=response.n("updated_at")?:error("ordinary CAS time")
+                                    if(seq<=requireNotNull(i.pending.seq)||version!=(i.pending.base?.n("version")?:error("ordinary base version"))+1||updated<=(i.pending.base?.n("updatedAt")?:error("ordinary base time")))error("ordinary CAS receipt invalid")
+                                    ack(i,seq,JsonObject(i.snapshot+mapOf("version" to JsonPrimitive(version),"updatedAt" to JsonPrimitive(updated))),true)
+                                }
+                                "protected_conflict"->conflict(i,response)
+                                else->error("ordinary CAS status")
+                            }
+                        }
+                        "accepted"->ack(i,result.n("seq")?:error("ordinary sequence"),i.snapshot,false)
+                        "stale","club_only"->ack(i,null,null,false)
+                        else->error("ordinary protected status")
+                    }
+                }
+            }
+        }
+        // Bounded cycle; further eligible rows remain queued for the next ordinary sync.
+    }
+    private suspend fun ack(i:Intent,seq:Long?,canonical:JsonObject?,cas:Boolean)=db.useWriterConnection{connection->connection.immediateTransaction{
+        val ref=i.pending.ref;val p=pending(ref)?:error("ordinary pending unavailable")
+        if(p.state!="PREPARED"||p.op!=i.op||p.request!=i.snapshot||p.seq!=i.pending.seq)error("ordinary pending changed")
+        val old=shadow(ref)?:error("ordinary shadow unavailable")
+        if(seq!=null&&canonical!=null&&seq>=old.seq){
+            if(seq==old.seq&&old.row!=canonical)error("ordinary canonical mismatch")
+            updateShadow(ref,p.epoch,seq,canonical)
+        }
+        val local=SyncOutbox.read(this,ref.entity,ref.id)
+        val out=one("SELECT updatedAt FROM sync_outbox WHERE entity=? AND rowId=?",ref.entity,ref.id){it.getLong(0)}
+        if(local!=i.snapshot||out!=i.snapshot.n("updatedAt")||(seq!=null&&old.seq>seq)){
+            mark(ref,"ACK_NEWER");return@immediateTransaction
+        }
+        if(cas&&canonical!=null){
+            val columns=SyncOutbox.columns(this,ref.entity)
+            if(canonical.keys!=columns)error("ordinary canonical columns")
+            SyncOutbox.write(this,ref.entity,canonical,columns)
+            if(SyncOutbox.read(this,ref.entity,ref.id)!=canonical)error("ordinary canonical write")
+        }
+        SyncOutbox.forget(this,ref.entity,ref.id)
+        run("DELETE FROM sync_cas_pending WHERE entity=? AND rowId=?",ref.entity,ref.id)
+    }}
+    private suspend fun conflict(i:Intent,response:JsonObject)=db.useWriterConnection{connection->connection.immediateTransaction{
+        val ref=i.pending.ref;val p=pending(ref)?:error("ordinary conflict pending unavailable")
+        if(p.op!=i.op||p.request!=i.snapshot)error("ordinary conflict identity")
+        val seq=response.n("seq");val data=response["data"]as? JsonObject;val old=shadow(ref)
+        if(seq!=null&&data!=null&&eligible(ref,data)&&old!=null&&seq>=old.seq){
+            if(seq==old.seq&&data!=old.row)error("ordinary conflict canonical mismatch")
+            updateShadow(ref,p.epoch,seq,data)
+        }
+        mark(ref,"CONFLICT")
+    }}
+    /** Unknown base is never invented. Retain the row and allow ordinary unrelated push/pull to continue. */
+    internal suspend fun unknownConflict(connection:PooledConnection,entity:String,rowId:String):Boolean=with(connection){
+        val epoch=mode()?:return@with false
+        if(entity !in entities||!SyncOutbox.pending(this,entity,rowId))return@with false
+        run("INSERT INTO sync_cas_pending(entity,rowId,epoch,baseSeq,baseJson,operationId,requestJson,state) VALUES(?,?,?,NULL,NULL,NULL,NULL,'CONFLICT') ON CONFLICT(entity,rowId) DO NOTHING",entity,rowId,epoch)
+        true
+    }
+    internal suspend fun observe(connection:PooledConnection,change:JsonObject):Boolean=with(connection){
+        val epoch=mode()?:return@with false
+        val entity=change.text("entity")?.takeIf{it in entities}?:return@with false
+        val ref=DiaryRowRef(entity,change.text("id")?:return@with false)
+        val raw=change["data"]as? JsonObject?:return@with false
+        val seq=change.n("seq")?:return@with false
+        val old=shadow(ref);val protected=change.text("protected_epoch")
+        if(old==null&&protected==null)return@with false
+        if(!eligible(ref,raw)||seq<=0||raw.n("version")!=change.n("version")||
+            (protected!=null&&(protected!=epoch||raw.n("updatedAt")!=change.n("updated_at"))))error("protected incoming revision")
+        val p=pending(ref);val queued=SyncOutbox.pending(this,ref.entity,ref.id)
+        if(old!=null&&(seq<old.seq||(seq==old.seq&&old.row!=raw)))error("protected incoming sequence")
+        if(p!=null||queued){
+            if(p==null)unknownConflict(this,ref.entity,ref.id)
+            if(old==null||seq>old.seq)updateShadow(ref,epoch,seq,raw)
+            if(p?.state=="PENDING"&&(p.seq!=seq||p.base!=raw))mark(ref,"CONFLICT")
+            // PREPARED waits for exact immutable receipt replay; conflicting/local newer edits remain.
+            return@with true
+        }
+        val local=SyncOutbox.read(this,ref.entity,ref.id)
+        if(local!=raw){
+            val columns=SyncOutbox.columns(this,ref.entity)
+            if(raw.keys!=columns||(local!=null&&local.text("coachId")!=raw.text("coachId")))error("protected incoming columns")
+            SyncOutbox.write(this,ref.entity,raw,columns)
+            if(SyncOutbox.read(this,ref.entity,ref.id)!=raw)error("protected incoming write")
+            SyncOutbox.forget(this,ref.entity,ref.id)
+            run("DELETE FROM sync_cas_pending WHERE entity=? AND rowId=?",ref.entity,ref.id)
+        }
+        updateShadow(ref,epoch,seq,raw);true
+    }
+    internal suspend fun rememberClean(connection:PooledConnection,change:JsonObject)=with(connection){
+        val epoch=mode()?:return@with
+        val entity=change.text("entity")?.takeIf{it in entities}?:return@with
+        val ref=DiaryRowRef(entity,change.text("id")?:return@with)
+        val row=change["data"]as? JsonObject?:return@with
+        val seq=change.n("seq")?:return@with
+        if(seq>0&&eligible(ref,row)&&!SyncOutbox.pending(this,ref.entity,ref.id)&&SyncOutbox.read(this,ref.entity,ref.id)==row)
+            updateShadow(ref,epoch,seq,row)
+    }
+    suspend fun conflictCount():Int=db.useWriterConnection{connection->connection.immediateTransaction{
+        one("SELECT count(*) FROM sync_cas_pending WHERE state IN ('CONFLICT','ACK_NEWER')"){it.getInt(0)}?:0
+    }}
+    suspend fun conflict(ref:DiaryRowRef):Conflict?=db.useWriterConnection{connection->connection.immediateTransaction{
+        val p=pending(ref)?.takeIf{it.state in setOf("CONFLICT","ACK_NEWER")}?:return@immediateTransaction null
+        val server=shadow(ref)
+        Conflict(ref,p.base,SyncOutbox.read(this,ref.entity,ref.id),server?.row,server?.seq,p.state)
+    }}
+    private suspend fun PooledConnection.run(sql:String,vararg args:Any?){
+        usePrepared(sql){s->args.forEachIndexed{idx,v->s.param(idx+1,v)};while(s.step())Unit}
+    }
+    private suspend fun <T>PooledConnection.one(sql:String,vararg args:Any?,read:(androidx.sqlite.SQLiteStatement)->T):T?=
+        usePrepared(sql){s->args.forEachIndexed{idx,v->s.param(idx+1,v)};if(s.step())read(s)else null}
+    private fun androidx.sqlite.SQLiteStatement.param(i:Int,v:Any?){when(v){null->bindNull(i);is Long->bindLong(i,v);is Int->bindLong(i,v.toLong());else->bindText(i,v.toString())}}
+}

@@ -160,6 +160,11 @@ internal fun SyncSection(
                 color = colors.text,
                 modifier = Modifier.testTag(SYNC_STATUS_TAG),
             )
+            if(state.protectedConflicts>0)Text(
+                "Несогласованные защищённые записи: ${state.protectedConflicts}. Локальные изменения сохранены, требуется сверка.",
+                style=MaterialTheme.typography.bodyMedium,color=colors.error,
+                modifier=Modifier.padding(top=Dimens.space1).testTag("sync-protected-conflict")
+            )
             state.problem?.let {
                 Text(
                     SyncFormat.problem(it),

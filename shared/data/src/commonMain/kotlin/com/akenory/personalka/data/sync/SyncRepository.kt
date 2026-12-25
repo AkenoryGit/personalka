@@ -75,6 +75,8 @@ data class SyncState(
     val error: String? = null,
     /** Обменов, закончившихся удачно, с запуска приложения: по нему экраны узнают о каждом обмене (шаг 5.3з). */
     val completed: Int = 0,
+    /** Local protected edits retained for explicit reconciliation; transport success is not a save acknowledgement. */
+    val protectedConflicts:Int = 0,
 )
 
 /**
@@ -100,6 +102,7 @@ class SyncRepository(
     private val prefs: DevicePrefs,
     private val owner: () -> String? = { null },
     private val protectedProof: ProtectedPlanLedgerProof? = null,
+    private val protectedOrdinary:OwnerProtectedOrdinaryLedgerProof?=null,
     private val clock: () -> Long,
 ) {
     private val _state = MutableStateFlow(
@@ -338,14 +341,16 @@ class SyncRepository(
         } finally {
             _state.update { it.copy(running = false) }
         }
-        if(protectedProof!=null&&db.syncDao().protectedPending()>0)return fail(SyncProblem.FAILED,"PROTECTED_PENDING")
+        if(protectedOrdinary!=null){val conflicts=protectedOrdinary.conflictCount();_state.update{it.copy(protectedConflicts=conflicts)}}
+        else if(protectedProof!=null&&db.syncDao().protectedPending()>0)return fail(SyncProblem.FAILED,"PROTECTED_PENDING")
         return done()
     }
 
     /** Вся очередь — пачками; убирается только то, что сервер принял, счёл старым или отклонил как данные клуба. */
     private suspend fun push(token: String) {
+        protectedOrdinary?.flush(token,device)
         while (true) {
-            val batch = if(protectedProof==null)db.syncDao().next(SyncRules.PUSH_MAX) else db.syncDao().nextUnreserved(SyncRules.PUSH_MAX)
+            val batch = if(protectedProof==null&&protectedOrdinary==null)db.syncDao().next(SyncRules.PUSH_MAX) else db.syncDao().nextUnreserved(SyncRules.PUSH_MAX)
             if (batch.isEmpty()) return
             val changes = db.useReaderConnection { connection ->
                 connection.deferredTransaction { batch.map { change(this, it) } }
@@ -353,15 +358,19 @@ class SyncRepository(
             val answer = api.push(token, SyncRules.SCHEMA_VERSION, device, changes)
             val results = answer["results"] as? JsonArray ?: throw serverError()
             var removed = 0
+            var deferred=0
             batch.zip(results).forEach { (item, result) ->
                 if ((result as? JsonObject)?.string("status") in DONE_STATUSES) {
                     db.syncDao().sent(item.entity, item.rowId, item.updatedAt)
                     removed++
+                }else if((result as? JsonObject)?.string("status")=="protected_conflict"&&protectedOrdinary!=null){
+                    val captured=db.useWriterConnection{connection->connection.immediateTransaction{protectedOrdinary.unknownConflict(this,item.entity,item.rowId)}}
+                    if(captured)deferred++
                 }
             }
             _state.update { s -> s.progress?.let { s.copy(progress = it.copy(sent = (it.sent + removed).coerceAtMost(it.total))) } ?: s }
             // Сервер ничего не принял — ошибка в коде, а не в связи: без этого очередь крутилась бы бесконечно.
-            if (removed == 0) throw serverError()
+            if (removed == 0 && deferred==0) throw serverError()
         }
     }
 
@@ -453,13 +462,14 @@ class SyncRepository(
             val entity = change.string("entity") ?: throw serverError()
             val id = change.string("id") ?: throw serverError()
             if (entity !in SyncRules.ENTITIES) continue
+            if(protectedOrdinary?.observe(connection,change)==true)continue
             if(protectedProof?.observeOrdinary(connection,change)==true)continue
             val updatedAt = (change["updated_at"] as? JsonPrimitive)?.longOrNull ?: throw serverError()
             val stamp = SyncStamp(updatedAt, change.string("device_id").orEmpty())
             val pending = SyncOutbox.pending(connection, entity, id)
             // Своя запись стёрта совсем и удаление ещё не ушло — оно новее всего, что придёт.
             val local = SyncOutbox.updatedAt(connection, entity, id) ?: if (pending) Long.MAX_VALUE else null
-            if (!SyncRules.applyIncoming(stamp, local, pending, me)) continue
+            if (!SyncRules.applyIncoming(stamp, local, pending, me)) {protectedOrdinary?.rememberClean(connection,change);continue}
             val data = change["data"] as? JsonObject ?: throw serverError()
             if (data.isEmpty()) {
                 SyncOutbox.delete(connection, entity, id)
@@ -468,6 +478,7 @@ class SyncRepository(
                 SyncOutbox.write(connection, entity, data, known)
             }
             SyncOutbox.forget(connection, entity, id)
+            protectedOrdinary?.rememberClean(connection,change)
         }
     }
 

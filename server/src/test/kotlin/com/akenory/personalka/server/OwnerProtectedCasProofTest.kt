@@ -92,7 +92,10 @@ class OwnerProtectedCasProofTest{
         val conflict=Json.parseToJsonElement(cas(tokens[1],keys[1],stale).bodyAsText()).jsonObject
         assertEquals("protected_conflict",conflict["status"]!!.jsonPrimitive.content);assertEquals(after.second,conflict["data"])
         assertEquals(after,stored(owner,row))
-        db.tx{c->c.update("INSERT INTO owner_sync_reserved_row(coach_id,epoch,entity,row_id,command_id) VALUES (?,?,?,?,?)",owner,epoch,"training",row,"fixture-command")}
+        db.tx{c->
+            c.update("INSERT INTO owner_sync_fence(coach_id,epoch) VALUES (?,?)",owner,epoch)
+            c.update("INSERT INTO owner_sync_reserved_row(coach_id,epoch,entity,row_id,command_id) VALUES (?,?,?,?,?)",owner,epoch,"training",row,"fixture-command")
+        }
         val fresh=body("A2","fixture-operation-03",after.first,"A2 reconciled",4,now+86_400_000)
         assertEquals("protected_conflict",Json.parseToJsonElement(cas(tokens[1],keys[1],fresh).bodyAsText()).jsonObject["status"]!!.jsonPrimitive.content)
         db.tx{c->c.update("DELETE FROM owner_sync_reserved_row WHERE coach_id=? AND entity='training' AND row_id=?",owner,row)}
