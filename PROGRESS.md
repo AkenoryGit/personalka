@@ -3594,3 +3594,5 @@
 
 - ~~**Сетка ставок клуба**~~ — закрыт 25.10.2026: Дмитрий прислал «Мотивацию тренеров», она встроена на шаге 3.6б.
 - ~~**СПТ в приложении (шаг 3.4)**~~ — закрыт 25.10.2026: Дмитрий согласился, сделано на шаге 3.7а.
+
+Verified exact source 42dbd5f087d807170310d6a926249bab983fdd22: targeted #51816357450/job160192866255 5 atomic CAS and 2 browser tests passed; full #51816357539/job160192867284 1627 tests zero failures/skips, APK. Same exact client requires explicit time/revision; no release or real data.
