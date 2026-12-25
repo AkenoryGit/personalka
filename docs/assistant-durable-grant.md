@@ -25,4 +25,33 @@ V10 добавляет три новые таблицы `assistant_grant`, `assi
 
 ## Проверки
 
-Ветка `feature/assistant-durable-grant` от main `97b88aa2` (выпуск 633); полная CI + отдельный browser workflow с синтетическими A/B, FakeMailer, изолированной PostgreSQL, actual Chromium HTTPS. В browser UI проверяются реальный вход в админку, мастер и scope, foreign target/Origin/revision, отправка только A, secure 30-day cookie и расписание, отсутствие чужих записей и доступа к обычному API, перезапуск и rollback previous binary, actual revoke и disable. Дополнительные server tests: CSRF/owner admin, stale grants/code, rotation, expiry, account eligibility и старый OTP режим, DB schema 10. Пока проверки не завершены и production 633 не изменён.
+Ветка `feature/assistant-durable-grant` от main `97b88aa2` (выпуск 633); полная CI + отдельный browser workflow с синтетическими A/B, FakeMailer, изолированной PostgreSQL, actual Chromium HTTPS. В browser UI проверяются реальный вход в админку, мастер и scope, foreign target/Origin/revision, отправка только A, secure 30-day cookie и расписание, отсутствие чужих записей и доступа к обычному API, перезапуск и rollback previous binary, actual revoke и disable. Дополнительные server tests: CSRF/owner admin, stale grants/code, rotation, expiry, account eligibility и старый OTP режим, DB schema 10. Проверки завершены на конкретном коммите ниже; production 633 не изменён.
+
+
+## Проверенный результат 25.12.2026
+
+- Exact code `0452d2ddf706e2e7b88575a5fe9fa2023b45717c`: [полный CI 51792814078](https://github.com/AkenoryGit/personalka/actions/runs/51792814078), job 160118011899, success. BUILD SUCCESSFUL, 1 593 теста (server 118, Android 4, data 326, domain 818, UI 320, import 7), 0 ошибок/пропусков, APK 642, мобильная схема совпала с репозиторием; релиз skipped. Серверные миграции и health в тестах подтверждают схему 10. Пять новых server-тестов проверяют master/scope, owner admin и CSRF/Origin, deny unknown scope/stale revision, token hash/rotation/revoke, stale challenge при off→on, срок/eligibility, совместимость старого режима; остальная система прогнана целиком.
+- [Настоящий Chromium 51792814064](https://github.com/AkenoryGit/personalka/actions/runs/51792814064), job 160117900171, exact same commit, success. Все 19 PASS:
+  1. По умолчанию закрыто, без synthetic mail.
+  2. Реальный вход в защищённую админку (пароль + синтетический email code).
+  3. На чужой странице нет grant controls.
+  4. Owner page header и HTML meta согласованы, same-origin referrer.
+  5. Мастер выключен по умолчанию.
+  6. Изменение чужой цели отклонено.
+  7. Cross-origin POST отклонён.
+  8. Повтор старой revision отклонён после успешной формы.
+  9. Почта второго тренера не отправляет synthetic код.
+  10. Реальное pairing выдаёт защищённую cookie на 30 дней.
+  11. Только собственное расписание, без чужих или личных полей.
+  12. Нет записи через штатный sync API.
+  13. Собранный из точного предыдущего main binary 633 успешно стартует на той же V10, неизвестный durable mode закрыт (404).
+  14. Реальная остановка/перезапуск Ktor и новый Chromium context с сохранённой cookie: расписание без нового OTP.
+  15. Владелец видит срок и audit в админке.
+  16. Нажатие «Отозвать браузер» сразу закрывает действующую cookie.
+  17. Выключение master и запись audit.
+  18. Хэш активных synthetic sync_row до/после browser+rollback совпал.
+  19. После отзыва device row отсутствует, grant disabled, обычная coach session не создана.
+
+Ранние попытки browser тестов выявили две конкретные вещи, которые не видно в API-тесте: исходный тестовый TLS proxy допускал только assistant/API, а реальные формы админки при существующих HTTP и HTML meta `no-referrer` отправляли `Origin: null`. Исправлен только loopback fixture allowlist и **только страница собственного grant** получила согласованные `same-origin` header/meta; другие страницы админки/кабинета остались no-referrer. Строгая проверка Origin не ослаблена, отвергает чужой/null Origin. Результаты промежуточных проверок: [51791364228](https://github.com/AkenoryGit/personalka/actions/runs/51791364228), [51791483004](https://github.com/AkenoryGit/personalka/actions/runs/51791483004), [51791770034](https://github.com/AkenoryGit/personalka/actions/runs/51791770034), [51792169043](https://github.com/AkenoryGit/personalka/actions/runs/51792169043), [51792509010](https://github.com/AkenoryGit/personalka/actions/runs/51792509010). Последний exact CI/browser оба зелёные. Синтетическая реальная браузерная проверка не доказывает постоянство cookie конкретного облачного профиля, работу реального письма в новом режиме или безотказность будущей выкладки; такие проверки только после отдельно согласованного rollout. После восстановления БД из старой копии возможен возврат ранее отозванной строки grant/device: обязательно держать глобальный режим выключенным и отзывать все прежние device rows до повторной активации. Не считать восстановленную cookie заведомо разрешённой.
+
+**Не выпущено.** Main остаётся `97b88aa2`, production 633 остаётся прежним owner-only 12-hour OTP пилотом. Никто не получил долговременных прав; изменён только изолированный branch. Не включать V10 или durable mode до отдельного решения после проверки риска и preflight.
