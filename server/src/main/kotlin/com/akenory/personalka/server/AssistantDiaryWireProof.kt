@@ -49,7 +49,8 @@ private data class Stored(
 )
 
 
-internal data class DiaryBrowserChoice(val training:String,val client:String,val name:String,val start:String)
+internal data class DiaryBrowserChoice(val training:String,val client:String,val name:String,val start:String,
+    val sourceSeq:Long,val sourceRevision:DiaryRevision,val participation:String,val participationSeq:Long,val participationRevision:DiaryRevision)
 internal class DiaryBrowserSelection(val token:String,val choices:List<DiaryBrowserChoice>,val revision:Long,val browser:ByteArray,val expires:Long)
 internal class DiaryBrowserPreview(val request:AssistantDiaryRequest,val seqs:Map<DiaryRowRef,Long>,val deps:String,val revision:Long,val browser:ByteArray,val secret:ByteArray,val name:String)
 
@@ -102,7 +103,8 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
         if(!fence(c))return null
         val clean=name.trim().replace(Regex("\\s+")," ")
         if(clean.isBlank()||clean.length>120)return null
-        val choices=c.query("""SELECT t.id,c.id,c.data->>'lastName',c.data->>'firstName',c.data->>'middleName',t.data->>'start'
+        val choices=c.query("""SELECT t.id,c.id,c.data->>'lastName',c.data->>'firstName',c.data->>'middleName',t.data->>'start',
+                t.seq,t.version,t.updated_at,p.id,p.seq,p.version,p.updated_at
             FROM sync_row c JOIN sync_row p ON p.owner=c.owner AND p.entity='participation' AND p.deleted_at IS NULL AND p.data->>'clientId'=c.id
             JOIN sync_row t ON t.owner=c.owner AND t.entity='training' AND t.deleted_at IS NULL AND t.id=p.data->>'trainingId'
             WHERE c.owner=? AND c.entity='client' AND c.deleted_at IS NULL AND c.data->>'status'='ACTIVE'
@@ -115,7 +117,8 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
               AND EXISTS(SELECT 1 FROM sync_row ty WHERE ty.owner IN (c.owner,'') AND ty.entity='training_type'
                  AND ty.id=t.data->>'typeId' AND ty.deleted_at IS NULL AND ty.data->>'kind'='PERSONAL')
             ORDER BY t.data->>'start',t.id LIMIT 6""",access.coachId,clean,clean,clean,date.toString()){rs->
-            DiaryBrowserChoice(rs.getString(1),rs.getString(2),listOfNotNull(rs.getString(3),rs.getString(4),rs.getString(5)?.takeIf{it.isNotBlank()}).joinToString(" "),rs.getString(6))
+            DiaryBrowserChoice(rs.getString(1),rs.getString(2),listOfNotNull(rs.getString(3),rs.getString(4),rs.getString(5)?.takeIf{it.isNotBlank()}).joinToString(" "),rs.getString(6),
+                rs.getLong(7),DiaryRevision(rs.getInt(8),rs.getLong(9)),rs.getString(10),rs.getLong(11),DiaryRevision(rs.getInt(12),rs.getLong(13)))
         }
         // Unresolvable identical display name+time remains ambiguous, no arbitrary selected row.
         if(choices.size>5||choices.groupingBy{it.name+"|"+it.start}.eachCount().values.any{it>1})return null
@@ -139,9 +142,12 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
         }
         if(currentName!=choice.name)return null
         val t=raw(c,DiaryRowRef("training",choice.training))?:return null
+        if(t.seq!=choice.sourceSeq||t.revision!=choice.sourceRevision||t.data.dText("start")!=choice.start)return null
         val pId=c.query("SELECT id FROM sync_row WHERE owner=? AND entity='participation' AND deleted_at IS NULL AND data->>'trainingId'=? AND data->>'clientId'=?",
             access.coachId,choice.training,choice.client){it.getString(1)}.singleOrNull()?:return null
+        if(pId!=choice.participation)return null
         val p=raw(c,DiaryRowRef("participation",pId))?:return null
+        if(p.seq!=choice.participationSeq||p.revision!=choice.participationRevision)return null
         val start=runCatching{LocalDateTime.parse(t.data.dText("start").orEmpty())}.getOrNull()?:return null
         // First proof supports an existing next planned personal session only. Local actual domain rechecks earliest target.
         val nextId=c.queryOne("""SELECT t.id FROM sync_row p JOIN sync_row t ON t.owner=p.owner AND t.entity='training' AND t.deleted_at IS NULL AND t.id=p.data->>'trainingId'
@@ -410,8 +416,12 @@ internal fun Route.assistantDiaryWireProof(database:Database,auth:Auth,access:As
             form(action="$DIARY_ROOT/preview",method=FormMethod.post){
                 input(InputType.hidden,name="csrf"){value=f["csrf"].orEmpty()}
                 input(InputType.hidden,name="selection"){value=selection.token}
-                select{name="chosen";required=true
-                    for(choice in selection.choices)option{value=choice.training+":"+choice.client;+"${choice.name} · ${choice.start}"}
+                val sameClient=selection.choices.map{it.client}.distinct().size==1
+                label{htmlFor="chosen";+(if(sameClient)"Выберите время занятия" else "Выберите клиента и время")}
+                select{id="chosen";name="chosen";required=true
+                    option{value="";disabled=true;selected=true;+"Выберите занятие"}
+                    for(choice in selection.choices)option{value=choice.training+":"+choice.client;
+                        +(if(sameClient)choice.start.substringAfter('T') else "${choice.name} · ${choice.start.substringAfter('T')}")}
                 }
                 label{htmlFor="fact";+"Ход тренировки"}
                 textArea{ id="fact";name="fact";required=true;attributes["maxlength"]="4096"}

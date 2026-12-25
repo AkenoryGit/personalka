@@ -72,9 +72,13 @@ class AssistantDiaryBrowserProofTest{
             val kid=clients.create(ClientDraft("Тестовый","Клиент"))
             val sameName=clients.create(ClientDraft("Тестовый","Клиент"))
             val unrelated=clients.create(ClientDraft("Посторонний","Клиент"))
+            val unique=clients.create(ClientDraft("Однозначный","Клиент"))
             val pt=settings.types.first().single{it.shortName=="ПТ"}.id
             val place=settings.places.first().single{it.shortName=="ББ"}.id
             suspend fun create(id:String,time:LocalDateTime)=assertNotNull(assertIs<SaveResult.Saved>(calendar.forms.create(TrainingDraft(time,pt,listOf(id),null,place,50))).createdId)
+            val uniqueFirst=create(unique,LocalDateTime(2026,12,26,10,0))
+            val uniqueSecond=create(unique,LocalDateTime(2026,12,26,11,0))
+            val uniqueNext=create(unique,LocalDateTime(2026,12,27,14,0))
             val lesson=create(kid,LocalDateTime(2026,12,26,12,0))
             val secondLesson=create(sameName,LocalDateTime(2026,12,26,13,0))
             create(unrelated,LocalDateTime(2026,12,26,14,0))
@@ -118,11 +122,38 @@ class AssistantDiaryBrowserProofTest{
             assertEquals(HttpStatusCode.Forbidden,search("Тестовый Клиент","https://wrong.example.test").status)
             val absent=search("Тестовый").bodyAsText()
             assertTrue("Занятие не найдено" in absent);assertFalse("Посторонний" in absent)
+            // Same exact client, two actual completed lessons on one day: ask only time, explicitly select exact revision.
+            val same=search("Однозначный Клиент")
+            assertEquals(HttpStatusCode.OK,same.status);val times=same.bodyAsText()
+            assertTrue("Выберите время занятия" in times)
+            assertFalse("Однозначный Клиент" in times)
+            assertTrue("$uniqueFirst:$unique" in times&&"$uniqueSecond:$unique" in times)
+            assertTrue(Regex(">\\s*10:00\\s*</option>").containsMatchIn(times))
+            assertTrue(Regex(">\\s*11:00\\s*</option>").containsMatchIn(times))
+            assertEquals(3,Regex("<option").findAll(times).count()) // placeholder + two times
+            assertTrue("disabled" in times&&"selected" in times)
+            val chosenSelection=hidden(times,"selection")
+            suspend fun timePreview(chosen:String)=client.submitForm("$root/preview",parameters{
+                append("csrf",csrf);append("selection",chosenSelection);append("chosen",chosen)
+                append("fact","Synthetic time-specific draft");append("behavior","Synthetic behavior");append("next_plan","Synthetic plan")
+            }){header(HttpHeaders.Cookie,cookie);header("Origin",origin)}
+            assertEquals(HttpStatusCode.Conflict,timePreview("").status) // never auto-select
+            val exact=timePreview("$uniqueSecond:$unique")
+            assertEquals(HttpStatusCode.OK,exact.status)
+            val exactHtml=exact.bodyAsText()
+            assertTrue("2026-12-26T11:00" in exactHtml&&"2026-12-27T14:00" in exactHtml)
+            assertFalse("2026-12-26T10:00" in exactHtml)
+            assertNull(db.trainingDao().training(uniqueFirst)?.fact);assertNull(db.trainingDao().training(uniqueSecond)?.fact)
+            assertNull(db.trainingDao().training(uniqueNext)?.plan)
+            // Change selected source seq after list creation; stale choice must require a new search, not auto-rebind.
+            database.tx { it.update("UPDATE sync_row SET seq=nextval('sync_seq') WHERE owner=? AND entity='training' AND id=?",owner,uniqueSecond) }
+            assertEquals(HttpStatusCode.Conflict,timePreview("$uniqueSecond:$unique").status)
+            assertEquals(0,database.tx{it.queryOne("SELECT count(*) FROM assistant_diary_wire_proof_intent"){rs->rs.getInt(1)}})
             val found=search("Тестовый Клиент")
             assertEquals(HttpStatusCode.OK,found.status);val html=found.bodyAsText()
             assertTrue("$lesson:$kid" in html);assertTrue("$secondLesson:$sameName" in html)
             assertFalse("foreign-training" in html);assertFalse("Посторонний" in html)
-            assertEquals(2,Regex("<option").findAll(html).count())
+            assertEquals(3,Regex("<option").findAll(html).count()) // placeholder + two same-name client choices
             val selection=hidden(html,"selection")
             val fact="Synthetic fact <tag>";val behavior="Synthetic behavior";val plan="Synthetic next plan"
             suspend fun preview(chosen:String)=client.submitForm("$root/preview",parameters{

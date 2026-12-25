@@ -1,0 +1,53 @@
+name: Ассистент — exact diary lesson selection proof
+on:
+  push:
+    branches: ['feature/assistant-diary-lesson-selection-proof']
+    paths:
+      - 'server/**'
+      - 'shared/**'
+      - '.github/workflows/assistant-diary-lesson-selection-proof.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    if: github.ref == 'refs/heads/feature/assistant-diary-lesson-selection-proof'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: trener_test
+          POSTGRES_PASSWORD: trener_test
+          POSTGRES_DB: trener_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U trener_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TRENER_TEST_DB_URL: jdbc:postgresql://127.0.0.1:5432/trener_test
+      TRENER_TEST_DB_USER: trener_test
+      TRENER_TEST_DB_PASSWORD: trener_test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Actual browser Ktor forms, encrypted payload, atomic mobile diary regression
+        run: ./gradlew :server:test --tests '*AssistantDiaryAtomicCasProofTest' --tests '*AssistantDiaryBrowserProofTest' --console=plain
+      - name: Count exact proof tests, fail closed if none
+        run: |
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          for name,n in [("AssistantDiaryAtomicCasProofTest",5),("AssistantDiaryBrowserProofTest",2)]:
+              files=list(pathlib.Path("server/build/test-results/test").glob("*"+name+".xml"))
+              assert len(files)==1, "proof result absent"
+              s=ET.parse(files[0]).getroot()
+              assert int(s.attrib["tests"])==n and int(s.attrib["failures"])==0 and int(s.attrib["errors"])==0 and int(s.attrib["skipped"])==0
+              print("PASS:",n,name)
+          PY
