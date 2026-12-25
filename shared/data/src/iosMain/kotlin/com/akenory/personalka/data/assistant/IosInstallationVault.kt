@@ -5,7 +5,7 @@ import com.akenory.personalka.data.backup.toNSData
 import kotlinx.cinterop.*
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
-import platform.CommonCrypto.CC_SHA256
+import platform.CoreCrypto.CC_SHA256
 import platform.CoreFoundation.*
 import platform.Foundation.*
 import platform.Security.*
@@ -130,7 +130,7 @@ class IosInstallationVault : InstallationVault {
         val out = ByteArray(32)
         try {
             input.usePinned { src -> out.usePinned { dst ->
-                check(CC_SHA256(src.addressOf(0), input.size.toUInt(), dst.addressOf(0).reinterpret()) != null) { "Hash unavailable" }
+                check(CC_SHA256(src.addressOf(0), input.size.toUInt(), dst.addressOf(0).reinterpret<UByteVar>()) != null) { "Hash unavailable" }
             } }
             val hex = "0123456789abcdef"
             return buildString(64) { for (b in out) { val n = b.toInt() and 255; append(hex[n ushr 4]); append(hex[n and 15]) } }

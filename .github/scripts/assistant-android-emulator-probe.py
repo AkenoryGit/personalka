@@ -29,6 +29,25 @@ def tap(node):
 def tap_label(label):
     tap(wait_label(label))
 
+def scroll_up():
+    nodes=dump()
+    root=nodes[0] if nodes else None
+    m=re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]",root.get("bounds","") if root is not None else "")
+    if not m: raise AssertionError("Actual viewport bounds absent")
+    x1,y1,x2,y2=map(int,m.groups()); x=(x1+x2)//2
+    adb("shell","input","swipe",str(x),str(y1+(y2-y1)*65//100),str(x),str(y1+(y2-y1)*28//100),"400")
+
+def choose_training_type():
+    # Compose emits merged checkbox semantics, e.g. ПТ, ПТ · 50 мин, not always a separate exact text node.
+    for _ in range(8):
+        nodes=dump()
+        for node in nodes:
+            if any(re.match(r"^ПТ(?:$|[\s,·:])",label.strip()) for label in labels(node)):
+                tap(node);return
+        scroll_up();time.sleep(1)
+    print("Synthetic UI labels:", [label for node in dump() for label in labels(node) if label][:45],flush=True)
+    raise AssertionError("Actual training type selection absent")
+
 def edit_fields():
     deadline=time.time()+30
     while time.time()<deadline:
@@ -61,19 +80,14 @@ except AssertionError:
     adb("shell","input","keyevent","4");tap_label("Далее")
 wait_label("Места и типы")
 tap_label("ББ")
-for attempt in range(6):
-    try:
-        tap(wait_label("ПТ",6));break
-    except AssertionError:
-        adb("shell","input","swipe","500","1450","500","450","400")
-else: raise AssertionError("Actual training type selection absent")
+choose_training_type()
 for attempt in range(6):
     try:
         button=wait_label("Готово",6)
         if button.get("enabled")!="true": raise AssertionError("Готово disabled after selecting place/type")
         tap(button);break
     except AssertionError:
-        adb("shell","input","swipe","500","1450","500","450","400")
+        scroll_up()
 else: raise AssertionError("Actual onboarding finish control absent")
 wait_label("Ещё",90)
 passed("actual offline onboarding saved synthetic local Room profile")
