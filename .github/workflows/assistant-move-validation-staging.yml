@@ -129,5 +129,5 @@ jobs:
           grep -qx 'версия 0.1.647' <<<"$old_health"
           grep -qx 'схема 11' <<<"$old_health"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/assistant/move-validation)" = 404
-          test "$(psql -Atc \"SELECT count(*) FROM assistant_move_intent\")" = 1
+          test "$(psql -Atc "SELECT count(*) FROM assistant_move_intent")" = 1
           echo 'PASS: previous 647 binary on additive V11, validation stage absent, durable intent retained'
