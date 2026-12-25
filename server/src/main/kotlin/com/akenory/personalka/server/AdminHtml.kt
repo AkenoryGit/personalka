@@ -196,7 +196,54 @@ object AdminHtml {
             button(type = ButtonType.submit, classes = "btn") { +AdminFormat.SAVE }
             p("mut") { +AdminFormat.APPLIES }
         }
+        page.assistantGrant?.let { assistantGrant(page, it) }
         cabinets(page.cabinets)
+    }
+
+    private fun FlowContent.assistantGrant(page: AdminCoachPage, grant: AssistantGrantStatus) = section("sec") {
+        id = "assistant-grant"
+        h2 { +"Доступ ассистента" }
+        p("mut") { +"Отдельный доступ только к расписанию этого аккаунта. Не даёт входа в приложение, админку, чужие записи или права записи." }
+        if (!grant.eligible) p("mut") { +"Аккаунт или серверная копия сейчас недоступны; чтение запрещено." }
+        p("mut") { +(if (grant.expiresAt != null) "Браузер подтверждён до: " + grant.expiresAt.club() else "Нет действующего подтверждённого браузера.") }
+        val endpoint = "/admin/coaches/${page.coach.coach.id}/assistant"
+        form(action = endpoint, method = FormMethod.post, classes = "frm cf") {
+            csrf(page.session.csrf)
+            input(InputType.hidden, name = "revision") { value = grant.revision.toString() }
+            input(InputType.hidden, name = "action") { value = "save" }
+            label("chk") {
+                input(InputType.checkBox, name = "enabled") { checked = grant.enabled }
+                +"Разрешить доступ ассистента"
+            }
+            label("chk") {
+                input(InputType.checkBox, name = "schedule_read") { checked = grant.scheduleRead }
+                +"Чтение расписания"
+            }
+            p("mut") { +"Для чтения нужны оба переключателя. Изменение прав отзывает прежний браузер. Подтверждение почтой действует до 30 дней." }
+            button(type = ButtonType.submit, classes = "btn") { +"Сохранить доступ" }
+        }
+        form(action = endpoint, method = FormMethod.post, classes = "frm cf") {
+            csrf(page.session.csrf)
+            input(InputType.hidden, name = "revision") { value = grant.revision.toString() }
+            input(InputType.hidden, name = "action") { value = "revoke" }
+            button(type = ButtonType.submit, classes = "btn") { +"Отозвать браузер" }
+            p("mut") { +"Если разрешение оставлено включённым, для следующего входа снова потребуется почтовый код." }
+        }
+        if (grant.events.isNotEmpty()) {
+            h3 { +"Последние действия" }
+            ul("card lst") {
+                for (event in grant.events) li("it mut num") {
+                    +(event.at.club().toString() + " · " + when (event.action) {
+                        "grant_enabled" -> "Чтение разрешено"
+                        "grant_disabled" -> "Чтение выключено"
+                        "device_paired" -> "Браузер подтверждён"
+                        "device_revoked" -> "Браузер отозван"
+                        "device_logout" -> "Выход браузера"
+                        else -> "Изменение доступа"
+                    })
+                }
+            }
+        }
     }
 
     /**

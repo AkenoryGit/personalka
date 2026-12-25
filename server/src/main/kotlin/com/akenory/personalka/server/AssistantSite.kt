@@ -32,7 +32,7 @@ import java.util.HexFormat
 /** Explicit opt-in for one trainer. Invalid/incomplete configuration disables only this module.
  * Legacy ENABLED + separate key hash remains compatible; email OTP must be explicitly selected.
  */
-enum class AssistantMode { KEY, EMAIL_OTP }
+enum class AssistantMode { KEY, EMAIL_OTP, DURABLE_OTP }
 
 class AssistantAccess private constructor(
     val coachId: String,
@@ -64,6 +64,9 @@ class AssistantAccess private constructor(
                 "email_otp" -> if (hash == null) {
                     AssistantAccess(id, "https://" + domain, AssistantMode.EMAIL_OTP, null)
                 } else null // no mixed credentials or implicit switch
+                "durable_otp" -> if (hash == null) {
+                    AssistantAccess(id, "https://" + domain, AssistantMode.DURABLE_OTP, null)
+                } else null
                 else -> null
             }
         }
@@ -191,15 +194,18 @@ fun Route.assistantSite(database: Database, auth: Auth, access: AssistantAccess,
     val loginLimit = RateLimit(5, now) // independent global limit, not shared with application login
     val readLimit = RateLimit(30, now)
     val accounts = auth.accounts
-    val otp = if (access.mode == AssistantMode.EMAIL_OTP) AssistantOtp(now) else null
+    val otp = if (access.mode != AssistantMode.KEY) AssistantOtp(now) else null
+    val durable = if (access.mode == AssistantMode.DURABLE_OTP) AssistantGrants(access, now) else null
 
     suspend fun ApplicationCall.loginPrompt(error: String? = null, status: HttpStatusCode = HttpStatusCode.OK, fresh: Boolean = false) {
-        if (otp == null) assistantLogin(error, status) else otpPrompt(otp, error, status, fresh)
+        if (otp == null) assistantLogin(error, status) else otpPrompt(otp, error, status, fresh, durable != null)
     }
 
     get("/assistant") {
         call.privateAssistantHeaders()
-        val csrf = sessions.csrf(call.request.cookies[AssistantSessions.COOKIE])
+        val deviceKey = call.request.cookies[AssistantGrants.COOKIE]
+        val csrf = if (durable == null) sessions.csrf(call.request.cookies[AssistantSessions.COOKIE])
+            else database.assistantRead { durable.csrf(it, accounts, deviceKey) }
         if (csrf == null) return@get call.loginPrompt()
         if (!readLimit.allow("read")) return@get call.respond(HttpStatusCode.TooManyRequests)
         // Deliberately reject all other selectors. No coach_id, client_id or arbitrary queries are accepted.
@@ -208,6 +214,7 @@ fun Route.assistantSite(database: Database, auth: Auth, access: AssistantAccess,
             return@get call.respond(HttpStatusCode.BadRequest)
         }
         val view = database.assistantRead { c ->
+            if (durable != null && !sameText(durable.csrf(c, accounts, deviceKey), csrf)) return@assistantRead null
             val snapshot = snapshot(c, accounts, access, now()) ?: return@assistantRead null
             val today = java.time.Instant.ofEpochMilli(now()).atZone(snapshot.zone).toLocalDate()
             val range = AssistantRange.parse(call.request.queryParameters["from"], call.request.queryParameters["to"], today)
@@ -216,7 +223,8 @@ fun Route.assistantSite(database: Database, auth: Auth, access: AssistantAccess,
         }
         when (view) {
             null -> {
-                sessions.close(call.request.cookies[AssistantSessions.COOKIE], csrf)
+                if (durable == null) sessions.close(call.request.cookies[AssistantSessions.COOKIE], csrf)
+                else call.clearAssistantDeviceCookie()
                 call.loginPrompt("Доступ закрыт", HttpStatusCode.Forbidden, fresh = true)
             }
             View.Invalid -> call.respond(HttpStatusCode.BadRequest)
@@ -237,16 +245,19 @@ fun Route.assistantSite(database: Database, auth: Auth, access: AssistantAccess,
         }
         call.assistantSessionCookie(sessions.open())
         call.assistantRedirect()
-    } else assistantOtpRoutes(database, auth, access, now, otp, sessions)
+    } else assistantOtpRoutes(database, auth, access, now, otp, sessions, durable)
 
     post("/assistant/logout") {
         call.privateAssistantHeaders()
         if (call.request.headers["Origin"] != access.origin) return@post call.respond(HttpStatusCode.Forbidden)
         val form = runCatching { call.receiveParameters() }.getOrNull()
-        if (form == null || form.names() != setOf("csrf") || !sessions.close(call.request.cookies[AssistantSessions.COOKIE], form.getAll("csrf")?.singleOrNull())) {
-            return@post call.respond(HttpStatusCode.Forbidden)
-        }
-        call.response.header(HttpHeaders.SetCookie, AssistantSessions.COOKIE + "=; Max-Age=0; Path=/assistant; HttpOnly; Secure; SameSite=Strict")
+        if (form == null || form.names() != setOf("csrf")) return@post call.respond(HttpStatusCode.Forbidden)
+        val csrf = form.getAll("csrf")?.singleOrNull()
+        val closed = if (durable == null) sessions.close(call.request.cookies[AssistantSessions.COOKIE], csrf)
+            else database.tx { durable.close(it, accounts, call.request.cookies[AssistantGrants.COOKIE], csrf) }
+        if (!closed) return@post call.respond(HttpStatusCode.Forbidden)
+        if (durable == null) call.response.header(HttpHeaders.SetCookie, AssistantSessions.COOKIE + "=; Max-Age=0; Path=/assistant; HttpOnly; Secure; SameSite=Strict")
+        else call.clearAssistantDeviceCookie()
         call.assistantRedirect()
     }
 }
@@ -260,10 +271,18 @@ private fun Route.assistantOtpRoutes(
     now: () -> Long,
     otp: AssistantOtp,
     sessions: AssistantSessions,
+    durable: AssistantGrants?,
 ) {
     // Independent limits also bound rejected requests, before database or mail activity.
     val sendRequests = RateLimit(5, now)
     val verifyRequests = RateLimit(30, now)
+    // Bind challenges to policy revision; disable/re-enable, revocation and pairing all invalidate earlier codes.
+    data class Recipient(val email: String, val revision: Long?) {
+        fun binding() = if (revision == null) email else email + "\u0000" + revision
+    }
+    fun recipient(c: Connection): Recipient? = if (durable == null) {
+        eligibleAssistantCoach(c, auth.accounts, access, now())?.let { Recipient(it.email, null) }
+    } else durable.otpRevision(c, auth.accounts)?.let { Recipient(it.first.email, it.second) }
 
     post("/assistant/otp/send") {
         call.privateAssistantHeaders()
@@ -276,34 +295,35 @@ private fun Route.assistantOtpRoutes(
             return@post call.respond(HttpStatusCode.Forbidden)
         }
         val typed = AccountRules.email(form.getAll("email")?.singleOrNull().orEmpty())
-        val recipient = database.assistantRead { c -> eligibleAssistantCoach(c, auth.accounts, access, now())?.email }
+        val recipient = database.assistantRead { c -> recipient(c) }
         // The submitted address is merely an anti-abuse identity check. It can never become a recipient.
-        if (typed == null || recipient == null || !sameText(typed, recipient)) {
-            return@post call.otpPrompt(otp, "Не удалось отправить код. Проверьте адрес и возможность доступа.", HttpStatusCode.Unauthorized)
+        if (typed == null || recipient == null || !sameText(typed, recipient.email)) {
+            return@post call.otpPrompt(otp, "Не удалось отправить код. Проверьте адрес и возможность доступа.", HttpStatusCode.Unauthorized, durable = durable != null)
         }
         if (!auth.mailer.enabled) {
-            return@post call.otpPrompt(otp, "Отправка кода сейчас недоступна.", HttpStatusCode.ServiceUnavailable)
+            return@post call.otpPrompt(otp, "Отправка кода сейчас недоступна.", HttpStatusCode.ServiceUnavailable, durable = durable != null)
         }
-        when (val decision = otp.prepare(cookie, csrf, recipient)) {
+        when (val decision = otp.prepare(cookie, csrf, recipient.binding())) {
             AssistantOtp.SendResult.Invalid -> call.respond(HttpStatusCode.Forbidden)
-            AssistantOtp.SendResult.Limited -> call.otpPrompt(otp, "Слишком часто. Повторите позже.", HttpStatusCode.TooManyRequests)
+            AssistantOtp.SendResult.Limited -> call.otpPrompt(otp, "Слишком часто. Повторите позже.", HttpStatusCode.TooManyRequests, durable = durable != null)
             is AssistantOtp.Issued -> {
                 try {
                     // Fixed subject; code only in this message body. Never log the exception or address.
                     auth.mailer.send(
-                        recipient,
+                        recipient.email,
                         "Вход в закрытый раздел «Персоналки»",
                         "Одноразовый код для отдельного доступа только к расписанию: " + decision.code +
                             "\nДействует 5 минут. Это не код от приложения и не от админки. " +
+                            (if (durable != null) "Этот вход привязывает браузер на 30 дней; в админке можно отозвать доступ. " else "") +
                             "Если вы не запрашивали отдельный вход, проигнорируйте письмо.",
                     )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    return@post call.otpPrompt(otp, "Отправка кода сейчас недоступна.", HttpStatusCode.ServiceUnavailable)
+                    return@post call.otpPrompt(otp, "Отправка кода сейчас недоступна.", HttpStatusCode.ServiceUnavailable, durable = durable != null)
                 }
                 if (!otp.activate(decision)) {
-                    return@post call.otpPrompt(otp, "Код устарел. Запросите новый.", HttpStatusCode.ServiceUnavailable, fresh = true)
+                    return@post call.otpPrompt(otp, "Код устарел. Запросите новый.", HttpStatusCode.ServiceUnavailable, fresh = true, durable = durable != null)
                 }
                 call.otpCookie(decision.token, AssistantOtp.CODE_SECONDS)
                 call.assistantRedirect()
@@ -319,22 +339,28 @@ private fun Route.assistantOtpRoutes(
         val cookie = call.request.cookies[AssistantOtp.COOKIE]
         val csrf = form?.getAll("csrf")?.singleOrNull()
         if (form == null || form.names() != setOf("code", "csrf") || !otp.mayVerify(cookie, csrf)) {
-            return@post call.otpPrompt(otp, "Код больше недействителен. Запросите новый.", HttpStatusCode.Unauthorized)
+            return@post call.otpPrompt(otp, "Код больше недействителен. Запросите новый.", HttpStatusCode.Unauthorized, durable = durable != null)
         }
         // Recheck identity/eligibility; if the address or grant changed, an earlier code cannot authenticate.
-        val recipient = database.assistantRead { c -> eligibleAssistantCoach(c, auth.accounts, access, now())?.email }
+        val recipient = database.assistantRead { c -> recipient(c) }
         if (recipient == null) {
             otp.discard(cookie)
-            return@post call.otpPrompt(otp, "Доступ закрыт.", HttpStatusCode.Forbidden, fresh = true)
+            return@post call.otpPrompt(otp, "Доступ закрыт.", HttpStatusCode.Forbidden, fresh = true, durable = durable != null)
         }
-        when (otp.verify(cookie, csrf, form.getAll("code")?.singleOrNull().orEmpty(), recipient)) {
+        when (otp.verify(cookie, csrf, form.getAll("code")?.singleOrNull().orEmpty(), recipient.binding())) {
             AssistantOtp.VerifyResult.Accepted -> {
-                call.assistantSessionCookie(sessions.open())
+                if (durable == null) call.assistantSessionCookie(sessions.open())
+                else {
+                    val key = database.tx { durable.open(it, auth.accounts, recipient.email, recipient.revision!!) }
+                        ?: return@post call.otpPrompt(otp, "Доступ закрыт.", HttpStatusCode.Forbidden, fresh = true, durable = true)
+                    call.response.header(HttpHeaders.SetCookie, AssistantGrants.COOKIE + "=" + key +
+                        "; Max-Age=" + AssistantGrants.MAX_AGE + "; Path=/assistant; HttpOnly; Secure; SameSite=Strict")
+                }
                 call.otpCookie("", 0)
                 call.assistantRedirect()
             }
-            AssistantOtp.VerifyResult.Expired -> call.otpPrompt(otp, "Код больше недействителен. Запросите новый.", HttpStatusCode.Unauthorized, fresh = true)
-            is AssistantOtp.VerifyResult.Wrong -> call.otpPrompt(otp, "Неверный код.", HttpStatusCode.Unauthorized)
+            AssistantOtp.VerifyResult.Expired -> call.otpPrompt(otp, "Код больше недействителен. Запросите новый.", HttpStatusCode.Unauthorized, fresh = true, durable = durable != null)
+            is AssistantOtp.VerifyResult.Wrong -> call.otpPrompt(otp, "Неверный код.", HttpStatusCode.Unauthorized, durable = durable != null)
         }
     }
 }
@@ -342,6 +368,10 @@ private fun Route.assistantOtpRoutes(
 private fun ApplicationCall.assistantSessionCookie(key: String) {
     response.header(HttpHeaders.SetCookie, AssistantSessions.COOKIE + "=" + key +
         "; Max-Age=" + AssistantSessions.MAX_AGE + "; Path=/assistant; HttpOnly; Secure; SameSite=Strict")
+}
+
+private fun ApplicationCall.clearAssistantDeviceCookie() {
+    response.header(HttpHeaders.SetCookie, AssistantGrants.COOKIE + "=; Max-Age=0; Path=/assistant; HttpOnly; Secure; SameSite=Strict")
 }
 
 private fun ApplicationCall.otpCookie(token: String, expiresIn: Int) {
@@ -354,6 +384,7 @@ private suspend fun ApplicationCall.otpPrompt(
     error: String? = null,
     status: HttpStatusCode = HttpStatusCode.OK,
     fresh: Boolean = false,
+    durable: Boolean = false,
 ) {
     val prompt = otp.prompt(request.cookies[AssistantOtp.COOKIE], fresh)
     if (prompt.replaceCookie) otpCookie(prompt.token, AssistantOtp.PREAUTH_SECONDS)
@@ -363,6 +394,7 @@ private suspend fun ApplicationCall.otpPrompt(
         body {
             h1 { +"Вход в закрытый раздел «Персоналки»" }
             p { +"Отдельный доступ только для чтения. Не вход в аккаунт или админку." }
+            if (durable) p { +"Подтверждённый браузер получает доступ на 30 дней. Владелец может отозвать его в админке." }
             error?.let { p { +it } }
             if (prompt.codeEntry) {
                 p { +"Введи одноразовый код из письма. Он действует 5 минут." }

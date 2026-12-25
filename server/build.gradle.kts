@@ -95,3 +95,11 @@ tasks.register<JavaExec>("assistantOtpBrowserFixture") {
     classpath = sourceSets.test.get().runtimeClasspath
     mainClass.set("com.akenory.personalka.server.AssistantOtpBrowserFixture")
 }
+
+// CI-only owner grant browser fixture.
+tasks.register<JavaExec>("assistantGrantBrowserFixture") {
+    group = "verification"
+    dependsOn("testClasses")
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("com.akenory.personalka.server.AssistantGrantBrowserFixture")
+}

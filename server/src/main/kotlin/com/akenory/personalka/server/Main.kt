@@ -40,7 +40,7 @@ fun Application.trener(
         sync(database, auth, sync)
         cabinets(database, auth, cabinets, limit)
         admin(database, auth)
-        adminSite(database, auth, limit, server, cabinets)
+        adminSite(database, auth, limit, server, cabinets, assistant)
         assistant?.let { assistantSite(database, auth, it, sync.now) }
     }
 }

@@ -116,10 +116,11 @@ class AdminSessions(private val accounts: Accounts, private val random: SecureRa
  * Администратор — только почта из `TRENER_ADMIN_EMAIL` (отметка в базе её не заменит). Пароль и код считаются
  * попытками входа (5 в минуту на почту и на IP), у кода — 5 попыток. Каждый вход и действие пишутся в журнал.
  */
-fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: ServerState, cabinets: Cabinets) {
+fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: ServerState, cabinets: Cabinets, assistant: AssistantAccess? = null) {
     val accounts = auth.accounts
     val codes = auth.codes
     val sessions = AdminSessions(accounts)
+    val assistantGrants = assistant?.takeIf { it.mode == AssistantMode.DURABLE_OTP }?.let { AssistantGrants(it, cabinets.now) }
 
     // Кабинеты тренера (шаг 5.35): у своих клиентов администратора — с именами, у коллег — только числа.
     fun cabinetsOf(c: Connection, session: AdminSession, coachId: String): AdminCabinets {
@@ -129,7 +130,9 @@ fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: Se
     }
 
     fun coachPage(c: Connection, session: AdminSession, summary: CoachSummary, grants: List<FeatureGrant>, error: String? = null) =
-        AdminCoachPage(session, summary, grants, error, cabinetsOf(c, session, summary.coach.id))
+        AdminCoachPage(session, summary, grants, error, cabinetsOf(c, session, summary.coach.id),
+            assistantGrants?.takeIf { it.ownerId == session.coach.id && summary.coach.id == session.coach.id }
+                ?.status(c, accounts))
 
     get(AdminHtml.CSS_PATH) {
         val css = ADMIN_CSS ?: return@get call.respondText("", ContentType.Text.CSS, HttpStatusCode.NotFound)
@@ -295,6 +298,38 @@ fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: Se
         }
     }
 
+    // Only the configured owner's own authenticated admin page may change this grant.
+    // No corresponding mobile API, ordinary coach token or other coach target is accepted.
+    if (assistantGrants != null) post("/admin/coaches/{id}/assistant") {
+        if (!call.adminLimit(limit)) return@post
+        if (call.request.headers["Origin"] != assistantGrants.origin) return@post call.respond(HttpStatusCode.Forbidden)
+        val form = call.form()
+        val id = call.parameters["id"].orEmpty()
+        val revision = form.getAll("revision")?.singleOrNull()?.toLongOrNull() ?: return@post call.respond(HttpStatusCode.BadRequest)
+        val action = form.getAll("action")?.singleOrNull()
+        val csrf = form.getAll("csrf")?.singleOrNull()
+        val checked = setOf("enabled", "schedule_read")
+        val allowed = setOf("revision", "action", "csrf") + checked
+        if (form.names().any { it !in allowed } || checked.any { form.getAll(it)?.let { values -> values != listOf("on") } == true } ||
+            revision < 0 || action !in setOf("save", "revoke") || (action == "revoke" && checked.any { it in form.names() })) {
+            return@post call.respond(HttpStatusCode.BadRequest)
+        }
+        val ok = database.tx { c ->
+            val session = sessions.find(c, call.request.cookies[AdminSessions.COOKIE]) ?: return@tx false
+            if (session.coach.id != assistantGrants.ownerId || id != session.coach.id ||
+                !session.coach.confirmed || session.coach.suspended || !sameText(session.csrf, csrf)) return@tx false
+            if (action == "revoke") assistantGrants.revoke(c, revision)
+            else assistantGrants.save(c, accounts, revision, "enabled" in form.names(), "schedule_read" in form.names())
+        }
+        if (!ok) {
+            call.cabinetHeaders()
+            return@post call.respondText("Доступ закрыт или настройки изменились. Обновите страницу.", status = HttpStatusCode.Forbidden)
+        }
+        call.cabinetHeaders()
+        call.response.header(HttpHeaders.Location, "/admin/coaches/" + assistantGrants.ownerId)
+        call.respond(HttpStatusCode.SeeOther)
+    }
+
     post("/admin/defaults") {
         if (!call.adminLimit(limit)) return@post
         val form = call.form()
@@ -338,6 +373,7 @@ data class AdminCoachPage(
     val grants: List<FeatureGrant>,
     val error: String? = null,
     val cabinets: AdminCabinets,
+    val assistantGrant: AssistantGrantStatus? = null,
 )
 
 /**

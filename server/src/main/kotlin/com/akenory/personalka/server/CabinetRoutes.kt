@@ -465,6 +465,7 @@ fun maskCabinet(path: String): String {
         return route.takeIf { it in setOf("/assistant", "/assistant/login", "/assistant/logout", "/assistant/otp/send", "/assistant/otp/verify") }
             ?: "/assistant/…"
     }
+    if (route.startsWith("/admin/coaches/") && route.endsWith("/assistant")) return "/admin/coaches/…/assistant"
     return CABINET_PATH.replace(path) { "/" + it.groupValues[1] + "/" + it.groupValues[2].take(4) + "…" }
 }
 
