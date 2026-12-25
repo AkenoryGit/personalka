@@ -182,6 +182,7 @@ class OwnerProtectedOrdinaryE2EProofTest{
             assertTrue(sync2.sync());assertEquals(0,db2.syncDao().pending());assertEquals(0,sync2.state.value.protectedConflicts)
             assertTrue(sync1.sync());assertEquals("Offline second same clock",db1.trainingDao().training(id)?.plan)
 
+            suspend fun dynamicCohortScenario(){
             // Real dynamic assistant cohort: A2 begins offline edit before move reservation; A1 selected worker executes.
             cal2.diaries.savePlan(moveId,"A2 offline plan before assistant move")
             val localMove2=assertNotNull(db2.trainingDao().training(moveId))
@@ -242,6 +243,8 @@ class OwnerProtectedOrdinaryE2EProofTest{
             assertEquals("protected_conflict",legacyResults[0].jsonObject["status"]!!.jsonPrimitive.content)
             assertEquals("accepted",legacyResults[1].jsonObject["status"]!!.jsonPrimitive.content)
             assertEquals("A2 offline plan before assistant move",database.tx{c->c.queryOne("SELECT data->>'plan' FROM sync_row WHERE owner=? AND entity='training' AND id=?",owner,moveId){it.getString(1)}})
+            }
+            dynamicCohortScenario()
         }finally{
             db1.close();db2.close()
             for(file in listOf(file1,file2))listOf("","-wal","-shm","-journal").forEach{File(file.absolutePath+it).delete()}
