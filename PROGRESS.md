@@ -2,6 +2,10 @@
 
 ## Где остановились
 
+### Реальный Chromium + synthetic mobile diary worker · 25.12.2026 (отдельный proof)
+
+Branch-only test fixture: actual Netty/PostgreSQL, fake local OTP, Chromium over loopback HTTPS, actual admin read toggles + browser pairing, exact diary preview and explicit confirm, actual Kotlin Room mobile worker sends atomic typed CAS and acknowledgement; SQL checks encrypted one intent and all three fields, no reservation; revoke denied. No real mail/account, server jar excludes test class. CI pending. No production UI/scopes.
+
 ### Diary browser exact preview + encrypted durable payload · 25.12.2026 (отдельный synthetic proof)
 
 [Архитектура и owner UI proposal](docs/assistant-diary-browser-architecture.md): V16 AES-GCM only encrypted new intent payload, exact own client/date/DONE lesson bounded selection, same-origin/CSRF/revision explicit three fields/next target preview+confirm, duplicate status no re-write, actual mobile multi-row CAS proof reused. Same-name other coach and wrong chosen excluded, scope/default off, encrypted durable fields and actual Ktor/Room synthetic save targeted #51815284883 success 7 tests zero fail/skip, full #51815284780 pending. No real user data/activation. Real Chromium and actual upgraded Android UI/device lease next.

@@ -37,6 +37,7 @@ dependencies {
     testImplementation(project(":shared:data"))
     testImplementation(libs.kotlin.test)
     testImplementation(libs.ktor.server.test.host)
+    testImplementation("io.ktor:ktor-client-cio:${libs.versions.ktor.get()}")
 }
 
 // Списки служб (META-INF/services) в библиотеках совпадают по имени: у Flyway поддержка PostgreSQL — отдельной
@@ -110,4 +111,13 @@ tasks.register<JavaExec>("assistantMoveStageBrowserFixture") {
     dependsOn("testClasses")
     classpath = sourceSets.test.get().runtimeClasspath
     mainClass.set("com.akenory.personalka.server.AssistantMoveStageBrowserFixture")
+}
+
+
+// CI-only actual Chromium and Kotlin Room diary worker, never included in server jar.
+tasks.register<JavaExec>("assistantDiaryChromiumFixture") {
+    group = "verification"
+    dependsOn("testClasses")
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("com.akenory.personalka.server.AssistantDiaryChromiumFixture")
 }
