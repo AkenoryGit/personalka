@@ -75,7 +75,7 @@ jobs:
           server_pid=$!
           for i in {1..120}; do if [[ -f "$RUNNER_TEMP/assistant-diary-browser-ready" ]]; then break; fi; sleep 1; done
           if [[ ! -f "$RUNNER_TEMP/assistant-diary-browser-ready" ]]; then tail -n 40 "$RUNNER_TEMP/assistant-diary-fixture.log"; exit 1; fi
-          curl --fail --silent http://127.0.0.1:8090/health | grep -qx 'схема 23'
+          curl --fail --silent http://127.0.0.1:8090/health | grep -qx 'схема 24'
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=assistant.example.test' \
             -addext 'subjectAltName=DNS:assistant.example.test' \
             -keyout "$RUNNER_TEMP/assistant-test.key" -out "$RUNNER_TEMP/assistant-test.crt" >/dev/null 2>&1

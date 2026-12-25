@@ -21,7 +21,7 @@ import kotlinx.serialization.json.*
 class AssistantDiaryWireProofClient(
     private val db:PersonalkaDatabase,private val calendar:CalendarRepository,private val sync:SyncRepository,
     private val ledger:ProtectedDiaryLedgerProof,private val http:HttpClient,private val url:suspend ()->String,private val clock:()->Long,
-    private val beforeCommit:suspend ()->Unit={},private val afterCommit:suspend ()->Unit={},private val canonicalClockProof:Boolean=false,private val installation:AssistantMobileCredential?=null,private val runtimePriming:Boolean=false,private val admissionValid:()->Boolean={true},
+    private val beforeCommit:suspend ()->Unit={},private val afterCommit:suspend ()->Unit={},private val canonicalClockProof:Boolean=false,private val installation:AssistantMobileCredential?=null,private val runtimePriming:Boolean=false,private val admissionValid:()->Boolean={true},private val retainBases:Boolean=false,
 ){
     data class Outcome(val commandId:String,val state:String)
     private data class Command(val r:AssistantDiaryRequest,val epoch:String,val state:String,val seqs:Map<DiaryRowRef,Long>)
@@ -83,7 +83,7 @@ class AssistantDiaryWireProofClient(
         val result=call(token,device,c.epoch,"ack",command(c)+("rows" to rows(a,true)))
         val state=result.text("state")
         if(state!="ACKNOWLEDGED")return Outcome(c.r.commandId,state)
-        return Outcome(c.r.commandId,if(ledger.retire(c.r,c.epoch,a))state else "PROTECTED_PENDING")
+        return Outcome(c.r.commandId,if(ledger.retire(c.r,c.epoch,a,retainBases))state else "PROTECTED_PENDING")
     }
 
     suspend fun runNext(token:String,device:String,epoch:String):Outcome?{

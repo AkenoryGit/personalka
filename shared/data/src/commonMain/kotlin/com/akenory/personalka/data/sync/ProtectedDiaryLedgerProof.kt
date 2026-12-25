@@ -174,7 +174,7 @@ class ProtectedDiaryLedgerProof(private val db:PersonalkaDatabase,private val ca
         result
     }}
 
-    internal suspend fun retire(r:AssistantDiaryRequest,epoch:String,receipt:List<DiaryWireStamp>):Boolean=db.useWriterConnection{connection->connection.immediateTransaction{
+    internal suspend fun retire(r:AssistantDiaryRequest,epoch:String,receipt:List<DiaryWireStamp>,retain:Boolean=false):Boolean=db.useWriterConnection{connection->connection.immediateTransaction{
         for(a in receipt){
             if(pending(a.ref)!=null||SyncOutbox.pending(this,a.ref.entity,a.ref.id))return@immediateTransaction false
             val shadow=one("SELECT epoch,seq,canonicalJson FROM sync_cas_shadow WHERE entity=? AND rowId=?",a.ref.entity,a.ref.id){
@@ -188,7 +188,7 @@ class ProtectedDiaryLedgerProof(private val db:PersonalkaDatabase,private val ca
             val shadow=one("SELECT epoch,canonicalJson FROM sync_cas_shadow WHERE entity=? AND rowId=?",ref.entity,ref.id){it.getText(0) to parse(it.getText(1))}?:return@immediateTransaction false
             if(shadow.first!=epoch||SyncOutbox.read(this,ref.entity,ref.id)!=shadow.second)return@immediateTransaction false
         }
-        for(ref in refs(r))run("DELETE FROM sync_cas_shadow WHERE entity=? AND rowId=? AND epoch=?",ref.entity,ref.id,epoch)
+        if(!retain)for(ref in refs(r))run("DELETE FROM sync_cas_shadow WHERE entity=? AND rowId=? AND epoch=?",ref.entity,ref.id,epoch)
         true
     }}
 

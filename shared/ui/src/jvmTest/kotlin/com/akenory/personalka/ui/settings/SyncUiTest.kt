@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import com.akenory.personalka.data.account.AccountRepository
 import com.akenory.personalka.data.account.FakeServer
 import com.akenory.personalka.data.account.MemoryTokens
+import com.akenory.personalka.data.assistant.AssistantMobileCredential
 import com.akenory.personalka.data.backup.BackupFolder
 import com.akenory.personalka.data.backup.BackupRepository
 import com.akenory.personalka.data.prefs.MemoryPrefs
@@ -146,7 +147,7 @@ class SyncUiTest {
         val tokens=MemoryTokens();val prefs=MemoryPrefs()
         val account=AccountRepository(server.api(url),tokens,prefs,"Fixture phone"){settings.coach.first()?.id}
         val api=SyncApi(server.client){url}
-        val ledger=OwnerProtectedOrdinaryLedgerProof(db,api,server.client,{url},{null},TestData.clock)
+        val ledger=OwnerProtectedOrdinaryLedgerProof(db,api,server.client,{url},{_,_->AssistantMobileCredential("fixture-installation","fixture-secret")},TestData.clock)
         val sync=SyncRepository(db,api,tokens,prefs,owner={account.account.value?.email},
             protectedProof=ProtectedPlanLedgerProof(db,server.client){url},protectedOrdinary=ledger,protectedCalendar=calendar,clock=TestData.clock)
         val id=runBlocking{
@@ -158,7 +159,7 @@ class SyncUiTest {
             assertTrue(sync.connect())
             val base=api.pull(assertNotNull(tokens.read()),SyncRules.SCHEMA_VERSION,0,500)["changes"]!!.jsonArray.single{it.jsonObject["id"]==JsonPrimitive(id)}.jsonObject
             val seq=base["seq"]!!.jsonPrimitive.long;val row=base["data"]!!.jsonObject
-            assertTrue(ledger.activate("fixture-ui-plan",listOf(DiaryCanonicalBase(DiaryRowRef("training",id),seq,row))))
+            assertTrue(ledger.activate("multi_fixture-ui-plan",listOf(DiaryCanonicalBase(DiaryRowRef("training",id),seq,row))))
             calendar.diaries.savePlan(id,"Local fixture plan")
             val remote=JsonObject(row+mapOf("plan" to JsonPrimitive("Server fixture plan"),"version" to JsonPrimitive(row["version"]!!.jsonPrimitive.long+1),"updatedAt" to JsonPrimitive(row["updatedAt"]!!.jsonPrimitive.long+1)))
             db.useWriterConnection{connection->connection.immediateTransaction{

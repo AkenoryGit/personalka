@@ -25,7 +25,7 @@ class AssistantTypedMoveProofClient(
     private val clock:()->Long,
     private val beforeCommit:suspend ()->Unit={},
     private val afterCommit:suspend ()->Unit={},
-    private val canonicalClockProof:Boolean=false,private val installation:AssistantMobileCredential?=null,private val runtimePriming:Boolean=false,private val admissionValid:()->Boolean={true},
+    private val canonicalClockProof:Boolean=false,private val installation:AssistantMobileCredential?=null,private val runtimePriming:Boolean=false,private val admissionValid:()->Boolean={true},private val retainBases:Boolean=false,
 ){
     private fun engine(serverNow:Long?):AssistantMoveProof{
         if(serverNow==null)return AssistantMoveProof(db,calendar,clock=clock)
@@ -66,7 +66,7 @@ class AssistantTypedMoveProofClient(
         val accepted=call(token,device,c.epoch,"ack",command(c)+("seq" to JsonPrimitive(seq)))
         val state=accepted.text("state")
         if(state!="ACKNOWLEDGED")return Outcome(c.r.commandId,state)
-        return Outcome(c.r.commandId,if(ledger.retire(c.r.trainingId,c.epoch,seq))state else "PROTECTED_PENDING")
+        return Outcome(c.r.commandId,if(ledger.retire(c.r.trainingId,c.epoch,seq,retainBases))state else "PROTECTED_PENDING")
     }
 
     /** Foreground synthetic entrypoint only. Actual ordinary exchange precedes, busy serializes protected worker following. */

@@ -134,7 +134,8 @@ fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: Se
             assistantGrants?.takeIf { it.ownerId == session.coach.id && summary.coach.id == session.coach.id }
                 ?.status(c, accounts),
             assistantEnrollment?.takeIf{assistantGrants?.ownerId==it.owner && it.owner==session.coach.id && summary.coach.id==session.coach.id}?.requests(c),
-            assistantEnrollment?.takeIf{assistantGrants?.ownerId==it.owner && it.owner==session.coach.id && summary.coach.id==session.coach.id}?.binding?.roster(c))
+            assistantEnrollment?.takeIf{assistantGrants?.ownerId==it.owner && it.owner==session.coach.id && summary.coach.id==session.coach.id}?.binding?.roster(c),
+            assistantEnrollment?.takeIf{assistantGrants?.ownerId==it.owner && it.owner==session.coach.id && summary.coach.id==session.coach.id}?.cohort?.status(c))
 
     get(AdminHtml.CSS_PATH) {
         val css = ADMIN_CSS ?: return@get call.respondText("", ContentType.Text.CSS, HttpStatusCode.NotFound)
@@ -374,6 +375,26 @@ fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: Se
         call.respond(HttpStatusCode.SeeOther)
     }
 
+    val cohort=assistantEnrollment?.cohort
+    if(assistantGrants!=null&&assistantEnrollment!=null&&cohort!=null&&assistantGrants.ownerId==assistantEnrollment.owner)post("/admin/coaches/{id}/assistant-cohort-proof"){
+        if(!call.adminLimit(limit))return@post
+        if(call.request.headers["Origin"]!=assistantGrants.origin)return@post call.respond(HttpStatusCode.Forbidden)
+        val form=call.form();val action=form["action"]
+        val expected=setOf("csrf","action")+when(action){"prepare"->setOf("request_id","snapshot");"activate"->setOf("snapshot");"pause"->emptySet();else->return@post call.respond(HttpStatusCode.BadRequest)}
+        if(form.names()!=expected||form.names().any{form.getAll(it)?.size!=1})return@post call.respond(HttpStatusCode.BadRequest)
+        val id=call.parameters["id"].orEmpty()
+        val ok=database.tx{c->
+            val session=sessions.find(c,call.request.cookies[AdminSessions.COOKIE])?:return@tx false
+            if(id!=assistantEnrollment.owner||session.coach.id!=id||!session.coach.confirmed||session.coach.suspended||!sameText(session.csrf,form["csrf"]))return@tx false
+            if(action!="pause"&&!assistantGrants.status(c,accounts).eligible)return@tx false
+            when(action){"prepare"->cohort.prepare(c,form["request_id"].orEmpty(),form["snapshot"].orEmpty())
+                "activate"->cohort.activate(c,form["snapshot"].orEmpty());else->cohort.pause(c)}
+        }
+        if(!ok)return@post call.respond(HttpStatusCode.Forbidden)
+        call.cabinetHeaders();call.response.header(HttpHeaders.Location,"/admin/coaches/"+assistantEnrollment.owner)
+        call.respond(HttpStatusCode.SeeOther)
+    }
+
     post("/admin/defaults") {
         if (!call.adminLimit(limit)) return@post
         val form = call.form()
@@ -420,6 +441,7 @@ data class AdminCoachPage(
     val assistantGrant: AssistantGrantStatus? = null,
     val assistantEnrollmentRequests:List<AssistantEnrollmentReview>?=null,
     val assistantBindingRoster:AssistantInstallationBindingProof.Roster?=null,
+    val assistantCohort:OwnerProtectedCohortProof.Status?=null,
 )
 
 /**

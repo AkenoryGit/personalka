@@ -15,8 +15,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
 /** Synthetic injection only: a request cannot issue a grant, lease or fence. No model-specific identifiers. */
-class AssistantEnrollmentRequestProof(val owner: String,bindingEnabled:Boolean=false,val workerEnabled:Boolean=false) {
+class AssistantEnrollmentRequestProof(val owner: String,bindingEnabled:Boolean=false,val workerEnabled:Boolean=false,cohortEnabled:Boolean=false) {
     val binding=if(bindingEnabled)AssistantInstallationBindingProof(owner)else null
+    val cohort=if(cohortEnabled)OwnerProtectedCohortProof(owner,requireNotNull(binding),AssistantInstallationLeaseProof(owner))else null
     fun reviewed(c:java.sql.Connection,requestId:String):Boolean {
         if(!requestId.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")))return false
         return c.update("""UPDATE assistant_enrollment_request r SET reviewed_at=COALESCE(reviewed_at,now())
@@ -97,13 +98,36 @@ fun Route.assistantEnrollmentRequest(database: Database, auth: Auth, now: () -> 
             if(coach.id!=stage.owner||!coach.admin||!coach.confirmed||coach.suspended||
                 Feature.SERVER_COPY !in AccountRules.open(auth.accounts.grants(c,coach),ClubTime.today(now())))
                 throw ApiException(HttpStatusCode.NotFound,"not_found","Раздел недоступен")
-            val epoch=binding.workerPermit(c,session,body.text("request_id"),body.text("device_id"),credential)?:return@tx null
+            val epoch=if(stage.cohort!=null)stage.cohort.workerPermit(c,coach,session,body.text("request_id"),body.text("device_id"),credential) else binding.workerPermit(c,session,body.text("request_id"),body.text("device_id"),credential)
+            if(epoch==null)return@tx null
             val kinds=c.queryOne("SELECT schedule_move_write,diary_read AND diary_create FROM assistant_grant WHERE coach_id=? AND enabled AND schedule_read",stage.owner){
                 listOfNotNull("move".takeIf{_->it.getBoolean(1)},"diary".takeIf{_->it.getBoolean(2)})
             }?.takeIf{it.isNotEmpty()}?:return@tx null
             epoch to kinds
         }?:throw ApiException(HttpStatusCode.Conflict,"worker_not_admitted","Изменения не разрешены; проверьте подключение и другие устройства")
         call.response.header("Cache-Control","no-store")
-        call.respondJson(buildJsonObject{put("epoch",permit.first);put("installation_id",credential.installation);put("device_id",body.text("device_id"));put("kinds",kotlinx.serialization.json.JsonArray(permit.second.map{JsonPrimitive(it)}))})
+        call.respondJson(buildJsonObject{put("epoch",permit.first);put("installation_id",credential.installation);put("device_id",body.text("device_id"));put("kinds",kotlinx.serialization.json.JsonArray(permit.second.map{JsonPrimitive(it)}));if(stage.cohort!=null)put("mode","multi")})
     }
+    val cohort=stage.cohort
+    if(cohort!=null)for(action in listOf("status","report"))post("/api/v1/assistant-enrollment-proof/cohort/$action"){
+        val token=call.bearer()?:throw Errors.unauthorized()
+        val body=call.receiveObject()
+        val expected=setOf("request_id","device_id")+(if(action=="report")setOf("epoch","cursor","digest","pending","capability")else emptySet())
+        if(body.keys!=expected)throw Errors.badRequest("Неверная команда")
+        val key=call.installationProofCredential()?:throw Errors.unauthorized()
+        fun number(k:String)=(body[k]as? JsonPrimitive)?.takeUnless{it.isString}?.longOrNull?:-1L
+        val status=database.tx{c->
+            val (coach,session)=auth.accounts.session(c,token)?:throw Errors.unauthorized()
+            if(coach.id!=stage.owner||!coach.admin||!coach.confirmed||coach.suspended||
+                Feature.SERVER_COPY !in AccountRules.open(auth.accounts.grants(c,coach),ClubTime.today(now())))
+                throw ApiException(HttpStatusCode.NotFound,"not_found","Раздел недоступен")
+            if(!cohort.authorized(c,coach,session,key,body.text("request_id"),body.text("device_id")))throw Errors.unauthorized()
+            if(action=="report"&&!cohort.report(c,coach,session,key,body.text("request_id"),body.text("device_id"),body.text("epoch"),number("cursor"),body.text("digest"),number("pending"),body.text("capability")))
+                throw ApiException(HttpStatusCode.Conflict,"cohort_preflight","Проверьте синхронизацию всех устройств")
+            cohort.status(c)
+        }
+        call.response.header("Cache-Control","no-store")
+        call.respondJson(buildJsonObject{put("state",status.state);put("epoch",status.epoch);put("active",status.active);put("bound",status.bound);put("ready",status.ready);put("cursor",status.cursor);put("rows",status.rows)})
+    }
+
 }

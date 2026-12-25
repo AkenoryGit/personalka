@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import com.akenory.personalka.data.account.AccountRepository
 import com.akenory.personalka.data.account.AssistantEnrollmentStatus
+import com.akenory.personalka.data.account.AssistantCohortStatus
 import com.akenory.personalka.data.sync.SyncRepository
 import com.akenory.personalka.ui.components.OutlineButton
 import com.akenory.personalka.ui.components.SectionLabel
@@ -24,10 +25,12 @@ internal fun AssistantEnrollmentSection(account: AccountRepository, sync: SyncRe
     val state by sync.state.collectAsState()
     val scope=rememberCoroutineScope()
     var status by remember(profile?.email) { mutableStateOf<AssistantEnrollmentStatus?>(null) }
+    var cohort by remember(profile?.email){mutableStateOf<AssistantCohortStatus?>(null)}
     var busy by remember(profile?.email) { mutableStateOf(false) }
     var error by remember(profile?.email) { mutableStateOf(false) }
     LaunchedEffect(profile?.email) { status=account.assistantEnrollment() }
     val shown=status ?: return
+    LaunchedEffect(shown.state,shown.requestId){cohort=if(shown.state=="bound")account.assistantCohort(sync.device)else null}
     SectionLabel("Помощник: подключение устройства")
     val message=when(shown.state){
         "bound"->"Устройство привязано. Изменения через помощника выключены."
@@ -76,6 +79,30 @@ internal fun AssistantEnrollmentSection(account: AccountRepository, sync: SyncRe
             }
         }
     },Modifier.fillMaxWidth().padding(top=Dimens.space2).testTag("assistant-enrollment-request"))
+    cohort?.let{c->
+        if(c.state!="OFF"){
+            Text("Защищённая совместная работа: подготовлено ${c.ready} из ${c.active} устройств.",color=PersonalkaTheme.colors.textMuted)
+            val epoch=c.epoch
+            if(c.state=="PREPARING"&&epoch!=null)OutlineButton("Подготовить базу этого устройства",{
+                if(!busy){
+                    busy=true;error=false
+                    scope.launch{
+                        try{
+                            val baseline=sync.prepareProtectedBaseline(epoch)
+                            val result=baseline?.let{account.assistantCohort(sync.device,it)}
+                            if(result==null)error=true else cohort=result
+                        }finally{busy=false}
+                    }
+                }
+            },Modifier.fillMaxWidth().padding(top=Dimens.space2).testTag("assistant-cohort-prepare"))
+        }
+        OutlineButton("Проверить состояние совместной работы",{
+            if(!busy){busy=true;scope.launch{
+                try{cohort=account.assistantCohort(sync.device);if(cohort==null)error=true}
+                finally{busy=false}
+            }}
+        },Modifier.fillMaxWidth().padding(top=Dimens.space2).testTag("assistant-cohort-status"))
+    }
     if(canRequest && (pendingRows!=0 || state.running || state.lastSync==null))
         Text("Сначала завершите синхронизацию.",color=PersonalkaTheme.colors.textMuted)
 }

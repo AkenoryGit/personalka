@@ -77,7 +77,7 @@ class PersonalkaApplication : Application() {
      * Синхронизация (шаг 2.10а): адрес сервера — из базы, токен и аккаунт — те же, что у [account]. Обмен, пока процесс жив, —
      * [syncRunner]; при закрытом приложении — [SyncJob].
      */
-    val sync: SyncRepository by lazy { androidSync(this, database, prefs, owner = { account.account.value?.email }) { settings.coach.first()?.serverUrl } }
+    val sync: SyncRepository by lazy { androidSync(this, database, prefs, owner = { account.account.value?.email },assistantAccount=account,assistantCalendar=calendar) { settings.coach.first()?.serverUrl } }
     val syncRunner: SyncRunner by lazy { SyncRunner(sync) }
     val assistantWorker by lazy { androidAssistantWorker(account,database,calendar,sync) }
 

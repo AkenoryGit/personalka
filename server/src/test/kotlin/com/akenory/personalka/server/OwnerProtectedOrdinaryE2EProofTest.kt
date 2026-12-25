@@ -1,6 +1,10 @@
 package com.akenory.personalka.server
 
 import com.akenory.personalka.data.account.MemoryTokens
+import com.akenory.personalka.data.account.AccountApi
+import com.akenory.personalka.data.account.AccountRepository
+import com.akenory.personalka.data.assistant.AssistantInstallationStore
+import com.akenory.personalka.data.assistant.InstallationVault
 import com.akenory.personalka.data.assistant.AssistantMobileCredential
 import com.akenory.personalka.data.calendar.CalendarRepository
 import com.akenory.personalka.data.clients.ClientRepository
@@ -39,22 +43,33 @@ class OwnerProtectedOrdinaryE2EProofTest{
             listOf(auth.accounts.openSession(c,owner,"Fixture A1"),auth.accounts.openSession(c,owner,"Fixture A2"))
         }
         val sessions=database.tx{c->tokens.map{assertNotNull(auth.accounts.session(c,it)).second}}
-        val devices=listOf("fixture-device-A1","fixture-device-A2");val epoch="fixture-protected-multiple"
+        val devices=listOf("fixture-device-A1","fixture-device-A2")
+        val access=requireNotNull(AssistantAccess.fromEnv("assistant.example.test",mapOf("TRENER_ASSISTANT_ENABLED" to "true","TRENER_ASSISTANT_COACH_ID" to owner,"TRENER_ASSISTANT_MODE" to "durable_otp")))
+        val enrollment=AssistantEnrollmentRequestProof(owner,bindingEnabled=true,workerEnabled=true,cohortEnabled=true)
+        val binding=assertNotNull(enrollment.binding);val cohort=assertNotNull(enrollment.cohort)
+        database.tx{c->val grants=AssistantGrants(access){now};assertTrue(grants.save(c,auth.accounts,0,true,true));c.update("UPDATE assistant_grant SET schedule_move_write=true,revision=revision+1 WHERE coach_id=?",owner)}
         val lease=AssistantInstallationLeaseProof(owner)
         val registry=OwnerProtectedCasProof(owner,lease){now}
-        val binding=AssistantInstallationBindingProof(owner)
-        fun credential()=AssistantInstallationLeaseProof.Credential(UUID.randomUUID().toString(),Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also{SecureRandom().nextBytes(it)}))
-        val keys=listOf(credential(),credential())
-        fun hash(x:String)=MessageDigest.getInstance("SHA-256").digest(x.toByteArray()).joinToString(""){(it.toInt()and 255).toString(16).padStart(2,'0')}
-        application{trener(database,auth=auth,sync=Sync{now},protectedCasProof=registry)}
+        class Vault:InstallationVault{
+            private var value:String?=null
+            override fun hasRecord()=value!=null
+            override fun read()=value
+            override fun write(value:String,expected:String?):Boolean{if(this.value!=expected)return false;this.value=value;return true}
+            override fun clear():Boolean{value=null;return true}
+            override fun newId()=UUID.randomUUID().toString()
+            override fun newSecret()=Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also{SecureRandom().nextBytes(it)})
+            override fun fingerprint(secret:String)=MessageDigest.getInstance("SHA-256").digest(secret.toByteArray()).joinToString(""){(it.toInt()and 255).toString(16).padStart(2,'0')}
+        }
+        application{trener(database,auth=auth,sync=Sync{now},assistant=access,assistantEnrollmentProof=enrollment,protectedCasProof=registry)}
         val client=createClient{followRedirects=false}
         val api=SyncApi(client){"https://localhost"}
         val file1=File.createTempFile("personalka-protected-one",".db").also{it.delete()}
         val file2=File.createTempFile("personalka-protected-two",".db").also{it.delete()}
         val db1=personalkaDatabase(file1.absolutePath);var db2=personalkaDatabase(file2.absolutePath)
         val prefs1=MemoryPrefs().apply{putString("sync.device",devices[0])};val prefs2=MemoryPrefs().apply{putString("sync.device",devices[1])}
+        val accounts=(0..1).map{i->AccountRepository(AccountApi(client,client){"https://localhost"},MemoryTokens(tokens[i]),if(i==0)prefs1 else prefs2,"Fixture "+i,AssistantInstallationStore(Vault())){owner}}
         fun ordinary(db:com.akenory.personalka.data.db.PersonalkaDatabase,i:Int)=OwnerProtectedOrdinaryLedgerProof(db,api,client,{"https://localhost"},
-            {AssistantMobileCredential(keys[i].installation,keys[i].secret)},{if(i==0)clock1 else clock2})
+            {token,origin->accounts[i].assistantOrdinaryCredential(token,origin)},{if(i==0)clock1 else clock2})
         val ledger1=ordinary(db1,0);var ledger2=ordinary(db2,1)
         fun sync(db:com.akenory.personalka.data.db.PersonalkaDatabase,i:Int,ledger:OwnerProtectedOrdinaryLedgerProof)=
             SyncRepository(db,api,MemoryTokens(tokens[i]),if(i==0)prefs1 else prefs2,owner={"a@example.test"},
@@ -78,16 +93,26 @@ class OwnerProtectedOrdinaryE2EProofTest{
                 DiaryCanonicalBase(DiaryRowRef(it["entity"]!!.jsonPrimitive.content,it["id"]!!.jsonPrimitive.content),it["seq"]!!.jsonPrimitive.long,it["data"]!!.jsonObject)
             }
             val base=bases.single{it.ref==ref}
-            database.tx{c->
-                val requests=sessions.map{session->
-                    c.update("INSERT INTO assistant_enrollment_request(coach_id,session_id,reviewed_at) VALUES (?,?,now())",owner,session)
-                    assertNotNull(c.queryOne("SELECT request_id::text FROM assistant_enrollment_request WHERE coach_id=? AND session_id=?",owner,session){it.getString(1)})
-                }
-                val cursor=assertNotNull(c.queryOne("SELECT max(seq) FROM sync_row WHERE owner IN (?,?)",owner,Sync.CLUB){it.getLong(1)})
-                for(i in 0..1)assertTrue(binding.report(c,sessions[i],requests[i],keys[i].installation,hash(keys[i].secret),devices[i],cursor,0,"protected_v1"))
-                for(i in 0..1){assertTrue(binding.approve(c,requests[i],assertNotNull(binding.roster(c).snapshot)));assertTrue(binding.bind(c,sessions[i],requests[i],keys[i]))}
+            val requests=accounts.map{account->account.refresh();assertNotNull(assertNotNull(account.assistantEnrollment("request")).requestId)}
+            database.tx{c->requests.forEach{assertTrue(enrollment.reviewed(c,it))}}
+            val syncs=listOf(sync1,sync2)
+            for(i in 0..1)assertEquals("reported",assertNotNull(accounts[i].reportAssistantInstallation(assertNotNull(syncs[i].assistantReadiness()))).state)
+            for(i in 0..1){
+                database.tx{c->assertTrue(binding.approve(c,requests[i],assertNotNull(binding.roster(c).snapshot)))}
+                assertEquals("bound",assertNotNull(accounts[i].bindAssistantInstallation(assertNotNull(syncs[i].assistantReadiness()))).state)
             }
-            assertTrue(ledger1.activate(epoch,bases));assertTrue(ledger2.activate(epoch,bases))
+            database.tx{c->assertTrue(cohort.prepare(c,requests[0],assertNotNull(binding.roster(c).snapshot)))}
+            val epoch=assertNotNull(database.tx{cohort.status(it).epoch})
+            for(i in 0..1){
+                val status=assertNotNull(accounts[i].assistantCohort(devices[i]));assertEquals("PREPARING",status.state)
+                val baseline=assertNotNull(syncs[i].prepareProtectedBaseline(epoch),"actual full passive baseline")
+                assertEquals(epoch,baseline.epoch);assertEquals(bases.size,baseline.rows)
+                assertEquals(i+1,assertNotNull(accounts[i].assistantCohort(devices[i],baseline)).ready)
+                if(i==0)assertNull(database.tx{cohort.status(it).snapshot})
+            }
+            database.tx{c->assertTrue(cohort.activate(c,assertNotNull(cohort.status(c).snapshot)))}
+            assertTrue(assertNotNull(accounts[0].assistantWorkerPermit(devices[0])).multi)
+            assertNull(accounts[1].assistantWorkerPermit(devices[1]))
             // A2 offline edits started BEFORE assistant protection. Its original canonical base is still retained.
             clock2=now+86_400_000
             cal2.diaries.savePlan(id,"Offline first from faster clock")

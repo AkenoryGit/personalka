@@ -198,6 +198,7 @@ object AdminHtml {
         }
         page.assistantGrant?.let { assistantGrant(page, it) }
         page.assistantEnrollmentRequests?.let{ assistantEnrollment(page,it) }
+        page.assistantCohort?.let{assistantCohort(page,it)}
         cabinets(page.cabinets)
     }
 
@@ -235,6 +236,38 @@ object AdminHtml {
                 csrf(page.session.csrf);input(InputType.hidden,name="request_id"){value=r.requestId};input(InputType.hidden,name="action"){value="revoke"}
                 button(type=ButtonType.submit,classes="btn"){+"Отозвать привязку устройства"}
             }
+        }
+    }
+
+    private fun FlowContent.assistantCohort(page:AdminCoachPage,status:OwnerProtectedCohortProof.Status)=section("sec"){
+        id="assistant-protected-cohort"
+        h2{+"Совместная защищённая работа устройств (изолированный тест)"}
+        p("mut"){+"Действующих входов: ${status.active}. Привязано: ${status.bound}. Подготовлено: ${status.ready}. Обычная синхронизация других записей не отключается."}
+        val endpoint="/admin/coaches/${page.coach.coach.id}/assistant-cohort-proof"
+        when(status.state){
+            "OFF"->if(page.assistantBindingRoster?.snapshot!=null&&status.bound==status.active){
+                for(r in page.assistantEnrollmentRequests.orEmpty().filter{it.bindingState=="bound"})
+                    form(action=endpoint,method=FormMethod.post,classes="frm"){
+                        csrf(page.session.csrf);input(InputType.hidden,name="action"){value="prepare"};input(InputType.hidden,name="request_id"){value=r.requestId}
+                        input(InputType.hidden,name="snapshot"){value=requireNotNull(page.assistantBindingRoster?.snapshot)}
+                        p("mut"){+"Выбор исполнителя проверенных команд: ${r.deviceName}. Сначала подготовка всех устройств, без прав записи."}
+                        button(type=ButtonType.submit,classes="btn"){+"Подготовить совместную работу"}
+                    }
+            }
+            "PREPARING"->{
+                p("mut"){+"На каждом устройстве нужно полностью сверить локальную базу. Новые команды ещё запрещены."}
+                status.snapshot?.let{snapshot->form(action=endpoint,method=FormMethod.post,classes="frm"){
+                    csrf(page.session.csrf);input(InputType.hidden,name="action"){value="activate"};input(InputType.hidden,name="snapshot"){value=snapshot}
+                    p("mut"){+"Подтвердите проверку всех действующих устройств. Новые или неизвестные входы будут останавливать только новые команды помощника."}
+                    button(type=ButtonType.submit,classes="btn"){+"Подтвердить защищённую работу"}
+                }}
+            }
+            "ACTIVE"->p("mut"){+"Защищённая работа подготовлена. Отдельные права записи и проверка исполнителя остаются обязательными."}
+            else->p("mut"){+"Новые команды остановлены. Незавершённые изменения и блокировки сохранены для точной сверки."}
+        }
+        if(status.state in setOf("PREPARING","ACTIVE"))form(action=endpoint,method=FormMethod.post,classes="frm"){
+            csrf(page.session.csrf);input(InputType.hidden,name="action"){value="pause"}
+            button(type=ButtonType.submit,classes="btn"){+"Остановить новые команды"}
         }
     }
 

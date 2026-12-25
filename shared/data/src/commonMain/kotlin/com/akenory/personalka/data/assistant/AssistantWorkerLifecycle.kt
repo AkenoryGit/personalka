@@ -26,10 +26,10 @@ class AssistantWorkerLifecycle(
         if(!account.hasAssistantInstallation())return@withLock State.DENIED
         val admission=account.assistantWorkerPermit(sync.device)?:return@withLock State.DENIED
         val valid={account.assistantWorkerAdmissionCurrent(admission)}
-        if(!valid()||!plan.arm(admission.epoch))return@withLock State.RECOVERY_REQUIRED
+        if(!valid()||(if(admission.multi)!sync.multiPrepared(admission.epoch)else !plan.arm(admission.epoch)))return@withLock State.RECOVERY_REQUIRED
         val credential=AssistantMobileCredential(admission.binding.installation,admission.binding.secret)
             val move=AssistantTypedMoveProofClient(db,calendar,sync,plan,secureHttp,{admission.binding.origin},clock,
-                canonicalClockProof=true,installation=credential,runtimePriming=true,admissionValid=valid)
+                canonicalClockProof=true,installation=credential,runtimePriming=true,admissionValid=valid,retainBases=admission.multi)
             val m=if("move" in admission.kinds)move.runNext(admission.token,admission.device,admission.epoch) else null
             if(m!=null)return@withLock when(m.state){"ACKNOWLEDGED"->State.ACKNOWLEDGED;"QUEUED"->State.DEFERRED;else->State.RECOVERY_REQUIRED}
             // A second typed command is only considered if no move was returned. Server owner-global lease prevents overlap.

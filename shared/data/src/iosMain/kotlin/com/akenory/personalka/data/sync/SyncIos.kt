@@ -15,12 +15,16 @@ fun iosSync(
     database: PersonalkaDatabase,
     prefs: DevicePrefs,
     owner: () -> String?,
+    assistantAccount:AccountRepository?=null,
+    assistantCalendar:CalendarRepository?=null,
     serverUrl: suspend () -> String?,
 ): SyncRepository {
     val url:suspend ()->String={serverUrl()?.takeIf{it.isNotBlank()}?:AccountApi.DEFAULT_URL}
     val ledger=ProtectedPlanLedgerProof(database,serverClient(redirects=false),canonicalClockProof=true,url=url)
     val api=SyncApi(serverClient(),{ledger.armedEpoch()?.let{epoch->prefs.string(SyncRepository.DEVICE)?.let{ProtectedSyncHeaders(it,epoch)}}},url)
-    return SyncRepository(database, api, KeychainTokens(), prefs, owner, protectedProof=ledger) { Clock.System.now().toEpochMilliseconds() }
+    val ordinary=assistantAccount?.let{a->OwnerProtectedOrdinaryLedgerProof(database,api,serverClient(redirects=false),url,
+        {token,origin->a.assistantOrdinaryCredential(token,origin)},{Clock.System.now().toEpochMilliseconds()})}
+    return SyncRepository(database, api, KeychainTokens(), prefs, owner, protectedProof=ledger,protectedOrdinary=ordinary,protectedCalendar=assistantCalendar) { Clock.System.now().toEpochMilliseconds() }
 }
 
 /** Foreground worker only; without an exact bound vault and server admission, no execution. */

@@ -13,6 +13,7 @@ import com.akenory.personalka.data.db.PersonalkaDatabase
 import com.akenory.personalka.data.db.entity.SyncOutboxEntity
 import com.akenory.personalka.data.prefs.DevicePrefs
 import com.akenory.personalka.domain.Ids
+import com.akenory.personalka.domain.assistant.DiaryRowRef
 import com.akenory.personalka.domain.format.AccountFormat
 import com.akenory.personalka.domain.sync.SyncProblem
 import com.akenory.personalka.domain.sync.SyncRules
@@ -95,6 +96,7 @@ data class SyncState(
  * @param clock миллисекунды UTC; тесты подставляют свои часы.
  */
 data class AssistantSyncSnapshot(val deviceId:String,val cursor:Long)
+data class AssistantBaselineSnapshot(val deviceId:String,val epoch:String,val cursor:Long,val rows:Int,val stamp:String)
 
 class SyncRepository(
     private val db: PersonalkaDatabase,
@@ -132,6 +134,48 @@ class SyncRepository(
     }
 
     internal fun assistantLedger():ProtectedPlanLedgerProof?=protectedProof
+    suspend fun multiPrepared(epoch:String):Boolean=protectedOrdinary?.activeEpoch()==epoch
+    /** Exact clean full passive baseline, serialized with ordinary exchange. Does not grant command access. */
+    suspend fun prepareProtectedBaseline(epoch:String):AssistantBaselineSnapshot?=busy.withLock{
+        val ledger=protectedOrdinary?:return@withLock null
+        if(!epoch.startsWith("multi_")||!_state.value.connected||otherAccount()||db.syncDao().pending()!=0)return@withLock null
+        val token=tokens.read()?:return@withLock null
+        val active=ledger.activeEpoch()
+        if((active!=null&&active!=epoch)||(protectedProof?.active()==true&&active==null)||!ledger.authorized(token))return@withLock null
+        try{
+            if(!exchange(token)||db.syncDao().pending()!=0)return@withLock null
+            var since=0L;var purge:Long?=null
+            val bases=mutableListOf<DiaryCanonicalBase>()
+            var baselineChars=0L
+            while(true){
+                val page=api.pull(token,SyncRules.SCHEMA_VERSION,since,SyncRules.PULL_MAX,purge)
+                if(since==0L)purge=(page["purged_seq"]as? JsonPrimitive)?.longOrNull
+                val next=(page["last_seq"]as? JsonPrimitive)?.longOrNull?:return@withLock null
+                val more=(page["has_more"]as? JsonPrimitive)?.booleanOrNull?:return@withLock null
+                val rows=page["changes"]as? JsonArray?:return@withLock null
+                if(next<since||(more&&next==since))return@withLock null
+                for(item in rows){
+                    val row=item as? JsonObject?:return@withLock null
+                    val entity=row.string("entity")?:return@withLock null
+                    if(entity !in setOf("training","participation","client")||row["deleted_at"]!=JsonNull)continue
+                    val data=row["data"]as? JsonObject?:return@withLock null
+                    if(data.string("scope")=="CLUB")continue
+                    val id=row.string("id")?:return@withLock null
+                    val seq=(row["seq"]as? JsonPrimitive)?.longOrNull?:return@withLock null
+                    if(!id.matches(Regex("[A-Za-z0-9_-]{1,64}"))||seq<=0)return@withLock null
+                    baselineChars+=data.toString().length
+                    bases+=DiaryCanonicalBase(DiaryRowRef(entity,id),seq,data)
+                    if(bases.size>20000||baselineChars>32_000_000L)return@withLock null
+                }
+                since=next;if(!more)break
+            }
+            if(tokens.read()!=token||!ledger.authorized(token)||prefs.string(SINCE)?.toLongOrNull()!=since||db.syncDao().pending()!=0)return@withLock null
+            if(!ledger.activate(epoch,bases))return@withLock null
+            val stamp=since.toString()+"|"+bases.sortedWith(compareBy({it.ref.entity},{it.ref.id})).joinToString("|"){"${it.ref.entity}:${it.ref.id}:${it.seq}"}
+            AssistantBaselineSnapshot(device,epoch,since,bases.size,stamp)
+        }catch(e:CancellationException){throw e}
+        catch(_:Exception){null}
+    }
     suspend fun protectedPlanPreviews():List<OwnerProtectedOrdinaryLedgerProof.PlanConflictPreview> = busy.withLock{
         if(protectedCalendar==null||otherAccount())emptyList() else protectedOrdinary?.planPreviews().orEmpty()
     }
@@ -338,6 +382,7 @@ class SyncRepository(
     private suspend fun exchange(token: String): Boolean {
         _state.update { it.copy(running = true) }
         try {
+            if(protectedOrdinary?.let{it.activeEpoch()!=null&&!it.authorized(token)}==true)return fail(SyncProblem.FAILED,"PROTECTED_BINDING_RECONCILE")
             push(token)
             receive(token)
         } catch (e: CancellationException) {
@@ -351,16 +396,17 @@ class SyncRepository(
         } finally {
             _state.update { it.copy(running = false) }
         }
-        if(protectedOrdinary!=null){val conflicts=protectedOrdinary.conflictCount();_state.update{it.copy(protectedConflicts=conflicts)}}
+        if(protectedOrdinary?.activeEpoch()!=null){val conflicts=protectedOrdinary.conflictCount();_state.update{it.copy(protectedConflicts=conflicts)}}
         else if(protectedProof!=null&&db.syncDao().protectedPending()>0)return fail(SyncProblem.FAILED,"PROTECTED_PENDING")
         return done()
     }
 
     /** Вся очередь — пачками; убирается только то, что сервер принял, счёл старым или отклонил как данные клуба. */
     private suspend fun push(token: String) {
-        protectedOrdinary?.flush(token,device)
+        val multi=protectedOrdinary?.takeIf{it.activeEpoch()!=null}
+        multi?.flush(token,device)
         while (true) {
-            val batch = if(protectedProof==null&&protectedOrdinary==null)db.syncDao().next(SyncRules.PUSH_MAX) else db.syncDao().nextUnreserved(SyncRules.PUSH_MAX)
+            val batch = if(protectedProof==null&&multi==null)db.syncDao().next(SyncRules.PUSH_MAX) else db.syncDao().nextUnreserved(SyncRules.PUSH_MAX)
             if (batch.isEmpty()) return
             val changes = db.useReaderConnection { connection ->
                 connection.deferredTransaction { batch.map { change(this, it) } }
@@ -373,8 +419,8 @@ class SyncRepository(
                 if ((result as? JsonObject)?.string("status") in DONE_STATUSES) {
                     db.syncDao().sent(item.entity, item.rowId, item.updatedAt)
                     removed++
-                }else if((result as? JsonObject)?.string("status")=="protected_conflict"&&protectedOrdinary!=null){
-                    val captured=db.useWriterConnection{connection->connection.immediateTransaction{protectedOrdinary.unknownConflict(this,item.entity,item.rowId)}}
+                }else if((result as? JsonObject)?.string("status")=="protected_conflict"&&multi!=null){
+                    val captured=db.useWriterConnection{connection->connection.immediateTransaction{multi.unknownConflict(this,item.entity,item.rowId)}}
                     if(captured)deferred++
                 }
             }

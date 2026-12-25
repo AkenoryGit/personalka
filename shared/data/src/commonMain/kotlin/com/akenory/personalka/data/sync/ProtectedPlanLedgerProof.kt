@@ -135,11 +135,11 @@ class ProtectedPlanLedgerProof(
     }}
 
     /** Only after server confirmed release: exact canonical local row, no pending. New local edits keep shadow protected. */
-    internal suspend fun retire(id:String,epoch:String,seq:Long):Boolean=db.useWriterConnection{connection->connection.immediateTransaction{
+    internal suspend fun retire(id:String,epoch:String,seq:Long,retain:Boolean=false):Boolean=db.useWriterConnection{connection->connection.immediateTransaction{
         if(pending(id)!=null||SyncOutbox.pending(this,"training",id))return@immediateTransaction false
         val shadow=shadow(id)?:return@immediateTransaction true
         if(shadow.epoch!=epoch||shadow.seq!=seq||SyncOutbox.read(this,"training",id)!=shadow.row)return@immediateTransaction false
-        run("DELETE FROM sync_cas_shadow WHERE entity='training' AND rowId=? AND epoch=? AND seq=?",id,epoch,seq)
+        if(!retain)run("DELETE FROM sync_cas_shadow WHERE entity='training' AND rowId=? AND epoch=? AND seq=?",id,epoch,seq)
         true
     }}
 

@@ -9,6 +9,8 @@ import com.akenory.personalka.data.prefs.DevicePrefs
 import com.akenory.personalka.data.assistant.AssistantInstallationStore
 import com.akenory.personalka.data.assistant.StoredAssistantInstallation
 import com.akenory.personalka.data.sync.AssistantSyncSnapshot
+import com.akenory.personalka.data.sync.AssistantBaselineSnapshot
+import com.akenory.personalka.data.assistant.AssistantMobileCredential
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.akenory.personalka.domain.account.AccountRules
@@ -85,9 +87,10 @@ sealed interface AccountResult {
  * @param coachId id тренера в телефоне: регистрация отдаёт его серверу, синхронизация (2.9–2.10) найдёт данные по нему.
  * @param device имя телефона для списка устройств: «Samsung SM-F976B».
  */
-class AssistantWorkerAdmission internal constructor(val token:String,val binding:StoredAssistantInstallation,val device:String,val epoch:String,val kinds:Set<String>){
+class AssistantWorkerAdmission internal constructor(val token:String,val binding:StoredAssistantInstallation,val device:String,val epoch:String,val kinds:Set<String>,val multi:Boolean=false){
     override fun toString()="AssistantWorkerAdmission(redacted)"
 }
+data class AssistantCohortStatus(val state:String,val epoch:String?,val active:Int,val bound:Int,val ready:Int,val cursor:Long,val rows:Int)
 data class AssistantEnrollmentStatus(val pending: Boolean, val activeSessions: Int,val reviewed:Boolean=false,val state:String=if(reviewed)"reviewed" else if(pending)"pending" else "not_requested",val requestId:String?=null,val readySessions:Int?=null,val installationId:String?=null)
 
 class AccountRepository(
@@ -192,13 +195,51 @@ class AccountRepository(
             val record=store.currentForSession(origin,session)?.takeIf{it.bound}?:return@withLock null
             val reply=api.workerPermit(token,record,device)
             val epoch=reply.string("epoch")?.takeIf{it.matches(Regex("[A-Za-z0-9_-]{1,128}"))}?:return@withLock null
-            if(tokens.read()!=token||reply.keys!=setOf("epoch","installation_id","device_id","kinds")||
+            if(tokens.read()!=token||reply.keys!=(setOf("epoch","installation_id","device_id","kinds")+(if(reply.string("mode")=="multi")setOf("mode")else emptySet()))||
                 reply.string("installation_id")!=record.installation||reply.string("device_id")!=device)return@withLock null
             val raw=reply["kinds"]as? JsonArray?:return@withLock null
             val kinds=raw.mapNotNull{(it as? JsonPrimitive)?.takeIf{it.isString}?.content}.toSet()
             if(kinds.isEmpty()||kinds.size!=raw.size||!setOf("move","diary").containsAll(kinds))return@withLock null
-            AssistantWorkerAdmission(token,record,device,epoch,kinds)
+            AssistantWorkerAdmission(token,record,device,epoch,kinds,reply.string("mode")=="multi")
         }catch(e:AccountException){null}
+    }
+
+    private fun cohortStatus(reply:JsonObject):AssistantCohortStatus?{
+        if(reply.keys!=setOf("state","epoch","active","bound","ready","cursor","rows"))return null
+        val state=reply.string("state")?.takeIf{it in setOf("OFF","PREPARING","ACTIVE","PAUSED")}?:return null
+        fun n(k:String)=(reply[k]as? JsonPrimitive)?.takeUnless{it.isString}?.longOrNull?.takeIf{it>=0}
+        val active=n("active")?.takeIf{it<=Int.MAX_VALUE}?:return null
+        val bound=n("bound")?.takeIf{it<=active}?:return null
+        val ready=n("ready")?.takeIf{it<=bound}?:return null
+        val rows=n("rows")?.takeIf{it<=Int.MAX_VALUE}?:return null
+        val epoch=reply.string("epoch")
+        if(state!="OFF"&&(epoch==null||!epoch.startsWith("multi_")))return null
+        return AssistantCohortStatus(state,epoch,active.toInt(),bound.toInt(),ready.toInt(),n("cursor")?:return null,rows.toInt())
+    }
+    suspend fun assistantCohort(device:String,snapshot:AssistantBaselineSnapshot?=null):AssistantCohortStatus?=installationBusy.withLock{
+        val token=tokens.read()?:return@withLock null
+        val store=installationStore?:return@withLock null
+        try{
+            val session=exactSession(token)?:return@withLock null
+            val origin=api.bindingOrigin()?:return@withLock null
+            val record=store.currentForSession(origin,session)?.takeIf{it.bound}?:return@withLock null
+            val report=if(snapshot==null)null else{
+                if(snapshot.deviceId!=device)return@withLock null
+                val digest=store.baselineDigest(snapshot.stamp)?:return@withLock null
+                mapOf("epoch" to JsonPrimitive(snapshot.epoch),"cursor" to JsonPrimitive(snapshot.cursor),"digest" to JsonPrimitive(digest),
+                    "pending" to JsonPrimitive(0),"capability" to JsonPrimitive("protected_multi_v1"))
+            }
+            val result=cohortStatus(api.cohort(token,record,device,report))?:return@withLock null
+            if(tokens.read()!=token||snapshot!=null&&result.epoch!=snapshot.epoch)return@withLock null
+            result
+        }catch(e:AccountException){null}
+    }
+    /** Current exact bound installation, only for ordinary protected mobile CAS. No assistant browser grant. */
+    suspend fun assistantOrdinaryCredential(token:String,origin:String):AssistantMobileCredential?=installationBusy.withLock{
+        if(tokens.read()!=token||api.bindingOrigin()!=origin)return@withLock null
+        val session=_account.value?.sessions?.singleOrNull{it.current}?.id?:return@withLock null
+        val r=installationStore?.currentForSession(origin,session)?.takeIf{it.bound}?:return@withLock null
+        AssistantMobileCredential(r.installation,r.secret)
     }
 
     fun hasAssistantInstallation():Boolean=installationStore?.hasRecord()==true

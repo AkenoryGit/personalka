@@ -7,6 +7,7 @@ import androidx.room3.withWriteTransaction
 import com.akenory.personalka.data.calendar.CalendarRepository
 import com.akenory.personalka.data.account.serverCall
 import com.akenory.personalka.data.assistant.AssistantMobileCredential
+import com.akenory.personalka.data.assistant.assistantOrigin
 import com.akenory.personalka.data.db.PersonalkaDatabase
 import com.akenory.personalka.domain.Ids
 import com.akenory.personalka.domain.assistant.DiaryRowRef
@@ -21,7 +22,7 @@ import kotlinx.serialization.json.*
  * before local edits; same Room outbox/trigger ledger protects first base and immutable operation. No automatic rebase. */
 class OwnerProtectedOrdinaryLedgerProof(
     private val db:PersonalkaDatabase,private val api:SyncApi,private val secure:HttpClient,private val url:suspend ()->String,
-    private val credential:suspend ()->AssistantMobileCredential?,private val clock:()->Long,
+    private val credential:suspend (String,String)->AssistantMobileCredential?,private val clock:()->Long,
 ){
     private val entities=setOf("training","participation","client")
     private data class Shadow(val epoch:String,val seq:Long,val row:JsonObject)
@@ -39,7 +40,12 @@ class OwnerProtectedOrdinaryLedgerProof(
     private fun JsonObject.text(k:String)=(this[k]as? JsonPrimitive)?.takeIf{it.isString}?.contentOrNull
     private fun parse(s:String)=Json.parseToJsonElement(s).jsonObject
     private fun eligible(ref:DiaryRowRef,row:JsonObject)=ref.entity in entities&&row.text("id")==ref.id&&row.text("scope")!="CLUB"&&row["deletedAt"] in listOf(null,JsonNull)
-    private suspend fun PooledConnection.mode()=one("SELECT epoch FROM sync_cas_mode WHERE id='owner'"){it.getText(0)}
+    private suspend fun PooledConnection.mode()=one("SELECT epoch FROM sync_cas_mode WHERE id='owner'"){it.getText(0)}?.takeIf{it.startsWith("multi_")}
+    suspend fun activeEpoch():String?=db.useWriterConnection{connection->connection.immediateTransaction{mode()}}
+    suspend fun authorized(token:String):Boolean{
+        val origin=assistantOrigin(url())?:return false
+        return credential(token,origin)!=null
+    }
     private suspend fun PooledConnection.shadow(ref:DiaryRowRef)=one("SELECT epoch,seq,canonicalJson FROM sync_cas_shadow WHERE entity=? AND rowId=?",ref.entity,ref.id){Shadow(it.getText(0),it.getLong(1),parse(it.getText(2)))}
     private suspend fun PooledConnection.pending(ref:DiaryRowRef)=one("SELECT epoch,baseSeq,baseJson,operationId,requestJson,state FROM sync_cas_pending WHERE entity=? AND rowId=?",ref.entity,ref.id){
         fun str(i:Int)=if(it.getColumnType(i)==androidx.sqlite.SQLITE_DATA_NULL)null else it.getText(i)
@@ -47,11 +53,13 @@ class OwnerProtectedOrdinaryLedgerProof(
     }
     /** Explicit clean full baseline from actual ordinary pull. Existing pending/unknown bases are never adopted or wiped. */
     suspend fun activate(epoch:String,bases:List<DiaryCanonicalBase>):Boolean=db.useWriterConnection{connection->connection.immediateTransaction{
-        if(epoch.isBlank()||bases.isEmpty()||bases.map{it.ref}.toSet().size!=bases.size||mode()!=null||
+        val existing=one("SELECT epoch FROM sync_cas_mode WHERE id='owner'"){it.getText(0)}
+        if(!epoch.startsWith("multi_")||bases.map{it.ref}.toSet().size!=bases.size||(existing!=null&&existing!=epoch)||
             one("SELECT count(*) FROM sync_outbox"){it.getLong(0)}!=0L||
             one("SELECT count(*) FROM sync_cas_pending"){it.getLong(0)}!=0L||
             bases.any{it.seq<=0||!eligible(it.ref,it.row)||SyncOutbox.read(this,it.ref.entity,it.ref.id)!=it.row})return@immediateTransaction false
-        run("INSERT INTO sync_cas_mode(id,epoch) VALUES('owner',?)",epoch)
+        for(b in bases){val old=shadow(b.ref);if(old!=null&&(old.epoch!=epoch||old.seq>b.seq||(old.seq==b.seq&&old.row!=b.row)))return@immediateTransaction false}
+        if(existing==null)run("INSERT INTO sync_cas_mode(id,epoch) VALUES('owner',?)",epoch)
         for(b in bases)updateShadow(b.ref,epoch,b.seq,b.row)
         for(entity in entities)for((event,key) in listOf("INSERT" to "NEW.id","UPDATE" to "NEW.id","DELETE" to "OLD.id")){
             run("""CREATE TRIGGER IF NOT EXISTS proof_cas_${entity}_${event.lowercase()} AFTER $event ON $entity BEGIN
@@ -100,13 +108,14 @@ class OwnerProtectedOrdinaryLedgerProof(
         put("updated_at",requireNotNull(i.snapshot.n("updatedAt")));put("deleted_at",i.snapshot["deletedAt"]?:JsonNull);put("data",if(i.snapshot["__hardDelete"]==JsonPrimitive(true))JsonObject(emptyMap())else i.snapshot)
     }
     private suspend fun cas(token:String,device:String,i:Intent):JsonObject{
-        val key=credential()?:error("protected ordinary installation unavailable")
+        val origin=assistantOrigin(url())?:error("protected ordinary origin unavailable")
+        val key=credential(token,origin)?:error("protected ordinary installation unavailable")
         val body=buildJsonObject{
             put("schema_version",SyncRules.SCHEMA_VERSION);put("device_id",device);put("capability","protected_ordinary_cas_v1")
             put("epoch",i.pending.epoch);put("operation_id",i.op);put("entity",i.pending.ref.entity);put("id",i.pending.ref.id)
             put("base_seq",requireNotNull(i.pending.seq));put("version",requireNotNull(i.snapshot.n("version")));put("updated_at",requireNotNull(i.snapshot.n("updatedAt")));put("data",i.snapshot)
         }
-        return serverCall{secure.post(url().trimEnd('/')+"/api/v1/sync/protected-cas-proof/write"){
+        return serverCall{secure.post(origin+"/api/v1/sync/protected-cas-proof/write"){
             bearerAuth(token);header("X-Personalka-Installation",key.installation);header("X-Personalka-Installation-Secret",key.secret)
             setBody(TextContent(body.toString(),ContentType.Application.Json))
         }}
@@ -114,6 +123,8 @@ class OwnerProtectedOrdinaryLedgerProof(
     /** Existing ordinary push first, so unprotected owner rows retain original LWW. Protected result never clears pending.
      * Exact immutable snapshot then attempts CAS. Other pending rows continue even when one is in conflict. */
     internal suspend fun flush(token:String,device:String){
+        if(activeEpoch()==null)return
+        if(!authorized(token))error("protected ordinary binding unavailable")
         repeat(100){
             when(val work=prepare()){
                 Prepared.Empty->return

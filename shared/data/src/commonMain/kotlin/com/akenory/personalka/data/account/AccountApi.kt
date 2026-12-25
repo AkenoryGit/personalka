@@ -93,6 +93,15 @@ class AccountApi(private val client: HttpClient,private val assistantClient:Http
         }}
     }
 
+    suspend fun cohort(token:String,record:StoredAssistantInstallation,device:String,report:Map<String,JsonPrimitive>?=null):JsonObject{
+        val secure=bindingClient(record)
+        val body=JsonObject(mapOf("request_id" to JsonPrimitive(record.requestId),"device_id" to JsonPrimitive(device))+(report?:emptyMap()))
+        val action=if(report==null)"status"else "report"
+        return call{secure.post(record.origin+"/api/v1/assistant-enrollment-proof/cohort/"+action){
+            bearerAuth(token);header("X-Personalka-Installation",record.installation);header("X-Personalka-Installation-Secret",record.secret)
+            setBody(TextContent(body.toString(),ContentType.Application.Json))
+        }}
+    }
     suspend fun workerPermit(token:String,record:StoredAssistantInstallation,device:String):JsonObject{
         val secure=bindingClient(record)
         val body=JsonObject(mapOf("request_id" to JsonPrimitive(record.requestId),"device_id" to JsonPrimitive(device)))

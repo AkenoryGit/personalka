@@ -62,7 +62,7 @@ object IosApp {
     val account: AccountRepository by lazy {
         iosAccount(prefs, coachId = { settings.coach.first()?.id }, serverUrl = { settings.coach.first()?.serverUrl })
     }
-    val sync: SyncRepository by lazy { iosSync(database, prefs, owner = { account.account.value?.email }) { settings.coach.first()?.serverUrl } }
+    val sync: SyncRepository by lazy { iosSync(database, prefs, owner = { account.account.value?.email },assistantAccount=account,assistantCalendar=calendar) { settings.coach.first()?.serverUrl } }
     val syncRunner: SyncRunner by lazy { SyncRunner(sync) }
     val assistantWorker by lazy { iosAssistantWorker(account,database,calendar,sync) }
     val cabinets: CabinetRepository by lazy { iosCabinets(database) { settings.coach.first()?.serverUrl } }

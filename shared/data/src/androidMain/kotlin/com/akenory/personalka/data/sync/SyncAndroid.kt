@@ -20,12 +20,16 @@ fun androidSync(
     database: PersonalkaDatabase,
     prefs: DevicePrefs,
     owner: () -> String?,
+    assistantAccount:AccountRepository?=null,
+    assistantCalendar:CalendarRepository?=null,
     serverUrl: suspend () -> String?,
 ): SyncRepository {
     val url:suspend ()->String={serverUrl()?.takeIf{it.isNotBlank()}?:AccountApi.DEFAULT_URL}
     val ledger=ProtectedPlanLedgerProof(database,serverClient(redirects=false),canonicalClockProof=true,url=url)
     val api=SyncApi(serverClient(),{ledger.armedEpoch()?.let{epoch->prefs.string(SyncRepository.DEVICE)?.let{ProtectedSyncHeaders(it,epoch)}}},url)
-    return SyncRepository(database, api, KeystoreTokens(context), prefs, owner, protectedProof=ledger, clock = System::currentTimeMillis)
+    val ordinary=assistantAccount?.let{a->OwnerProtectedOrdinaryLedgerProof(database,api,serverClient(redirects=false),url,
+        {token,origin->a.assistantOrdinaryCredential(token,origin)},System::currentTimeMillis)}
+    return SyncRepository(database, api, KeystoreTokens(context), prefs, owner, protectedProof=ledger, protectedOrdinary=ordinary,protectedCalendar=assistantCalendar, clock = System::currentTimeMillis)
 }
 
 /** Foreground worker only; without an exact bound vault and server admission, no execution. */

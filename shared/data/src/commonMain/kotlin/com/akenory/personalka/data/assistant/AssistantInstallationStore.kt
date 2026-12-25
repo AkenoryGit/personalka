@@ -57,6 +57,7 @@ class AssistantInstallationStore(private val vault:InstallationVault) {
         StoredAssistantInstallation(string("origin"),session,string("request_id"),string("installation"),string("secret"),bound).takeIf(::valid)
     }.getOrNull()
     fun hasRecord():Boolean=runCatching{vault.hasRecord()}.getOrDefault(true)
+    fun baselineDigest(stamp:String):String?=runCatching{vault.fingerprint(stamp)}.getOrNull()?.takeIf{digest.matches(it)}
     private fun read():StoredAssistantInstallation?=runCatching{vault.read()?.let(::decode)}.getOrNull()
     fun current(origin:String,session:Long,requestId:String):StoredAssistantInstallation? =
         read()?.takeIf{it.origin==assistantOrigin(origin)&&it.sessionId==session&&it.requestId==requestId}
