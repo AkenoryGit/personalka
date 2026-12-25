@@ -41,6 +41,7 @@ internal fun AssistantEnrollmentSection(account: AccountRepository, sync: SyncRe
         else->if(shown.reviewed) "Запрос опознан владельцем. Изменения через помощника выключены." else if(shown.pending) "Запрос ожидает проверки. Изменения через помощника выключены." else
             "Это устройство не подключено к изменениям через помощника."
     }
+    shown.requestId?.let{Text("Код устройства: "+it.take(8),color=PersonalkaTheme.colors.textMuted,modifier=Modifier.testTag("assistant-device-review-code"))}
     Text(message,color=PersonalkaTheme.colors.text,style=MaterialTheme.typography.bodyMedium,modifier=Modifier.testTag("assistant-enrollment-status"))
     Text("Действующих входов: ${shown.activeSessions}. Ожидают отправки: $pendingRows. Проверка других устройств обязательна.",
         color=PersonalkaTheme.colors.textMuted,style=MaterialTheme.typography.bodySmall)

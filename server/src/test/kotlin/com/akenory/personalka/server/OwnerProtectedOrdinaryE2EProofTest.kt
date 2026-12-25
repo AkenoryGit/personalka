@@ -6,6 +6,11 @@ import com.akenory.personalka.data.account.AccountRepository
 import com.akenory.personalka.data.assistant.AssistantInstallationStore
 import com.akenory.personalka.data.assistant.InstallationVault
 import com.akenory.personalka.data.assistant.AssistantMobileCredential
+import com.akenory.personalka.data.assistant.AssistantWorkerLifecycle
+import io.ktor.client.request.*
+import io.ktor.client.request.forms.submitForm
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.*
 import com.akenory.personalka.data.calendar.CalendarRepository
 import com.akenory.personalka.data.clients.ClientRepository
 import com.akenory.personalka.data.db.personalkaDatabase
@@ -47,7 +52,14 @@ class OwnerProtectedOrdinaryE2EProofTest{
         val access=requireNotNull(AssistantAccess.fromEnv("assistant.example.test",mapOf("TRENER_ASSISTANT_ENABLED" to "true","TRENER_ASSISTANT_COACH_ID" to owner,"TRENER_ASSISTANT_MODE" to "durable_otp")))
         val enrollment=AssistantEnrollmentRequestProof(owner,bindingEnabled=true,workerEnabled=true,cohortEnabled=true)
         val binding=assertNotNull(enrollment.binding);val cohort=assertNotNull(enrollment.cohort)
-        database.tx{c->val grants=AssistantGrants(access,{now});assertTrue(grants.save(c,auth.accounts,0,true,true));c.update("UPDATE assistant_grant SET schedule_move_write=true,revision=revision+1 WHERE coach_id=?",owner)}
+        val grants=AssistantGrants(access,{now})
+        val (cookie,csrf)=database.tx{c->
+            assertTrue(grants.save(c,auth.accounts,0,true,true))
+            c.update("UPDATE assistant_grant SET schedule_move_write=true,diary_read=true,diary_create=true,revision=revision+1 WHERE coach_id=?",owner)
+            val rev=assertNotNull(c.queryOne("SELECT revision FROM assistant_grant WHERE coach_id=?",owner){it.getLong(1)})
+            val key=assertNotNull(grants.open(c,auth.accounts,"a@example.test",rev))
+            "assistant_device="+key to assertNotNull(grants.csrf(c,auth.accounts,key))
+        }
         val lease=AssistantInstallationLeaseProof(owner)
         val registry=OwnerProtectedCasProof(owner,lease){now}
         class Vault:InstallationVault{
@@ -60,7 +72,9 @@ class OwnerProtectedOrdinaryE2EProofTest{
             override fun newSecret()=Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also{SecureRandom().nextBytes(it)})
             override fun fingerprint(secret:String)=MessageDigest.getInstance("SHA-256").digest(secret.toByteArray()).joinToString(""){(it.toInt()and 255).toString(16).padStart(2,'0')}
         }
-        application{trener(database,auth=auth,sync=Sync{now},assistant=access,assistantEnrollmentProof=enrollment,protectedCasProof=registry)}
+        application{trener(database,auth=auth,sync=Sync{now},assistant=access,assistantEnrollmentProof=enrollment,protectedCasProof=registry,
+            assistantTypedMove=AssistantTypedMoveStage(0,"","",canonicalClockProof=true,lease=lease,runtimePriming=true,cohort=cohort,registry=registry),
+            assistantDiaryWire=AssistantDiaryWireStage(0,"","",canonicalClockProof=true,lease=lease,runtimePriming=true,cohort=cohort,registry=registry))}
         val client=createClient{followRedirects=false}
         val api=SyncApi(client){"https://localhost"}
         val file1=File.createTempFile("personalka-protected-one",".db").also{it.delete()}
@@ -78,12 +92,19 @@ class OwnerProtectedOrdinaryE2EProofTest{
         try{
             val settings=SettingsRepository(db1){clock1}
             settings.completeFirstRun(CoachName("Fixture","Coach"),ReferenceRules.defaultPlaces,ReferenceRules.defaultTypes)
-            val kid=ClientRepository(db1){clock1++}.create(ClientDraft("Fixture","Client"))
+            val clients=ClientRepository(db1){clock1++}
+            val kid=clients.create(ClientDraft("Fixture","Client"))
+            val moveKid=clients.create(ClientDraft("Fixture","Move"))
+            val diaryKid=clients.create(ClientDraft("Fixture","Diary"))
             val pt=settings.types.first().single{it.shortName=="ПТ"}.id
             val place=settings.places.first().single{it.shortName=="ББ"}.id
             val cal1=CalendarRepository(db1){clock1};var cal2=CalendarRepository(db2){clock2}
             clock1+=1000
             val id=assertNotNull(assertIs<SaveResult.Saved>(cal1.forms.create(TrainingDraft(LocalDateTime(2026,12,26,16,0),pt,listOf(kid),null,place,50))).createdId)
+            val moveId=assertNotNull(assertIs<SaveResult.Saved>(cal1.forms.create(TrainingDraft(LocalDateTime(2026,12,26,18,0),pt,listOf(moveKid),null,place,50))).createdId)
+            val diaryId=assertNotNull(assertIs<SaveResult.Saved>(cal1.forms.create(TrainingDraft(LocalDateTime(2026,12,26,13,0),pt,listOf(diaryKid),null,place,50))).createdId)
+            val nextId=assertNotNull(assertIs<SaveResult.Saved>(cal1.forms.create(TrainingDraft(LocalDateTime(2026,12,27,13,0),pt,listOf(diaryKid),null,place,50))).createdId)
+            cal1.reminders.saveDiary(true);cal1.cards.closeEnded()
             val ref=DiaryRowRef("training",id)
             now=clock1+1000;clock2=now
             assertTrue(sync1.connect());assertEquals(Attach.Done,sync2.attach())
@@ -160,6 +181,67 @@ class OwnerProtectedOrdinaryE2EProofTest{
             assertTrue(sync2.confirmProtectedPlan(confirmed))
             assertTrue(sync2.sync());assertEquals(0,db2.syncDao().pending());assertEquals(0,sync2.state.value.protectedConflicts)
             assertTrue(sync1.sync());assertEquals("Offline second same clock",db1.trainingDao().training(id)?.plan)
+
+            // Real dynamic assistant cohort: A2 begins offline edit before move reservation; A1 selected worker executes.
+            cal2.diaries.savePlan(moveId,"A2 offline plan before assistant move")
+            val localMove2=assertNotNull(db2.trainingDao().training(moveId))
+            val origin="https://assistant.example.test"
+            fun hidden(name:String,html:String)=assertNotNull(Regex("""name="$name" value="([^"]+)"""").find(html)).groupValues[1]
+            suspend fun form(route:String,fields:Map<String,String>)=client.submitForm(route,parameters{fields.forEach{(k,v)->append(k,v)}}){
+                header(HttpHeaders.Cookie,cookie);header("Origin",origin)
+            }
+            val moveRoot="/assistant/move-write-proof"
+            val movePreview=form(moveRoot+"/preview",mapOf("csrf" to csrf,"training" to moveId,"new_start" to "2026-12-26T19:00"))
+            assertEquals(HttpStatusCode.OK,movePreview.status)
+            val moveHtml=movePreview.bodyAsText()
+            val moveCommand=hidden("command",moveHtml)
+            assertEquals(HttpStatusCode.OK,form(moveRoot+"/confirm",mapOf("csrf" to csrf,"command" to moveCommand,"preview" to hidden("preview",moveHtml))).status)
+            fun worker()=AssistantWorkerLifecycle(accounts[0],db1,cal1,sync1,
+                ProtectedPlanLedgerProof(db1,client,canonicalClockProof=true){"https://localhost"},ProtectedDiaryLedgerProof(db1,true),client){clock1}
+            assertEquals(AssistantWorkerLifecycle.State.ACKNOWLEDGED,worker().runOnce())
+            assertEquals(LocalDateTime(2026,12,26,19,0),db1.trainingDao().training(moveId)?.start)
+            assertEquals("ACKNOWLEDGED",database.tx{c->c.queryOne("SELECT state FROM assistant_move_write_intent WHERE coach_id=? AND command_id=?",owner,moveCommand){it.getString(1)}})
+            assertTrue(sync2.sync());assertEquals(1,sync2.state.value.protectedConflicts)
+            assertEquals(localMove2,db2.trainingDao().training(moveId))
+            val moveConflict=assertNotNull(ledger2.conflict(DiaryRowRef("training",moveId)))
+            assertEquals("A2 offline plan before assistant move",moveConflict.local?.get("plan")?.jsonPrimitive?.content)
+            assertEquals("2026-12-26T19:00",moveConflict.server?.get("start")?.jsonPrimitive?.content)
+            assertEquals(epoch,database.tx{registry.protectedEpoch(it,owner,"training",moveId)})
+            // Different linked diary dependencies still complete while A2 retains the unrelated protected move conflict.
+            val diaryRoot="/assistant/diary-proof"
+            val select=form(diaryRoot+"/select",mapOf("csrf" to csrf,"client_name" to "Fixture Diary","day" to "2026-12-26"))
+            assertEquals(HttpStatusCode.OK,select.status)
+            val diaryPreview=form(diaryRoot+"/preview",mapOf("csrf" to csrf,"selection" to hidden("selection",select.bodyAsText()),"chosen" to "$diaryId:$diaryKid",
+                "fact" to "Cohort diary fact","behavior" to "Cohort diary behavior","next_plan" to "Cohort next plan"))
+            assertEquals(HttpStatusCode.OK,diaryPreview.status)
+            val diaryHtml=diaryPreview.bodyAsText();val diaryCommand=hidden("command",diaryHtml)
+            assertEquals(HttpStatusCode.OK,form(diaryRoot+"/confirm",mapOf("csrf" to csrf,"command" to diaryCommand,"preview" to hidden("preview",diaryHtml))).status)
+            assertEquals(AssistantWorkerLifecycle.State.ACKNOWLEDGED,worker().runOnce())
+            assertEquals("ACKNOWLEDGED",database.tx{c->c.queryOne("SELECT state FROM assistant_diary_wire_proof_intent WHERE coach_id=? AND command_id=?",owner,diaryCommand){it.getString(1)}})
+            assertTrue(sync2.sync());assertEquals(1,sync2.state.value.protectedConflicts)
+            assertEquals("Cohort diary fact",db2.trainingDao().training(diaryId)?.fact)
+            assertEquals("Cohort diary behavior",db2.trainingDao().participationsOf(diaryId).single().behavior)
+            assertEquals("Cohort next plan",db2.trainingDao().training(nextId)?.plan)
+            assertEquals(localMove2,db2.trainingDao().training(moveId))
+            assertEquals(0,database.tx{c->c.queryOne("SELECT count(*) FROM owner_sync_reserved_row WHERE coach_id=?",owner){it.getInt(1)}})
+            assertEquals(0,database.tx{c->c.queryOne("SELECT count(*) FROM assistant_execution_lease_proof WHERE coach_id=? AND NOT acknowledged",owner){it.getInt(1)}})
+            // Closed command retains passive base and registry: selected phone ordinary local edit is exact CAS again.
+            cal1.diaries.savePlan(moveId,"A1 after acknowledged move");assertTrue(sync1.sync())
+            assertEquals("A1 after acknowledged move",db1.trainingDao().training(moveId)?.plan)
+            assertTrue(sync2.sync());assertEquals("A1 after acknowledged move",ledger2.conflict(DiaryRowRef("training",moveId))?.server?.get("plan")?.jsonPrimitive?.content)
+            val chosenPlan=sync2.protectedPlanPreviews().single{it.trainingId==moveId}
+            assertEquals("A2 offline plan before assistant move",chosenPlan.localPlan)
+            assertTrue(sync2.confirmProtectedPlan(chosenPlan));assertTrue(sync2.sync())
+            assertEquals(0,db2.syncDao().pending());assertTrue(sync1.sync())
+            assertEquals("A2 offline plan before assistant move",db1.trainingDao().training(moveId)?.plan)
+            assertEquals(LocalDateTime(2026,12,26,19,0),db1.trainingDao().training(moveId)?.start)
+            val legacy=database.tx{c->auth.accounts.openSession(c,owner,"Fixture unknown old device")}
+            assertEquals(HttpStatusCode.Forbidden,client.get(moveRoot){header(HttpHeaders.Cookie,cookie)}.status)
+            fun oldChange(id:String)=buildJsonObject{put("entity","training");put("id",id);put("version",99);put("updated_at",now+1000);put("deleted_at",JsonNull);put("data",buildJsonObject{put("id",id);put("comment","synthetic legacy")})}
+            val legacyResults=api.push(legacy,SyncRules.SCHEMA_VERSION-1,"legacy-A3",listOf(oldChange(moveId),oldChange("legacy-unrelated")))["results"]!!.jsonArray
+            assertEquals("protected_conflict",legacyResults[0].jsonObject["status"]!!.jsonPrimitive.content)
+            assertEquals("accepted",legacyResults[1].jsonObject["status"]!!.jsonPrimitive.content)
+            assertEquals("A2 offline plan before assistant move",database.tx{c->c.queryOne("SELECT data->>'plan' FROM sync_row WHERE owner=? AND entity='training' AND id=?",owner,moveId){it.getString(1)}})
         }finally{
             db1.close();db2.close()
             for(file in listOf(file1,file2))listOf("","-wal","-shm","-journal").forEach{File(file.absolutePath+it).delete()}

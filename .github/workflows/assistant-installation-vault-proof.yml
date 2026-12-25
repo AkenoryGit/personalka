@@ -10,6 +10,7 @@ on:
       - 'shared/data/src/**/sync/*Sync*.kt'
       - 'shared/data/src/commonMain/kotlin/com/akenory/personalka/data/assistant/AssistantWorkerLifecycle.kt'
       - 'shared/ui/src/iosMain/**'
+      - 'shared/ui/src/commonMain/kotlin/com/akenory/personalka/ui/settings/AssistantEnrollmentSection.kt'
       - 'androidApp/src/main/kotlin/**/MainActivity.kt'
       - 'shared/data/src/commonMain/kotlin/com/akenory/personalka/data/assistant/AssistantInstallationStore.kt'
       - 'shared/data/src/commonTest/kotlin/com/akenory/personalka/data/assistant/AssistantInstallationStoreTest.kt'

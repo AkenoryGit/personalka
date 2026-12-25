@@ -7,6 +7,7 @@ import java.util.UUID
 /** Explicit synthetic prepare -> durable local base report -> owner approval. No blanket ordinary sync fence.
  * Unknown/old/new sessions deny new assistant commands; ordinary registry remains safe. Pause never deletes a receipt/lock. */
 class OwnerProtectedCohortProof internal constructor(private val owner:String,private val binding:AssistantInstallationBindingProof,private val lease:AssistantInstallationLeaseProof){
+    data class Selection(val epoch:String,val session:Long,val installation:String,val device:String)
     data class Status(val state:String,val epoch:String?,val active:Int,val bound:Int,val ready:Int,val snapshot:String?,val cursor:Long,val rows:Int,val selectedRequest:String?)
     private data class Bound(val session:Long,val request:String,val installation:String,val device:String)
     private data class Cohort(val epoch:String,val state:String,val session:Long,val installation:String,val device:String)
@@ -106,13 +107,14 @@ class OwnerProtectedCohortProof internal constructor(private val owner:String,pr
         return live.isNotEmpty()&&all.size==live.size&&all.all{b->reports.any{ownedReport(it,b,cohort.epoch)}}
     }
     /** Unknown session pauses NEW commands by failing admission, without closing it or touching ordinary records. */
-    fun commandEpoch(c:Connection,session:Long,device:String,installation:String?=null):String?{
+    fun selection(c:Connection):Selection?{
         val cohort=cohort(c)?:return null
-        if(cohort.state!="ACTIVE"||cohort.session!=session||cohort.device!=device||
-            (installation!=null&&cohort.installation!=installation)||!allCovered(c,cohort)||!bound(c).any{it.session==cohort.session&&it.installation==cohort.installation&&it.device==cohort.device})return null
+        if(cohort.state!="ACTIVE"||!allCovered(c,cohort)||!bound(c).any{it.session==cohort.session&&it.installation==cohort.installation&&it.device==cohort.device})return null
         if(c.queryOne("SELECT epoch FROM owner_sync_fence WHERE coach_id=?",owner){it.getString(1)}!=cohort.epoch)return null
-        return cohort.epoch
+        return Selection(cohort.epoch,cohort.session,cohort.installation,cohort.device)
     }
+    fun commandEpoch(c:Connection,session:Long,device:String,installation:String?=null):String?=
+        selection(c)?.takeIf{it.session==session&&it.device==device&&(installation==null||it.installation==installation)}?.epoch
     fun workerPermit(c:Connection,coach:Coach,session:Long,request:String,device:String,credential:AssistantInstallationLeaseProof.Credential):String?{
         lock(c)
         if(!authorized(c,coach,session,credential,request,device))return null

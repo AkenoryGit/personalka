@@ -5,6 +5,10 @@ on:
     paths:
       - '.github/workflows/assistant-runtime-android-online-proof.yml'
       - '.github/scripts/assistant-runtime-*'
+      - 'server/src/main/kotlin/com/akenory/personalka/server/AssistantTypedMoveProof.kt'
+      - 'server/src/main/kotlin/com/akenory/personalka/server/AssistantDiaryWireProof.kt'
+      - 'server/src/main/kotlin/com/akenory/personalka/server/OwnerProtectedCohortProof.kt'
+      - 'shared/data/src/commonMain/kotlin/com/akenory/personalka/data/assistant/AssistantWorkerLifecycle.kt'
       - 'server/src/test/kotlin/com/akenory/personalka/server/AssistantRuntimeAndroidFixture.kt'
       - 'androidApp/src/androidTest/java/com/akenory/personalka/android/AssistantRuntimeOnlineInstrumentedTest.kt'
 permissions:

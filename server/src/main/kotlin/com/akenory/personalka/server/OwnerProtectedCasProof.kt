@@ -15,14 +15,18 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
     fun applies(coach:Coach)=coach.id==owner
     fun protectedEpoch(c:Connection,coachId:String,entity:String,rowId:String):String?=
         if(coachId!=owner)null else c.queryOne("SELECT epoch FROM owner_protected_row_proof WHERE coach_id=? AND entity=? AND row_id=?",owner,entity,rowId){it.getString(1)}
-    fun mark(c:Connection,entity:String,rowId:String,expectedSeq:Long,epoch:String):Boolean{
+    fun canMark(c:Connection,entity:String,rowId:String,expectedSeq:Long,epoch:String):Boolean{
         if(entity !in entities||!id.matches(rowId)||!epochPattern.matches(epoch)||expectedSeq<=0)return false
         lock(c)
         val actual=current(c,entity,rowId)?:return false
         if(actual.seq!=expectedSeq||actual.data.text("id")!=rowId||actual.data.text("scope")=="CLUB"||
             actual.data.n("version")!=actual.version||actual.data.n("updatedAt")!=actual.updated)return false
         val old=protectedEpoch(c,owner,entity,rowId)
-        if(old!=null)return old==epoch
+        return old==null||old==epoch
+    }
+    fun mark(c:Connection,entity:String,rowId:String,expectedSeq:Long,epoch:String):Boolean{
+        if(!canMark(c,entity,rowId,expectedSeq,epoch))return false
+        if(protectedEpoch(c,owner,entity,rowId)!=null)return true
         return c.update("INSERT INTO owner_protected_row_proof(coach_id,entity,row_id,epoch,initial_seq) VALUES (?,?,?,?,?)",owner,entity,rowId,epoch,expectedSeq)==1
     }
     fun hasRows(c:Connection,coachId:String):Boolean=coachId==owner&&c.queryOne("SELECT 1 FROM owner_protected_row_proof WHERE coach_id=? LIMIT 1",owner){true}==true

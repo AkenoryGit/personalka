@@ -210,7 +210,7 @@ object AdminHtml {
         if(roster!=null)p("mut"){+"Готовность подтверждена: ${roster.ready} из ${roster.active} действующих входов. Если устройство неизвестно или есть несинхронизированные данные, подключение отложено."}
         if(requests.isEmpty())p("mut"){+"Нет ожидающих запросов."}
         for(r in requests){
-            p{+r.deviceName;+" · ";+r.requestedAt.club().toString()}
+            p{+r.deviceName;+" · ";+r.requestedAt.club().toString();+" · код ";+r.requestId.take(8)}
             if(r.reviewedAt!=null)p("mut"){+when(r.bindingState){
                 "reported"->"Устройство сообщило о готовности; запись выключена."
                 "approved"->"Привязка одобрена; завершите на устройстве. Запись выключена."
@@ -250,7 +250,7 @@ object AdminHtml {
                     form(action=endpoint,method=FormMethod.post,classes="frm"){
                         csrf(page.session.csrf);input(InputType.hidden,name="action"){value="prepare"};input(InputType.hidden,name="request_id"){value=r.requestId}
                         input(InputType.hidden,name="snapshot"){value=requireNotNull(page.assistantBindingRoster?.snapshot)}
-                        p("mut"){+"Выбор исполнителя проверенных команд: ${r.deviceName}. Сначала подготовка всех устройств, без прав записи."}
+                        p("mut"){+"Выбор исполнителя проверенных команд: ${r.deviceName}, код ${r.requestId.take(8)}. Сначала подготовка всех устройств, без прав записи."}
                         button(type=ButtonType.submit,classes="btn"){+"Подготовить совместную работу"}
                     }
             }
