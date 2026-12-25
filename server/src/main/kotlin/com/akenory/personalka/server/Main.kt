@@ -27,6 +27,7 @@ fun Application.trener(
     limit: RateLimit = RateLimit(now = sync.now),
     server: ServerState = ServerState(version, null),
     assistant: AssistantAccess? = null,
+    assistantValidation: AssistantMoveValidationStage? = null,
 ) {
     install(CallLogging) {
         // Токен кабинета в журнал не попадает (6.2): ссылка — как пароль.
@@ -41,7 +42,11 @@ fun Application.trener(
         cabinets(database, auth, cabinets, limit)
         admin(database, auth)
         adminSite(database, auth, limit, server, cabinets, assistant)
-        assistant?.let { assistantSite(database, auth, it, sync.now) }
+        assistant?.let {
+            assistantSite(database, auth, it, sync.now)
+            if (assistantValidation != null && it.mode == AssistantMode.DURABLE_OTP)
+                assistantMoveValidation(database, auth, it, sync.now, assistantValidation)
+        }
     }
 }
 

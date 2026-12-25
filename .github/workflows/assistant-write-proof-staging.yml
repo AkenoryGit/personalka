@@ -101,7 +101,7 @@ jobs:
             setsid ./gradlew --no-daemon :server:assistantGrantBrowserFixture --console=plain > "$RUNNER_TEMP/assistant-grant-server.log" 2>&1 &
             server_pid=$!
             for i in {1..120}; do if curl --fail --silent http://127.0.0.1:8090/health >/dev/null; then break; fi; sleep 1; done
-            curl --fail --silent http://127.0.0.1:8090/health | grep -qx 'схема 10'
+            curl --fail --silent http://127.0.0.1:8090/health | grep -qx 'схема 11'
           }
           start_fixture
           sed -n '/^WITH fixture/,$p' .github/scripts/assistant-fixture.sql | psql --set ON_ERROR_STOP=1
@@ -117,15 +117,15 @@ jobs:
           # The self-signed certificate is trusted only inside the Playwright fixture context.
           node "$RUNNER_TEMP/assistant-browser/assistant-grant-browser.mjs" pair
           stop_server
-          # Actual previous binary with schema 10 and same nonproduction configuration; unknown mode must be closed.
+          # Actual previous binary with schema 11 and same nonproduction configuration; unknown mode must be closed.
           setsid java -jar "$RUNNER_TEMP/assistant-previous/server/build/libs/personalka-server.jar" > "$RUNNER_TEMP/assistant-previous.log" 2>&1 &
           server_pid=$!
           for i in {1..90}; do if curl --fail --silent http://127.0.0.1:8090/health >/dev/null; then break; fi; sleep 1; done
           old_health="$(curl --fail --silent http://127.0.0.1:8090/health)"
           grep -qx 'версия 0.1.633' <<<"$old_health"
-          grep -qx 'схема 10' <<<"$old_health"
+          grep -qx 'схема 11' <<<"$old_health"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/assistant)" = 404
-          echo 'PASS: actual previous 633 binary connects to additive schema 10, assistant unavailable'
+          echo 'PASS: actual previous 633 binary connects to additive schema 11, assistant unavailable'
           stop_server
           start_fixture
           node "$RUNNER_TEMP/assistant-browser/assistant-grant-browser.mjs" resume

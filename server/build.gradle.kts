@@ -103,3 +103,11 @@ tasks.register<JavaExec>("assistantGrantBrowserFixture") {
     classpath = sourceSets.test.get().runtimeClasspath
     mainClass.set("com.akenory.personalka.server.AssistantGrantBrowserFixture")
 }
+
+// CI-only synthetic browser validation stage, never called by main().
+tasks.register<JavaExec>("assistantMoveStageBrowserFixture") {
+    group = "verification"
+    dependsOn("testClasses")
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("com.akenory.personalka.server.AssistantMoveStageBrowserFixture")
+}

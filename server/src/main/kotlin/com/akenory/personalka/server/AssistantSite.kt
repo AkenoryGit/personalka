@@ -174,7 +174,7 @@ private fun schedule(c: Connection, access: AssistantAccess, range: AssistantRan
 }
 
 /** PostgreSQL itself rejects writes in these transactions. This never changes the pool's default for the other routes. */
-private suspend fun <T> Database.assistantRead(block: (Connection) -> T): T = withContext(Dispatchers.IO) {
+internal suspend fun <T> Database.assistantRead(block: (Connection) -> T): T = withContext(Dispatchers.IO) {
     dataSource.connection.use { c ->
         c.isReadOnly = true
         c.autoCommit = false
