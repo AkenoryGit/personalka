@@ -3602,3 +3602,5 @@ Request-only shared settings and server route; no execution grant or fence. Devi
 
 ### Shared Account settings UI proof
 Actual App → More → Account using real shared Compose layout and synthetic FakeServer. Request/cancel and hidden for ordinary coach, existing sync connected. Targeted UI/full CI pending. No production changes.
+
+Verified exact source cfa538bf78c28e4275b3818192de8f524efdfbac: shared Compose UI targeted #51817704266/job160197161367 2 tests passed; full #51817704216/job160197164520 1631 tests zero failures/skips, APK. No production or real data.
