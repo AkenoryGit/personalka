@@ -2,6 +2,19 @@
 
 ## Где остановились
 
+## Актуальный итог: готовый к отдельному согласованию disabled-кандидат (изолированная ветка)
+
+**Продакшен не менялся:** 647/schema10, действующий доступ владельца только на чтение; main 556d674c. Изолированная ветка `feature/assistant-write-consolidated-proof`. Код V26 1dc4dae3, verification checkpoint f9065a05: итоговый full #51856457352/job160321150132 SUCCESS, 1657 тестов, 0 failures/0 skipped, APK 55212 КБ, schema26. Все прежние записи «pending» ниже исторические, этот итог их заменяет.
+
+- [Общая архитектура и реальные проверки](docs/assistant-protected-multidevice.md): один универсальный протокол, проверка всех активных устройств, выбранный исполнитель, разные часы, атомарные типизированные move/diary, серверный seq/CAS, потерянный ответ, restart, локальные конфликты сохранены.
+- [Безопасный профиль и этапы выпуска](docs/assistant-write-profile-rollout.md): отсутствующий/off профиль, enrollment отдельно, scoped отдельно, owner-only admin права и exact confirmation, отсутствие новых прав по умолчанию, foreground-only начальный пилот и предложение bounded ordinary background sync, без обещания немедленного iOS background.
+- [Откат/retention](docs/assistant-protected-rollout-rollback.md): независимый guard, durable receipt, encrypted diary key rotation/retirement после точного ACK, no restore/down-migration. После первой защищённой операции rollback только guard-capable.
+- **Реальные isolated проверки:** 1dc4dae3 full #51854725221 SUCCESS (tests + APK, matching UI); target30 #51854725186; Chromium #51854725279; Android/iOS shared simulator compile #51854725192 (не signed iPhone runtime); actual two Android phones + old 647-source APK #51854725285/160315554466. Old B обычный обмен на current disabled jar; old A без конфликта нормален, protected stale сохраняется, unrelated accepted, restart/in-place upgrade без очистки, несовпадение отказано, owner on bound device chooses value, exact matching local recovery and normal sync. Реальный current jar write-profile absent сохранил durable read cookie и no typed routes; prior guard 0732728c на forward schema26 сохранил unresolved receipt/lock/registry, pending conflict, ordinary protected CAS.
+- **Отдельный rollback до активации:** f9065a05 #51856457435/160321149209 SUCCESS, actual pinned 647-source server jar manifest 0.1.647 на separate forward schema26 DB с нулевыми protected evidence, health/read cookie/grant/row digest, ordinary A update accepted B unchanged. 647 никогда не запускался против защищённых строк. Синтетическая миграция schema10→26 проверена target30.
+
+Никаких настоящих писем/данных/прав/привязок, main/production/env untouched. Следующее действие только после отдельного согласования: свежая штатная encrypted backup + read-only preflight, disabled build release с write flags absent и всеми новыми scope off, postflight existing read/ordinary, retaining guard rollback. Реальное приложение владельца обновлять в месте без очистки только перед отдельным enrollment/scoped pilot; реальная signed upgrade и iPhone runtime не проверены. Первая запись включает перенос одной planned тренировки и создание/дополнение дневника exact completed session; не произвольное добавление/удаление/full account. Никакого unattended обещания.
+
+
 ### Exact same-client lesson selection · 25.12.2026 (isolated acceptance)
 
 [Требование и тест](docs/assistant-diary-lesson-selection.md): same client multiple same-day DONE lessons show times only, mandatory explicit choice, bind source+participation seq/rev at selection, reject stale choice, no automatic draft association, preserve omitted fields/no invented data. Synthetic Ktor tests pending, no real data.
