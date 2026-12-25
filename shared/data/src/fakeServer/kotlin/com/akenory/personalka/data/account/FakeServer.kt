@@ -45,6 +45,8 @@ class FakeServer {
     var offline = false
     var loseAnswers = false
     var admin: String? = null
+    var assistantEnrollmentOwner: String? = null
+    val assistantEnrollmentRequests=mutableSetOf<Long>()
     private var next = 1L
 
     /** Почты приостановленных тренеров (шаг 5.2): обмен — 403 `suspended`, `/me` — статус SUSPENDED. */
@@ -182,6 +184,20 @@ class FakeServer {
                     return error(HttpStatusCode.NotFound, "session_not_found", "Это устройство уже вышло")
                 }
                 respondJson(buildJsonObject { put("status", "ok") })
+            }
+            path.startsWith("/assistant-enrollment-proof") -> {
+                val session=sessions.firstOrNull{it.token==token}?:return unauthorized()
+                if(session.coach.email!=assistantEnrollmentOwner||session.coach.email!=admin)
+                    return error(HttpStatusCode.NotFound,"not_found","Раздел недоступен")
+                when(path){
+                    "/assistant-enrollment-proof/request"->assistantEnrollmentRequests+=session.id
+                    "/assistant-enrollment-proof/cancel"->assistantEnrollmentRequests-=session.id
+                }
+                respondJson(buildJsonObject{
+                    put("state",if(session.id in assistantEnrollmentRequests)"pending" else "not_requested")
+                    put("active_sessions",sessions.count{it.coach==session.coach})
+                    put("execution_enabled",false)
+                })
             }
             path.startsWith("/cabinets") -> {
                 val session = sessions.firstOrNull { it.token == token } ?: return unauthorized()

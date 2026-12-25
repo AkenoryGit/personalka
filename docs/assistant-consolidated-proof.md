@@ -1,0 +1,5 @@
+# Consolidated isolated proof branch
+
+Base e0516371 includes V11–V18 cumulative synthetic stages and verified server-clock protected plan CAS. Integrates actual shared Account settings UI proof (cfa538bf, 2 tests, full 1631), real Chromium encrypted diary fixture e512e5a2 (11 PASS) updated for explicit lesson placeholder selection. Main still 556d674c, production 647/schema10 only read. No release, no actual owner records, no real email, no real credentials.
+
+Current pilot deliberately request-only; no active device grant, no command worker schedule and no unsafe admin switches. Future gates: remote move/diary canonical clock and exact original request fingerprint, trusted server time in mobile validation, optional diary fields with 1–3 exact rows + no-next pendingPlan, secure per-install credential outside backup, admin explicit reconciliation/approval/rebind and actual lease/command CAS coupling, Android emulator online synthetic E2E and old/new compatible rollback. Ordinary unprotected LWW remains unchanged. Never call this ready for actual writes until these are verified.

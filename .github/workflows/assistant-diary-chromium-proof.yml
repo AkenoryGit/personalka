@@ -1,0 +1,94 @@
+# Disposable synthetic Chromium + actual Kotlin Room mobile worker. No production secrets.
+name: Ассистент — actual Chromium diary proof
+on:
+  push:
+    branches: ['feature/assistant-write-consolidated-proof']
+    paths:
+      - 'server/**'
+      - 'shared/**'
+      - '.github/scripts/assistant-diary-chromium-proof.mjs'
+      - '.github/workflows/assistant-diary-chromium-proof.yml'
+permissions:
+  contents: read
+jobs:
+  browser:
+    if: github.ref == 'refs/heads/feature/assistant-write-consolidated-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: assistant_fixture
+          POSTGRES_PASSWORD: assistant_fixture
+          POSTGRES_DB: assistant_diary_browser_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U assistant_fixture -d assistant_diary_browser_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TRENER_DB_URL: jdbc:postgresql://127.0.0.1:5432/assistant_diary_browser_test
+      TRENER_DB_USER: assistant_fixture
+      TRENER_DB_PASSWORD: assistant_fixture
+      TRENER_DOMAIN: assistant.example.test
+      TRENER_HOST: 127.0.0.1
+      TRENER_PORT: 8090
+      PGHOST: 127.0.0.1
+      PGUSER: assistant_fixture
+      PGPASSWORD: assistant_fixture
+      PGDATABASE: assistant_diary_browser_test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Build actual synthetic mobile/Ktor fixture
+        run: ./gradlew :server:testClasses --console=plain
+      - name: Install Chromium in disposable runner
+        run: |
+          npm install --prefix "$RUNNER_TEMP/assistant-browser" --no-audit --no-fund playwright@1.58.2
+          "$RUNNER_TEMP/assistant-browser/node_modules/.bin/playwright" install --with-deps chromium
+          cp .github/scripts/assistant-diary-chromium-proof.mjs "$RUNNER_TEMP/assistant-browser/"
+          command -v psql || { sudo apt-get update && sudo apt-get install -y postgresql-client; }
+      - name: Run real Chromium and actual mobile worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          export TRENER_ASSISTANT_ENABLED=true
+          export TRENER_ASSISTANT_COACH_ID=0193a1b2-0000-7000-8000-00000000000a
+          export TRENER_ASSISTANT_MODE=durable_otp
+          export ASSISTANT_OTP_CAPTURE="$RUNNER_TEMP/assistant-diary-browser-code"
+          unset TRENER_ASSISTANT_KEY_SHA256
+          server_pid=""; proxy_pid=""
+          cleanup() {
+            if [[ -n "$proxy_pid" ]]; then sudo kill "$proxy_pid" 2>/dev/null || true; fi
+            if [[ -n "$server_pid" ]]; then kill -TERM -- "-$server_pid" 2>/dev/null || true; fi
+            rm -f "$RUNNER_TEMP"/assistant-diary-browser-{admin-code,code,ready,done}
+          }
+          trap cleanup EXIT
+          setsid ./gradlew --no-daemon :server:assistantDiaryChromiumFixture --console=plain > "$RUNNER_TEMP/assistant-diary-fixture.log" 2>&1 &
+          server_pid=$!
+          for i in {1..120}; do if [[ -f "$RUNNER_TEMP/assistant-diary-browser-ready" ]]; then break; fi; sleep 1; done
+          if [[ ! -f "$RUNNER_TEMP/assistant-diary-browser-ready" ]]; then tail -n 40 "$RUNNER_TEMP/assistant-diary-fixture.log"; exit 1; fi
+          curl --fail --silent http://127.0.0.1:8090/health | grep -qx 'схема 16'
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=assistant.example.test' \
+            -addext 'subjectAltName=DNS:assistant.example.test' \
+            -keyout "$RUNNER_TEMP/assistant-test.key" -out "$RUNNER_TEMP/assistant-test.crt" >/dev/null 2>&1
+          printf '127.0.0.1 assistant.example.test\n' | sudo tee -a /etc/hosts >/dev/null
+          sudo -n python3 .github/scripts/assistant-fixture-proxy.py "$RUNNER_TEMP/assistant-test.crt" "$RUNNER_TEMP/assistant-test.key" > "$RUNNER_TEMP/assistant-proxy.log" 2>&1 &
+          proxy_pid=$!
+          for i in {1..20}; do if curl --noproxy '*' --insecure --fail --silent https://assistant.example.test/health >/dev/null; then break; fi; sleep 1; done
+          curl --noproxy '*' --insecure --fail --silent https://assistant.example.test/health
+          node "$RUNNER_TEMP/assistant-browser/assistant-diary-chromium-proof.mjs"
+          test "$(psql -Atc "SELECT count(*) FROM assistant_diary_wire_proof_intent WHERE state='ACKNOWLEDGED' AND fact IS NULL AND behavior IS NULL AND next_plan IS NULL AND octet_length(payload_nonce)=12 AND octet_length(payload_cipher)>16")" = 1
+          test "$(psql -Atc "SELECT count(*) FROM assistant_diary_wire_proof_intent")" = 1
+          test "$(psql -Atc "SELECT count(*) FROM owner_sync_reserved_row")" = 0
+          test "$(psql -Atc "SELECT count(*) FROM sync_row WHERE owner='0193a1b2-0000-7000-8000-00000000000a' AND entity='training' AND data->>'fact'='Synthetic browser fact'")" = 1
+          test "$(psql -Atc "SELECT count(*) FROM sync_row WHERE owner='0193a1b2-0000-7000-8000-00000000000a' AND entity='participation' AND data->>'behavior'='Synthetic browser behavior'")" = 1
+          test "$(psql -Atc "SELECT count(*) FROM sync_row WHERE owner='0193a1b2-0000-7000-8000-00000000000a' AND entity='training' AND data->>'plan'='Synthetic browser plan'")" = 1
+          echo 'PASS: one encrypted acknowledged intent, three canonical diary fields, no reserved rows'
