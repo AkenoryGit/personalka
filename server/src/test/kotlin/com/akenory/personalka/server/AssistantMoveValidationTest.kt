@@ -92,7 +92,7 @@ class AssistantMoveValidationTest {
             val id=assertNotNull(first.createdId)
             val id2=assertNotNull(second.createdId)
             val client=createClient{followRedirects=false}
-            val sync=SyncRepository(phone,SyncApi(client){origin},MemoryTokens(tokens[0]),MemoryPrefs(),owner={"a@example.test"}){now}
+            val sync=SyncRepository(phone,SyncApi(client){"http://localhost"},MemoryTokens(tokens[0]),MemoryPrefs(),owner={"a@example.test"}){now}
             val device=sync.device
             application{trener(database,auth=auth,sync=Sync{now},assistant=access,assistantValidation=AssistantMoveValidationStage(sessionId,device))}
             now+=1000
@@ -125,7 +125,7 @@ class AssistantMoveValidationTest {
             assertEquals(HttpStatusCode.Forbidden,client.mobile(tokens[2],device,"poll").status)
             assertEquals(HttpStatusCode.Forbidden,client.mobile(tokens[0],"other-device","poll").status)
             assertEquals(HttpStatusCode.Forbidden,client.mobile(tokens[0],device,"poll",cap="old").status)
-            val mobile=AssistantMoveValidationClient(phone,calendar,client,{origin}){now}
+            val mobile=AssistantMoveValidationClient(phone,calendar,client,{"http://localhost"}){now}
             val receipt=assertNotNull(mobile.validateNext(tokens[0],device))
             assertEquals(p.id,receipt.commandId)
             assertEquals("VALIDATED",receipt.state)
@@ -149,6 +149,23 @@ class AssistantMoveValidationTest {
             phone.trainingDao().upsertTraining(changed)
             val rejected=assertNotNull(mobile.validateNext(tokens[0],device))
             assertEquals("CONFLICT",rejected.state)
+            assertEquals(changed,phone.trainingDao().training(id2))
+            assertEquals(id2,phone.syncDao().next(2).single().rowId)
+            // Receipt must recheck server revision, even if an untrusted client reports READY.
+            val p3html=client.preview(browser,id2,"2026-12-26T20:30").bodyAsText()
+            val p3=Preview(hidden(p3html,"command"),hidden(p3html,"preview"))
+            assertEquals(HttpStatusCode.OK,client.confirm(browser,p3).status)
+            assertEquals(HttpStatusCode.OK,client.mobile(tokens[0],device,"poll").status)
+            // Synthetic concurrent sync revision, not an assistant operation.
+            database.tx { it.update("UPDATE sync_row SET seq=nextval('sync_seq') WHERE owner=? AND entity='training' AND id=?",a,id2) }
+            val staleReceipt=client.mobile(tokens[0],device,"receipt",mapOf("command_id" to JsonPrimitive(p3.id),"result" to JsonPrimitive("READY")))
+            assertEquals(HttpStatusCode.OK,staleReceipt.status)
+            assertTrue("CONFLICT" in staleReceipt.bodyAsText())
+            val p4html=client.preview(browser,id2,"2026-12-26T21:00").bodyAsText()
+            val p4=Preview(hidden(p4html,"command"),hidden(p4html,"preview"))
+            database.tx { it.update("UPDATE sync_row SET seq=nextval('sync_seq') WHERE owner=? AND entity='training' AND id=?",a,id2) }
+            assertEquals(HttpStatusCode.Conflict,client.confirm(browser,p4).status)
+            assertEquals(3,database.tx{count(it)})
             assertEquals(changed,phone.trainingDao().training(id2))
             assertEquals(id2,phone.syncDao().next(2).single().rowId)
             // Revocation prevents future access to validation inbox.
