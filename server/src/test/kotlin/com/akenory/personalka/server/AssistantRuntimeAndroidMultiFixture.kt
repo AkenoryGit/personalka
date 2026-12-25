@@ -65,7 +65,7 @@ object AssistantRuntimeAndroidMultiFixture{
                         val done=c.query("SELECT data->>'start' FROM sync_row WHERE owner=? AND entity='training' AND data->>'status'='DONE' AND deleted_at IS NULL",owner){it.getString(1)}
                         check(planned.size==2&&done.size==1)
                         val target=ClubTime.now(ClubTime.toMillis(LocalDateTime.parse(planned.first()))+30*60_000L).toString()
-                        buildJsonObject{put("selectedRequest",bound.first());put("moveOld",planned.first());put("moveNew",target);put("diaryDate",done.single().substring(0,10));put("diaryNext",planned.last())}
+                        buildJsonObject{put("selectedRequest",bound.first());put("moveOld",planned.first());put("moveNew",target);put("guardTarget",ClubTime.now(ClubTime.toMillis(LocalDateTime.parse(target))+30*60_000L).toString());put("diaryDate",done.single().substring(0,10));put("diaryNext",planned.last())}
                     }
                     if(params!=null)Files.writeString(marker,params.toString())
                 }

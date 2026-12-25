@@ -6,11 +6,11 @@ const origin="https://assistant.example.test";
 const marker=path.join(process.env.RUNNER_TEMP,"assistant-multi-params");
 const fixture=fs.existsSync(marker)?JSON.parse(fs.readFileSync(marker,"utf8")):null;
 const capture=path.join(process.env.RUNNER_TEMP,"assistant-multi-browser-code");
-const phase=process.argv[2];assert.ok(["review","approve","prepare","activate","move","diary"].includes(phase));
+const phase=process.argv[2];assert.ok(["review","approve","prepare","activate","pause","move","diary","move-unresolved"].includes(phase));
 const stateFile=path.join(process.env.RUNNER_TEMP,"assistant-multi-browser-state");
 const browser=await chromium.launch({headless:true,args:["--host-resolver-rules=MAP assistant.example.test 127.0.0.1","--no-proxy-server"]});
 try{
- if(["review","approve","prepare","activate"].includes(phase)){
+ if(["review","approve","prepare","activate","pause"].includes(phase)){
  const adminFile=path.join(process.env.RUNNER_TEMP,"assistant-multi-admin-state");
  const context=await browser.newContext({ignoreHTTPSErrors:true,...(fs.existsSync(adminFile)?{storageState:adminFile}:{})});const page=await context.newPage();
  if(!fs.existsSync(adminFile)){
@@ -23,7 +23,7 @@ try{
    fs.writeFileSync(adminFile,JSON.stringify(await context.storageState()),{mode:0o600});
  }
  const ownerPath="/admin/coaches/0193a1b2-0000-7000-8000-00000000000a";
- const label=({review:"Это мой запрос",approve:"Подтвердить готовность и привязку",prepare:"Подготовить совместную работу",activate:"Подтвердить защищённую работу"})[phase];
+ const label=({review:"Это мой запрос",approve:"Подтвердить готовность и привязку",prepare:"Подготовить совместную работу",activate:"Подтвердить защищённую работу",pause:"Остановить новые команды"})[phase];
  for(let i=0;i<(["review","approve"].includes(phase)?2:1);i++){
    assert.equal((await page.goto(origin+ownerPath)).status(),200);
    let button=page.getByRole("button",{name:label,exact:true}).first();
@@ -33,7 +33,7 @@ try{
  }
  console.log("PASS: real admin browser "+phase);await context.close();
  }else{
- const context=await browser.newContext({ignoreHTTPSErrors:true,...(phase==="diary"?{storageState:stateFile}:{})}),page=await context.newPage();
+ const context=await browser.newContext({ignoreHTTPSErrors:true,...(phase!=="move"?{storageState:stateFile}:{})}),page=await context.newPage();
  async function clickPost(route,locator,status){
     const [response]=await Promise.all([page.waitForResponse(r=>r.url()===origin+route&&r.request().method()==="POST"),locator.click()]);
     assert.equal(response.status(),status,"fixture form response");
@@ -48,14 +48,15 @@ try{
  // Reuse the same synthetic durable browser session, never defeat OTP cooldown.
  fs.writeFileSync(stateFile,JSON.stringify(await context.storageState()),{mode:0o600});
  }
- if(phase==="move"){
+ if(phase==="move"||phase==="move-unresolved"){
+    const old=phase==="move"?fixture.moveOld:fixture.moveNew;const target=phase==="move"?fixture.moveNew:fixture.guardTarget;
     const root="/assistant/move-write-proof";assert.equal((await page.goto(origin+root)).status(),200);
-    const option=page.locator('select[name="training"] option').filter({hasText:fixture.moveOld});
+    const option=page.locator('select[name="training"] option').filter({hasText:old});
     assert.equal(await option.count(),1);
     await page.locator('select[name="training"]').selectOption(await option.getAttribute("value"));
-    await page.locator('input[name="new_start"]').fill(fixture.moveNew);
+    await page.locator('input[name="new_start"]').fill(target);
     await clickPost(root+"/preview",page.getByRole("button",{name:"Показать перенос",exact:true}),200);
-    const text=await page.locator("body").innerText();assert.ok(text.includes(fixture.moveOld)&&text.includes(fixture.moveNew));
+    const text=await page.locator("body").innerText();assert.ok(text.includes(old)&&text.includes(target));
     await clickPost(root+"/confirm",page.locator('form[action="'+root+'/confirm"] button'),200);
     assert.ok((await page.locator("body").innerText()).includes("Ожидает телефон"));
  }else{

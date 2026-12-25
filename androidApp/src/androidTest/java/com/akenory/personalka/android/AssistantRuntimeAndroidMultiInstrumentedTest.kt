@@ -3,6 +3,11 @@ package com.akenory.personalka.android
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.akenory.personalka.data.assistant.AssistantWorkerLifecycle
+import com.akenory.personalka.data.assistant.AssistantTypedMoveProofClient
+import com.akenory.personalka.data.assistant.AssistantMobileCredential
+import com.akenory.personalka.data.sync.ProtectedPlanLedgerProof
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.android.Android
 import com.akenory.personalka.data.training.SaveResult
 import com.akenory.personalka.domain.ClubTime
 import com.akenory.personalka.domain.client.ClientDraft
@@ -147,5 +152,49 @@ class AssistantRuntimeAndroidMultiInstrumentedTest{
         verifyResolved()
         assertEquals(if(argument("selected")=="yes") AssistantWorkerLifecycle.State.IDLE else AssistantWorkerLifecycle.State.DENIED,app.assistantWorker.runOnce())
         verifyDiary()
+    }
+
+    @Test fun offlineBeforeGuardRollback():Unit=runBlocking{
+        fixture()
+        val row=app.database.trainingDao().allTrainings().single{it.start.toString()==argument("move_old")}
+        app.calendar.diaries.savePlan(row.id,"Second offline edit survives guard")
+        assertEquals(1,app.database.syncDao().pending())
+    }
+    @Test fun leaveUnacknowledgedCommit():Unit=runBlocking{
+        fixture()
+        val admission=assertNotNull(app.account.assistantWorkerPermit(app.sync.device))
+        assertTrue(admission.multi)
+        val http=HttpClient(Android){followRedirects=false}
+        try{
+            val ledger=ProtectedPlanLedgerProof(app.database,http,canonicalClockProof=true){admission.binding.origin}
+            val worker=AssistantTypedMoveProofClient(app.database,app.calendar,app.sync,ledger,http,{admission.binding.origin},
+                System::currentTimeMillis,afterCommit={error("synthetic commit response interrupted")},
+                canonicalClockProof=true,installation=AssistantMobileCredential(admission.binding.installation,admission.binding.secret),
+                runtimePriming=true,admissionValid={app.account.assistantWorkerAdmissionCurrent(admission)},retainBases=true)
+            val failure=runCatching{worker.runNext(admission.token,admission.device,admission.epoch)}.exceptionOrNull()
+            assertEquals("synthetic commit response interrupted",failure?.message)
+            assertTrue(app.database.trainingDao().allTrainings().any{it.start.toString()==argument("guard_target")})
+            assertTrue(app.database.syncDao().pending()>0)
+        }finally{http.close()}
+    }
+    @Test fun verifyGuardAfterRollback():Unit=runBlocking{
+        fixture();app.account.refresh()
+        assertTrue(app.sync.sync())
+        assertEquals(1,app.sync.state.value.protectedConflicts)
+        val move=app.database.trainingDao().allTrainings().single{it.start.toString()==argument("move_old")}
+        assertEquals("Second offline edit survives guard",move.plan)
+        assertEquals(1,app.database.syncDao().pending())
+        val unresolved=app.sync.protectedPlanPreviews().single{it.trainingId==move.id}
+        assertEquals("Second offline edit survives guard",unresolved.localPlan)
+        // Nonreserved protected row still has ordinary CAS capability with existing bound vault.
+        val next=app.database.trainingDao().allTrainings().single{it.plan=="Synthetic online next plan"}
+        app.calendar.diaries.savePlan(next.id,"Ordinary protected edit after guard")
+        val unrelated=app.clients.create(ClientDraft("Runtime","Ordinary guard"))
+        assertTrue(app.sync.sync())
+        assertEquals(1,app.database.syncDao().pending());assertEquals(1,app.sync.state.value.protectedConflicts)
+        assertEquals("Ordinary protected edit after guard",app.database.trainingDao().training(next.id)?.plan)
+        assertNotNull(app.database.clientDao().client(unrelated))
+        assertEquals(AssistantWorkerLifecycle.State.DENIED,app.assistantWorker.runOnce())
+        assertEquals("Second offline edit survives guard",app.database.trainingDao().training(move.id)?.plan)
     }
 }

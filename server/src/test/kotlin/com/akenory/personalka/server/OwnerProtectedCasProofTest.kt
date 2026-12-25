@@ -39,7 +39,8 @@ class OwnerProtectedCasProofTest{
         fun change(id:String,plan:String,v:Long,t:Long)=buildJsonObject{
             put("entity","training");put("id",id);put("version",v);put("updated_at",t);put("deleted_at",JsonNull);put("data",data(id,plan,v,t))
         }
-        application{trener(db,auth=auth,sync=Sync{now},protectedCasProof=stage)}
+        // Main guard-only composition: no assistant flag, owner setting, cohort or issue route.
+        application{trener(db,auth=auth,sync=Sync{now})}
         val client=createClient{followRedirects=false}
         suspend fun push(token:String,device:String,vararg rows:JsonObject):JsonArray{
             val response=client.post("/api/v1/sync/push"){
@@ -81,7 +82,7 @@ class OwnerProtectedCasProofTest{
             setBody(TextContent(body.toString(),ContentType.Application.Json))
         }
         val first=body("A1","fixture-operation-01",initial.first,"A1 local",2,now-86_400_000)
-        assertEquals(HttpStatusCode.Forbidden,cas(tokens[2],keys[0],first).status)
+        assertEquals(HttpStatusCode.NotFound,cas(tokens[2],keys[0],first).status)
         assertEquals(HttpStatusCode.Forbidden,cas(tokens[1],keys[0],first).status)
         val response=cas(tokens[0],keys[0],first);assertEquals(HttpStatusCode.OK,response.status)
         val receipt=Json.parseToJsonElement(response.bodyAsText()).jsonObject

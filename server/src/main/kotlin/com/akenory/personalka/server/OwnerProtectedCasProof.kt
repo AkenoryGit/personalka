@@ -5,16 +5,47 @@ import kotlinx.serialization.json.*
 import java.security.MessageDigest
 import java.sql.Connection
 
-/** Isolated owner-only ordinary mobile CAS. This is not an assistant API. No production composition.
- * Registry outlives command reservation; a legacy write never silently acknowledges a protected row. */
-class OwnerProtectedCasProof internal constructor(private val owner:String,private val lease:AssistantInstallationLeaseProof,private val now:()->Long){
+/** Ordinary-sync protection, independent of assistant write issue/admission. */
+interface ProtectedOrdinaryGuard{
+    fun protectedEpoch(c:Connection,coachId:String,entity:String,rowId:String):String?
+    fun hasRows(c:Connection,coachId:String):Boolean
+    fun protectedEpochs(c:Connection,coachId:String,rows:List<Pair<String,String>>):Map<Pair<String,String>,String>
+    fun ordinary(c:Connection,coach:Coach,device:String,changes:List<Change>,sync:Sync):List<Pair<PushResult,Long?>>
+    fun write(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,body:JsonObject):JsonObject
+}
+/** Guard-only composition: every authenticated coach is checked only against its own persisted registry.
+ * It remains active if assistant grants, flags, cohort, browser and worker issue routes are disabled.
+ * No global restriction; no records means normal LWW with the existing sync transaction. */
+class ProtectedRegistryGuard(private val now:()->Long):ProtectedOrdinaryGuard{
+    private fun forOwner(owner:String)=OwnerProtectedCasProof(owner,AssistantInstallationLeaseProof(owner),now)
+    override fun protectedEpoch(c:Connection,coachId:String,entity:String,rowId:String)=forOwner(coachId).protectedEpoch(c,coachId,entity,rowId)
+    override fun hasRows(c:Connection,coachId:String)=forOwner(coachId).hasRows(c,coachId)
+    override fun protectedEpochs(c:Connection,coachId:String,rows:List<Pair<String,String>>)=forOwner(coachId).protectedEpochs(c,coachId,rows)
+    override fun ordinary(c:Connection,coach:Coach,device:String,changes:List<Change>,sync:Sync)=forOwner(coach.id).ordinary(c,coach,device,changes,sync)
+    override fun write(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,body:JsonObject):JsonObject{
+        val guard=forOwner(coach.id)
+        if(!guard.hasRows(c,coach.id))throw ApiException(HttpStatusCode.NotFound,"not_found","Недоступно")
+        return guard.write(c,coach,session,credential,body)
+    }
+}
+/** Owner-only ordinary mobile CAS; registry outlives command reservation. */
+class OwnerProtectedCasProof internal constructor(private val owner:String,private val lease:AssistantInstallationLeaseProof,private val now:()->Long):ProtectedOrdinaryGuard{
     private val entities=setOf("training","participation","client")
     private val id=Regex("[A-Za-z0-9_-]{1,64}")
     private val epochPattern=Regex("[A-Za-z0-9_-]{1,128}")
     private fun lock(c:Connection){c.queryOne("SELECT pg_advisory_xact_lock(hashtext('sync'))"){}}
     fun applies(coach:Coach)=coach.id==owner
-    fun protectedEpoch(c:Connection,coachId:String,entity:String,rowId:String):String?=
+    override fun protectedEpoch(c:Connection,coachId:String,entity:String,rowId:String):String?=
         if(coachId!=owner)null else c.queryOne("SELECT epoch FROM owner_protected_row_proof WHERE coach_id=? AND entity=? AND row_id=?",owner,entity,rowId){it.getString(1)}
+    override fun protectedEpochs(c:Connection,coachId:String,rows:List<Pair<String,String>>):Map<Pair<String,String>,String>{
+        if(coachId!=owner||rows.isEmpty())return emptyMap()
+        val keys=rows.distinct()
+        val params=(listOf<Any?>(owner)+keys.flatMap{listOf(it.first,it.second)}).toTypedArray()
+        val placeholders=keys.joinToString(","){"(?,?)"}
+        return c.query("SELECT entity,row_id,epoch FROM owner_protected_row_proof WHERE coach_id=? AND (entity,row_id) IN ($placeholders)",*params){
+            (it.getString(1) to it.getString(2)) to it.getString(3)
+        }.toMap()
+    }
     fun canMark(c:Connection,entity:String,rowId:String,expectedSeq:Long,epoch:String):Boolean{
         if(entity !in entities||!id.matches(rowId)||!epochPattern.matches(epoch)||expectedSeq<=0)return false
         lock(c)
@@ -29,12 +60,20 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
         if(protectedEpoch(c,owner,entity,rowId)!=null)return true
         return c.update("INSERT INTO owner_protected_row_proof(coach_id,entity,row_id,epoch,initial_seq) VALUES (?,?,?,?,?)",owner,entity,rowId,epoch,expectedSeq)==1
     }
-    fun hasRows(c:Connection,coachId:String):Boolean=coachId==owner&&c.queryOne("SELECT 1 FROM owner_protected_row_proof WHERE coach_id=? LIMIT 1",owner){true}==true
+    override fun hasRows(c:Connection,coachId:String):Boolean{
+        if(coachId!=owner)return false
+        // Same lock as reserve/mark and ordinary push: prevent concurrent account-data erase vs new registry mark.
+        lock(c)
+        return c.queryOne("SELECT 1 FROM owner_protected_row_proof WHERE coach_id=? LIMIT 1",owner){true}==true
+    }
     /** Original LWW behavior retained for unrelated rows and every other coach. */
-    fun ordinary(c:Connection,coach:Coach,device:String,changes:List<Change>,sync:Sync):List<Pair<PushResult,Long?>>{
+    override fun ordinary(c:Connection,coach:Coach,device:String,changes:List<Change>,sync:Sync):List<Pair<PushResult,Long?>>{
         if(!applies(coach))return sync.push(c,coach,device,changes)
         lock(c)
-        val blocked=changes.map{sync.owner(it,coach.id)==owner&&protectedEpoch(c,owner,it.entity,it.id)!=null}
+        val own=changes.filter{sync.owner(it,coach.id)==owner}.map{it.entity to it.id}
+        val protection=protectedEpochs(c,owner,own)
+        if(protection.isEmpty())return sync.push(c,coach,device,changes)
+        val blocked=changes.map{sync.owner(it,coach.id)==owner&&(it.entity to it.id) in protection}
         val safe=sync.push(c,coach,device,changes.filterIndexed{i,_->!blocked[i]}).iterator()
         return blocked.map{if(it)PushResult.PROTECTED_CONFLICT to null else safe.next()}
     }
@@ -51,7 +90,7 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
     private fun forbidden():Nothing=throw ApiException(HttpStatusCode.Forbidden,"forbidden","Недоступно")
     private fun bad():Nothing=throw Errors.badRequest("Неверная защищённая запись")
     private fun JsonObject.n(key:String)=(this[key]as? JsonPrimitive)?.takeUnless{it.isString}?.longOrNull
-    fun write(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,body:JsonObject):JsonObject{
+    override fun write(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,body:JsonObject):JsonObject{
         if(!applies(coach)||credential==null)forbidden()
         if(body.keys!=setOf("schema_version","device_id","capability","epoch","operation_id","entity","id","base_seq","version","updated_at","data"))bad()
         val device=body.text("device_id");val epoch=body.text("epoch");val op=body.text("operation_id")

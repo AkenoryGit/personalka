@@ -34,7 +34,7 @@ import java.sql.Connection
  *
  * Версия схемы: старше предыдущей — 426 `update_required`, новее сервера — 503 `server_outdated`.
  */
-fun Route.sync(database: Database, auth: Auth, sync: Sync, fenceProof: OwnerSyncFenceProof? = null, protectedCasProof:OwnerProtectedCasProof?=null) {
+fun Route.sync(database: Database, auth: Auth, sync: Sync, fenceProof: OwnerSyncFenceProof? = null, protectedCasProof:ProtectedOrdinaryGuard?=null) {
     val accounts = auth.accounts
 
     /** Тренер, которому открыта синхронизация. */
@@ -99,7 +99,7 @@ fun Route.sync(database: Database, auth: Auth, sync: Sync, fenceProof: OwnerSync
                     call.request.headers["X-Personalka-Proof-Epoch"])
                 sync.synced(c, coach.id)
                 val page=sync.pull(c, coach.id, since, limit + 1, afterPurge) ?: throw Errors.fullSync()
-                val epochs=page.rows.mapNotNull{row->if(row.owner!=coach.id)null else protectedCasProof?.protectedEpoch(c,coach.id,row.entity,row.id)?.let{(row.entity to row.id) to it}}.toMap()
+                val epochs=protectedCasProof?.protectedEpochs(c,coach.id,page.rows.filter{it.owner==coach.id}.map{it.entity to it.id}).orEmpty()
                 Triple(page.rows,page.purged,epochs)
             }
             val page = rows.take(limit)

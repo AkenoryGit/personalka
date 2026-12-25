@@ -1,0 +1,41 @@
+package com.akenory.personalka.server
+
+import org.flywaydb.core.Flyway
+import org.flywaydb.core.api.MigrationVersion
+import java.sql.DriverManager
+import kotlinx.coroutines.runBlocking
+import kotlin.test.*
+
+/** Real PostgreSQL schema10 -> current additive guard, only fabricated rows. */
+class ProtectedGuardMigrationProofTest{
+    @Test fun existingOrdinaryRowsAndReadGrantsSurviveAdditiveGuardMigration()=runBlocking{
+        val config=TestDb.fresh()
+        val flyway=Flyway.configure().dataSource(config.dbUrl,config.dbUser,config.dbPassword)
+            .locations("classpath:db/migration").target(MigrationVersion.fromVersion("10")).load()
+        flyway.migrate()
+        assertEquals("10",flyway.info().current()?.version?.version)
+        val owner="0193a1b2-0000-7000-8000-00000000000a"
+        val other="0193a1b2-0000-7000-8000-00000000000b"
+        val before=DriverManager.getConnection(config.dbUrl,config.dbUser,config.dbPassword).use{c->
+            for((coach,email) in listOf(owner to "a@example.test",other to "b@example.test")){
+                c.update("INSERT INTO coach (id,email,display_name,password_hash,email_confirmed_at) VALUES (?,?,?,'fixture',now())",coach,email,"Fixture")
+                c.update("INSERT INTO coach_feature (coach_id,feature) VALUES (?,'server_copy') ON CONFLICT DO NOTHING",coach)
+                c.update("""INSERT INTO sync_row(owner,entity,id,version,updated_at,device_id,data,seq,coach_id)
+                    VALUES (?,'training','same-id',1,1800000000000,'legacy','{"id":"same-id","plan":"synthetic"}'::jsonb,nextval('sync_seq'),?)""",coach,coach)
+            }
+            c.update("INSERT INTO assistant_grant(coach_id,enabled,schedule_read,revision) VALUES (?,true,true,4)",owner)
+            assertNotNull(c.queryOne("SELECT md5(string_agg(to_jsonb(sync_row)::text,',' ORDER BY owner,entity,id)) FROM sync_row"){it.getString(1)})
+        }
+        Database.connect(config).use{db->
+            assertEquals("24",db.schemaVersion)
+            db.tx{c->
+                assertEquals(before,c.queryOne("SELECT md5(string_agg(to_jsonb(sync_row)::text,',' ORDER BY owner,entity,id)) FROM sync_row"){it.getString(1)})
+                assertEquals(2,c.queryOne("SELECT count(*) FROM coach_feature WHERE feature='server_copy'"){it.getInt(1)})
+                assertEquals(true,c.queryOne("SELECT enabled AND schedule_read AND revision=4 AND NOT schedule_move_write AND NOT diary_read AND NOT diary_create FROM assistant_grant WHERE coach_id=?",owner){it.getBoolean(1)})
+                assertEquals(0,c.queryOne("SELECT count(*) FROM owner_protected_row_proof"){it.getInt(1)})
+                assertEquals(0,c.queryOne("SELECT count(*) FROM owner_sync_reserved_row"){it.getInt(1)})
+                assertEquals(0,c.queryOne("SELECT count(*) FROM assistant_execution_lease_proof"){it.getInt(1)})
+            }
+        }
+    }
+}
