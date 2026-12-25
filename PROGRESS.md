@@ -3606,3 +3606,5 @@ Persistent synthetic two-installation credential hash and monotonic owner lease,
 
 ### Server clock / multi-device protected plan proof
 Synthetic-only server canonical timestamp normalization; exact sequence/version authoritative, two actual Room phones; colleague unchanged, tests pending. Remote move/diary normalization, safe lease integration/restore and real device onboarding still required. No activation.
+
+Verified exact source 9fda391de457b83f4712da85a7761397d5cda675: targeted #51817475970/job160196437892 1 server-clock multi-device actual Room and 1 lease test passed; full #51817475844/job160196544946 1631 tests zero failures/skips, APK. No production or real data.
