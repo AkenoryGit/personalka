@@ -133,7 +133,8 @@ fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: Se
         AdminCoachPage(session, summary, grants, error, cabinetsOf(c, session, summary.coach.id),
             assistantGrants?.takeIf { it.ownerId == session.coach.id && summary.coach.id == session.coach.id }
                 ?.status(c, accounts),
-            assistantEnrollment?.takeIf{assistantGrants?.ownerId==it.owner && it.owner==session.coach.id && summary.coach.id==session.coach.id}?.requests(c))
+            assistantEnrollment?.takeIf{assistantGrants?.ownerId==it.owner && it.owner==session.coach.id && summary.coach.id==session.coach.id}?.requests(c),
+            assistantEnrollment?.takeIf{assistantGrants?.ownerId==it.owner && it.owner==session.coach.id && summary.coach.id==session.coach.id}?.binding?.roster(c))
 
     get(AdminHtml.CSS_PATH) {
         val css = ADMIN_CSS ?: return@get call.respondText("", ContentType.Text.CSS, HttpStatusCode.NotFound)
@@ -350,6 +351,29 @@ fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: Se
         call.respond(HttpStatusCode.SeeOther)
     }
 
+    // Optional real lifecycle gate, isolated injection: approval is for installation binding only, never write scope.
+    val installationBinding=assistantEnrollment?.binding
+    if(assistantGrants!=null&&assistantEnrollment!=null&&installationBinding!=null&&assistantGrants.ownerId==assistantEnrollment.owner)post("/admin/coaches/{id}/assistant-device-binding-proof"){
+        if(!call.adminLimit(limit))return@post
+        if(call.request.headers["Origin"]!=assistantGrants.origin)return@post call.respond(HttpStatusCode.Forbidden)
+        val form=call.form();val action=form["action"]
+        val expected=setOf("csrf","request_id","action")+(if(action=="approve")setOf("snapshot")else emptySet())
+        if(action !in setOf("approve","revoke")||form.names()!=expected||form.names().any{form.getAll(it)?.size!=1})return@post call.respond(HttpStatusCode.BadRequest)
+        val id=call.parameters["id"].orEmpty()
+        val ok=database.tx{c->
+            val session=sessions.find(c,call.request.cookies[AdminSessions.COOKIE])?:return@tx false
+            if(id!=assistantEnrollment.owner||session.coach.id!=id||!session.coach.confirmed||session.coach.suspended||!sameText(session.csrf,form["csrf"]))return@tx false
+            if(action=="approve"){
+                if(!assistantGrants.status(c,accounts).eligible)return@tx false
+                installationBinding.approve(c,form["request_id"].orEmpty(),form["snapshot"].orEmpty())
+            }else installationBinding.revoke(c,form["request_id"].orEmpty())
+        }
+        if(!ok)return@post call.respond(HttpStatusCode.Forbidden)
+        call.cabinetHeaders()
+        call.response.header(HttpHeaders.Location,"/admin/coaches/"+assistantEnrollment.owner)
+        call.respond(HttpStatusCode.SeeOther)
+    }
+
     post("/admin/defaults") {
         if (!call.adminLimit(limit)) return@post
         val form = call.form()
@@ -395,6 +419,7 @@ data class AdminCoachPage(
     val cabinets: AdminCabinets,
     val assistantGrant: AssistantGrantStatus? = null,
     val assistantEnrollmentRequests:List<AssistantEnrollmentReview>?=null,
+    val assistantBindingRoster:AssistantInstallationBindingProof.Roster?=null,
 )
 
 /**

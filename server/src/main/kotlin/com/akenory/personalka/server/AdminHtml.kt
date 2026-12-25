@@ -205,14 +205,35 @@ object AdminHtml {
         id="assistant-enrollment-review"
         h2{+"Запросы устройств помощника"}
         p("mut"){+"Опознание запроса не даёт прав записи и не ограничивает обычную синхронизацию. Перед подключением нужна сверка всех устройств и несинхронизированных изменений."}
+        val roster=page.assistantBindingRoster
+        if(roster!=null)p("mut"){+"Готовность подтверждена: ${roster.ready} из ${roster.active} действующих входов. Если устройство неизвестно или есть несинхронизированные данные, подключение отложено."}
         if(requests.isEmpty())p("mut"){+"Нет ожидающих запросов."}
         for(r in requests){
             p{+r.deviceName;+" · ";+r.requestedAt.club().toString()}
-            if(r.reviewedAt!=null)p("mut"){+"Запрос опознан. Изменения через помощника выключены."}
+            if(r.reviewedAt!=null)p("mut"){+when(r.bindingState){
+                "reported"->"Устройство сообщило о готовности; запись выключена."
+                "approved"->"Привязка одобрена; завершите на устройстве. Запись выключена."
+                "bound"->"Устройство привязано. Права записи не выданы."
+                "revoked"->"Привязка отозвана. Запись выключена."
+                "recovery_required"->"Требуется восстановление; новую привязку нельзя создать."
+                else->"Запрос опознан. Изменения через помощника выключены."
+            }}
             else form(action="/admin/coaches/${page.coach.coach.id}/assistant-device-review-proof",method=FormMethod.post,classes="frm"){
                 csrf(page.session.csrf)
                 input(InputType.hidden,name="request_id"){value=r.requestId}
                 button(type=ButtonType.submit,classes="btn"){+"Это мой запрос"}
+            }
+            if(r.bindingState=="reported"&&roster?.snapshot!=null){
+                form(action="/admin/coaches/${page.coach.coach.id}/assistant-device-binding-proof",method=FormMethod.post,classes="frm"){
+                    csrf(page.session.csrf);input(InputType.hidden,name="request_id"){value=r.requestId}
+                    input(InputType.hidden,name="action"){value="approve"};input(InputType.hidden,name="snapshot"){value=requireNotNull(roster.snapshot)}
+                    p("mut"){+"Подтвердите, что проверили все действующие устройства и несинхронизированные изменения. Это только разрешение привязать устройство, не право записи."}
+                    button(type=ButtonType.submit,classes="btn"){+"Подтвердить готовность и привязку"}
+                }
+            }
+            if(r.bindingState=="bound")form(action="/admin/coaches/${page.coach.coach.id}/assistant-device-binding-proof",method=FormMethod.post,classes="frm"){
+                csrf(page.session.csrf);input(InputType.hidden,name="request_id"){value=r.requestId};input(InputType.hidden,name="action"){value="revoke"}
+                button(type=ButtonType.submit,classes="btn"){+"Отозвать привязку устройства"}
             }
         }
     }

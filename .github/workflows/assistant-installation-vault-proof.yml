@@ -6,6 +6,7 @@ on:
       - '.github/workflows/assistant-installation-vault-proof.yml'
       - '.github/scripts/assistant-android-emulator-probe.py'
       - 'shared/data/src/**/assistant/*InstallationVault*'
+      - 'shared/data/src/**/account/Account*.kt'
       - 'shared/data/src/commonMain/kotlin/com/akenory/personalka/data/assistant/AssistantInstallationStore.kt'
       - 'shared/data/src/commonTest/kotlin/com/akenory/personalka/data/assistant/AssistantInstallationStoreTest.kt'
       - 'androidApp/src/androidTest/**'

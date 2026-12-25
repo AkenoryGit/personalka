@@ -91,6 +91,8 @@ data class SyncState(
  * @param owner почта аккаунта, в который сейчас вошли, `null` — не вошли.
  * @param clock миллисекунды UTC; тесты подставляют свои часы.
  */
+data class AssistantSyncSnapshot(val deviceId:String,val cursor:Long)
+
 class SyncRepository(
     private val db: PersonalkaDatabase,
     private val api: SyncApi,
@@ -115,6 +117,14 @@ class SyncRepository(
     suspend fun pendingNow(): Int = db.syncDao().pending()
 
     private val busy = Mutex()
+
+    /** Readiness evidence only, not a fence: actual activation must recheck pending and all other installations. */
+    suspend fun assistantReadiness():AssistantSyncSnapshot?=busy.withLock{
+        val current=state.value
+        if(!current.connected||current.running||current.lastSync==null||current.problem!=null||db.syncDao().pending()!=0||protectedProof?.active()==true)return@withLock null
+        val cursor=prefs.string(SINCE)?.toLongOrNull()?.takeIf{it>=0}?:return@withLock null
+        AssistantSyncSnapshot(device,cursor)
+    }
 
     /** Test-only command worker shares exact ordinary exchange serialization. */
     internal suspend fun <T> exclusiveProtectedProof(block:suspend ()->T):T = busy.withLock {

@@ -56,6 +56,7 @@ class AssistantInstallationStore(private val vault:InstallationVault) {
         val bound=(obj["bound"] as? JsonPrimitive)?.takeUnless{it.isString}?.booleanOrNull?:return@runCatching null
         StoredAssistantInstallation(string("origin"),session,string("request_id"),string("installation"),string("secret"),bound).takeIf(::valid)
     }.getOrNull()
+    fun hasRecord():Boolean=runCatching{vault.hasRecord()}.getOrDefault(true)
     private fun read():StoredAssistantInstallation?=runCatching{vault.read()?.let(::decode)}.getOrNull()
     fun current(origin:String,session:Long,requestId:String):StoredAssistantInstallation? =
         read()?.takeIf{it.origin==assistantOrigin(origin)&&it.sessionId==session&&it.requestId==requestId}
@@ -84,6 +85,7 @@ class AssistantInstallationStore(private val vault:InstallationVault) {
         if(current.bound)return current
         return persist(StoredAssistantInstallation(current.origin,current.sessionId,current.requestId,current.installation,current.secret,true),current.encode())
     }
+    fun currentForSession(origin:String,session:Long):StoredAssistantInstallation?=read()?.takeIf{it.origin==assistantOrigin(origin)&&it.sessionId==session}
     /** Explicit cancellation/logout/recovery only; never called automatically on failed reads. */
     fun clear():Boolean=runCatching{vault.clear()&&!vault.hasRecord()}.getOrDefault(false)
 }

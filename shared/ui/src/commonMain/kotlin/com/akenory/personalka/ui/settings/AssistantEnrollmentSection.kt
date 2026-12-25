@@ -29,23 +29,53 @@ internal fun AssistantEnrollmentSection(account: AccountRepository, sync: SyncRe
     LaunchedEffect(profile?.email) { status=account.assistantEnrollment() }
     val shown=status ?: return
     SectionLabel("Помощник: подключение устройства")
-    Text(if(shown.reviewed) "Запрос опознан владельцем. Изменения через помощника выключены." else if(shown.pending) "Запрос ожидает проверки. Изменения через помощника выключены." else
-        "Это устройство не подключено к изменениям через помощника.",
-        color=PersonalkaTheme.colors.text,style=MaterialTheme.typography.bodyMedium,modifier=Modifier.testTag("assistant-enrollment-status"))
+    val message=when(shown.state){
+        "bound"->"Устройство привязано. Изменения через помощника выключены."
+        "approved"->"Владелец подтвердил проверку устройств. Завершите привязку."
+        "reported"->"Проверка отправлена. Требуется подтверждение владельца."
+        "revoked"->"Привязка отозвана. Можно отозвать старый запрос и начать заново."
+        "recovery_required"->"Требуется восстановление незавершённой операции. Не создавайте новую привязку."
+        else->if(shown.reviewed) "Запрос опознан владельцем. Изменения через помощника выключены." else if(shown.pending) "Запрос ожидает проверки. Изменения через помощника выключены." else
+            "Это устройство не подключено к изменениям через помощника."
+    }
+    Text(message,color=PersonalkaTheme.colors.text,style=MaterialTheme.typography.bodyMedium,modifier=Modifier.testTag("assistant-enrollment-status"))
     Text("Действующих входов: ${shown.activeSessions}. Ожидают отправки: $pendingRows. Проверка других устройств обязательна.",
         color=PersonalkaTheme.colors.textMuted,style=MaterialTheme.typography.bodySmall)
+    shown.readySessions?.let { Text("Проверено входов: $it/${shown.activeSessions}.",color=PersonalkaTheme.colors.textMuted) }
     if(error) Text("Нет подтверждения от сервера. Откройте раздел снова.",color=PersonalkaTheme.colors.error)
-    OutlineButton(if(shown.pending) "Отозвать запрос" else "Запросить подключение этого устройства", {
-        if(!busy && (shown.pending || (pendingRows==0 && !state.running && state.lastSync!=null))) {
+    val bindAction=if(shown.requestId==null)null else when(shown.state){
+        "reviewed"->"Проверить готовность устройства"
+        "reported"->"Повторить проверку"
+        "approved"->"Завершить привязку"
+        "bound"->"Проверить локальную привязку"
+        else->null
+    }
+    if(bindAction!=null) OutlineButton(bindAction,{
+        if(!busy){
+            busy=true;error=false
+            scope.launch {
+                try{
+                    val snapshot=if(sync.sync())sync.assistantReadiness() else null
+                    val result=if(snapshot==null)null else if(shown.state in setOf("approved","bound"))
+                        account.bindAssistantInstallation(snapshot) else account.reportAssistantInstallation(snapshot)
+                    if(result==null)error=true else status=result
+                }finally{busy=false}
+            }
+        }
+    },Modifier.fillMaxWidth().padding(top=Dimens.space2).testTag("assistant-enrollment-readiness"))
+    val canCancel=shown.pending&&shown.state !in setOf("bound","recovery_required")
+    val canRequest=shown.state=="not_requested"
+    if(canCancel||canRequest) OutlineButton(if(canCancel) "Отозвать запрос" else "Запросить подключение этого устройства", {
+        if(!busy && (canCancel || (pendingRows==0 && !state.running && state.lastSync!=null))) {
             busy=true; error=false
             scope.launch {
                 try {
-                    val result=account.assistantEnrollment(if(shown.pending) "cancel" else "request")
+                    val result=account.assistantEnrollment(if(canCancel) "cancel" else "request")
                     if(result==null) error=true else status=result
                 } finally {busy=false}
             }
         }
     },Modifier.fillMaxWidth().padding(top=Dimens.space2).testTag("assistant-enrollment-request"))
-    if(!shown.pending && (pendingRows!=0 || state.running || state.lastSync==null))
+    if(canRequest && (pendingRows!=0 || state.running || state.lastSync==null))
         Text("Сначала завершите синхронизацию.",color=PersonalkaTheme.colors.textMuted)
 }

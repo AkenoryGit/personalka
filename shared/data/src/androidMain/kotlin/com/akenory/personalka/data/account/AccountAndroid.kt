@@ -6,6 +6,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.akenory.personalka.data.prefs.DevicePrefs
+import com.akenory.personalka.data.assistant.AssistantInstallationStore
+import com.akenory.personalka.data.assistant.AndroidInstallationVault
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.android.Android
 import io.ktor.client.plugins.HttpTimeout
@@ -99,12 +101,13 @@ fun androidAccount(
     coachId: suspend () -> String?,
     serverUrl: suspend () -> String?,
 ): AccountRepository {
-    val api = AccountApi(serverClient()) { serverUrl()?.takeIf { it.isNotBlank() } ?: AccountApi.DEFAULT_URL }
-    return AccountRepository(api, KeystoreTokens(context), prefs, deviceName(), coachId)
+    val api = AccountApi(serverClient(),serverClient(redirects=false)) { serverUrl()?.takeIf { it.isNotBlank() } ?: AccountApi.DEFAULT_URL }
+    return AccountRepository(api, KeystoreTokens(context), prefs, deviceName(), AssistantInstallationStore(AndroidInstallationVault(context)), coachId)
 }
 
 /** Клиент Ktor для сервера: движок `ktor-client-android` (HttpURLConnection), таймауты 15/30 с — вход и синхронизация. */
-internal fun serverClient(): HttpClient = HttpClient(Android) {
+internal fun serverClient(redirects:Boolean=true): HttpClient = HttpClient(Android) {
+    followRedirects=redirects
     install(HttpTimeout) {
         connectTimeoutMillis = 15_000
         requestTimeoutMillis = 30_000

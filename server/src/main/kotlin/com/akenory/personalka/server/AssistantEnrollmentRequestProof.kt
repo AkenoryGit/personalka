@@ -11,21 +11,24 @@ import io.ktor.server.routing.post
 import io.ktor.server.response.header
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
 
 /** Synthetic injection only: a request cannot issue a grant, lease or fence. No model-specific identifiers. */
-class AssistantEnrollmentRequestProof(val owner: String) {
+class AssistantEnrollmentRequestProof(val owner: String,bindingEnabled:Boolean=false) {
+    val binding=if(bindingEnabled)AssistantInstallationBindingProof(owner)else null
     fun reviewed(c:java.sql.Connection,requestId:String):Boolean {
         if(!requestId.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")))return false
         return c.update("""UPDATE assistant_enrollment_request r SET reviewed_at=COALESCE(reviewed_at,now())
             WHERE r.coach_id=? AND r.request_id=?::uuid AND EXISTS(SELECT 1 FROM coach_session s WHERE s.id=r.session_id AND s.coach_id=r.coach_id AND s.expires_at>now())""",owner,requestId)==1
     }
-    fun requests(c:java.sql.Connection):List<AssistantEnrollmentReview> = c.query("""SELECT r.request_id::text,s.device_name,r.requested_at,r.reviewed_at
+    fun requests(c:java.sql.Connection):List<AssistantEnrollmentReview> = c.query("""SELECT r.request_id::text,s.device_name,r.requested_at,r.reviewed_at,r.session_id
         FROM assistant_enrollment_request r JOIN coach_session s ON s.id=r.session_id AND s.coach_id=r.coach_id
         WHERE r.coach_id=? AND s.expires_at>now() ORDER BY r.requested_at,r.request_id""",owner){
-        AssistantEnrollmentReview(it.getString(1),it.getString(2),it.getObject(3,java.time.OffsetDateTime::class.java),it.getObject(4,java.time.OffsetDateTime::class.java))
+        AssistantEnrollmentReview(it.getString(1),it.getString(2),it.getObject(3,java.time.OffsetDateTime::class.java),it.getObject(4,java.time.OffsetDateTime::class.java),binding?.status(c,it.getLong(5))?.state)
     }
 }
-data class AssistantEnrollmentReview(val requestId:String,val deviceName:String,val requestedAt:java.time.OffsetDateTime,val reviewedAt:java.time.OffsetDateTime?)
+data class AssistantEnrollmentReview(val requestId:String,val deviceName:String,val requestedAt:java.time.OffsetDateTime,val reviewedAt:java.time.OffsetDateTime?,val bindingState:String?=null)
 
 fun Route.assistantEnrollmentRequest(database: Database, auth: Auth, now: () -> Long, stage: AssistantEnrollmentRequestProof) {
     suspend fun ApplicationCall.enrollment(action: String?) {
@@ -39,13 +42,15 @@ fun Route.assistantEnrollmentRequest(database: Database, auth: Auth, now: () -> 
             // Session closure/logout/reinstall removes or invalidates it. No execution credential is issued.
             when (action) {
                 "request" -> c.update("INSERT INTO assistant_enrollment_request(coach_id,session_id) VALUES (?,?) ON CONFLICT DO NOTHING", coach.id, session)
-                "cancel" -> c.update("DELETE FROM assistant_enrollment_request WHERE coach_id=? AND session_id=?", coach.id, session)
+                "cancel" -> if(stage.binding!=null){if(!stage.binding.cancel(c,session))throw ApiException(HttpStatusCode.Conflict,"installation_active","Сначала отзовите доступ и завершите восстановление")}else c.update("DELETE FROM assistant_enrollment_request WHERE coach_id=? AND session_id=?", coach.id, session)
             }
             val pending = c.queryOne("SELECT reviewed_at IS NOT NULL FROM assistant_enrollment_request WHERE coach_id=? AND session_id=?", coach.id, session){it.getBoolean(1)}
             val sessions = c.queryOne("SELECT count(*) FROM coach_session WHERE coach_id=? AND expires_at>now()", coach.id){it.getInt(1)} ?: 0
             buildJsonObject {
-                put("state",when(pending){true->"reviewed";false->"pending";null->"not_requested"})
+                val binding=stage.binding?.status(c,session)
+                put("state",binding?.state?:when(pending){true->"reviewed";false->"pending";null->"not_requested"})
                 put("active_sessions",sessions)
+                if(binding!=null){put("request_id",binding.requestId);put("ready_sessions",binding.ready);put("installation_id",binding.installation)}
                 put("execution_enabled",false)
             }
         }
@@ -55,4 +60,31 @@ fun Route.assistantEnrollmentRequest(database: Database, auth: Auth, now: () -> 
     get("/api/v1/assistant-enrollment-proof") { call.enrollment(null) }
     post("/api/v1/assistant-enrollment-proof/request") { call.enrollment("request") }
     post("/api/v1/assistant-enrollment-proof/cancel") { call.enrollment("cancel") }
+    val binding=stage.binding?:return
+    suspend fun ApplicationCall.bindingAction(action:String){
+        val token=bearer()?:throw Errors.unauthorized()
+        val body=receiveObject()
+        fun number(key:String)=(body[key]as? JsonPrimitive)?.takeUnless{it.isString}?.longOrNull?:-1L
+        val expected=if(action=="report")setOf("request_id","installation_id","credential_hash","device_id","cursor","pending","capability")else setOf("request_id")
+        if(body.keys!=expected)throw Errors.badRequest("Неверная команда подключения")
+        val responseBody=database.tx{c->
+            val (coach,session)=auth.accounts.session(c,token)?:throw Errors.unauthorized()
+            if(coach.id!=stage.owner||!coach.admin||!coach.confirmed||coach.suspended||
+                Feature.SERVER_COPY !in AccountRules.open(auth.accounts.grants(c,coach),ClubTime.today(now())))
+                throw ApiException(HttpStatusCode.NotFound,"not_found","Раздел недоступен")
+            val ok=when(action){
+                "report"->binding.report(c,session,body.text("request_id"),body.text("installation_id"),body.text("credential_hash"),body.text("device_id"),number("cursor"),number("pending"),body.text("capability"))
+                "bind"->installationProofCredential()?.let{binding.bind(c,session,body.text("request_id"),it)}==true
+                else->false
+            }
+            if(!ok)throw ApiException(HttpStatusCode.Conflict,"installation_preflight","Подключение не подтверждено; проверьте запрос и синхронизацию")
+            val status=binding.status(c,session)
+            buildJsonObject{put("state",status.state);put("request_id",status.requestId);put("installation_id",status.installation)
+                put("active_sessions",status.active);put("ready_sessions",status.ready);put("execution_enabled",false)}
+        }
+        response.header("Cache-Control","no-store")
+        respondJson(responseBody)
+    }
+    post("/api/v1/assistant-enrollment-proof/report") { call.bindingAction("report") }
+    post("/api/v1/assistant-enrollment-proof/bind") { call.bindingAction("bind") }
 }

@@ -6,6 +6,11 @@ import kotlinx.coroutines.flow.Flow
 import com.akenory.personalka.domain.ClubTime
 import com.akenory.personalka.domain.money.SalarySetupRules
 import com.akenory.personalka.data.prefs.DevicePrefs
+import com.akenory.personalka.data.assistant.AssistantInstallationStore
+import com.akenory.personalka.data.assistant.StoredAssistantInstallation
+import com.akenory.personalka.data.sync.AssistantSyncSnapshot
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.akenory.personalka.domain.account.AccountRules
 import com.akenory.personalka.domain.account.Feature
 import com.akenory.personalka.domain.account.FeatureGrant
@@ -80,35 +85,97 @@ sealed interface AccountResult {
  * @param coachId id тренера в телефоне: регистрация отдаёт его серверу, синхронизация (2.9–2.10) найдёт данные по нему.
  * @param device имя телефона для списка устройств: «Samsung SM-F976B».
  */
-data class AssistantEnrollmentStatus(val pending: Boolean, val activeSessions: Int,val reviewed:Boolean=false)
+data class AssistantEnrollmentStatus(val pending: Boolean, val activeSessions: Int,val reviewed:Boolean=false,val state:String=if(reviewed)"reviewed" else if(pending)"pending" else "not_requested",val requestId:String?=null,val readySessions:Int?=null,val installationId:String?=null)
 
 class AccountRepository(
     private val api: AccountApi,
     private val tokens: TokenStore,
     private val prefs: DevicePrefs,
     private val device: String,
+    private val installationStore:AssistantInstallationStore?,
     private val coachId: suspend () -> String?,
 ) {
+    constructor(api:AccountApi,tokens:TokenStore,prefs:DevicePrefs,device:String,coachId:suspend ()->String?):this(api,tokens,prefs,device,null,coachId)
+    private val installationBusy=Mutex()
     private val _account = MutableStateFlow(if (tokens.read() != null) cached() else null)
 
     /** Вошедший аккаунт или `null`. */
     val account: StateFlow<Account?> = _account.asStateFlow()
 
     /** Separate request-only pilot; absence, connection trouble or server refusal does not change ordinary sign-in. */
-    suspend fun assistantEnrollment(action: String? = null): AssistantEnrollmentStatus? {
+    private fun enrollmentStatus(result:JsonObject):AssistantEnrollmentStatus? {
+        val state=result.string("state")?:return null
+        val count=(result["active_sessions"] as? JsonPrimitive)?.longOrNull?:return null
+        val ready=(result["ready_sessions"] as? JsonPrimitive)?.longOrNull
+        if(state !in setOf("pending","reviewed","reported","approved","bound","revoked","recovery_required","not_requested")||count !in 0..Int.MAX_VALUE.toLong()||
+            (ready!=null&&ready !in 0..count)||(result["execution_enabled"]as? JsonPrimitive)?.booleanOrNull!=false)return null
+        return AssistantEnrollmentStatus(state!="not_requested",count.toInt(),state !in setOf("pending","not_requested"),state,result.string("request_id"),ready?.toInt(),result.string("installation_id"))
+    }
+    suspend fun assistantEnrollment(action: String? = null): AssistantEnrollmentStatus? = installationBusy.withLock { enrollmentLocked(action) }
+    private suspend fun enrollmentLocked(action:String?):AssistantEnrollmentStatus? {
         val token = tokens.read() ?: return null
         if (_account.value?.admin != true) return null
         return try {
+            val current=if(action=="cancel")currentInstallationForSession() else null
             val result = api.assistantEnrollment(token, action)
             if (tokens.read() != token || _account.value?.admin != true) return null
-            val state = result.string("state")
-            val count = (result["active_sessions"] as? JsonPrimitive)?.longOrNull ?: return null
-            if (state !in setOf("pending", "reviewed", "not_requested") || count !in 0..Int.MAX_VALUE.toLong() ||
-                (result["execution_enabled"] as? JsonPrimitive)?.booleanOrNull != false) null
-            else AssistantEnrollmentStatus(state != "not_requested", count.toInt(),state=="reviewed")
+            val status=enrollmentStatus(result)?:return null
+            if(action=="cancel"&&status.state=="not_requested"&&current!=null&&installationStore?.clear()!=true)return null
+            status
         } catch (e: AccountException) {
             null
         }
+    }
+
+    private suspend fun currentInstallationForSession():StoredAssistantInstallation?{
+        val origin=api.bindingOrigin()?:return null
+        val session=_account.value?.sessions?.singleOrNull{it.current}?.id?:return null
+        return installationStore?.currentForSession(origin,session)
+    }
+    private suspend fun exactSession(token:String):Long?{
+        val profile=api.me(token)
+        if(tokens.read()!=token)return null
+        val fresh=parse(profile)?:return null
+        if(!fresh.admin||fresh.suspended)return null
+        save(profile)
+        return fresh.sessions.singleOrNull{it.current}?.id
+    }
+    /** Explicit UI readiness report; no credential leaves vault before durable readback; report sends hash only. */
+    suspend fun reportAssistantInstallation(snapshot:AssistantSyncSnapshot):AssistantEnrollmentStatus?=installationBusy.withLock{
+        val token=tokens.read()?:return@withLock null
+        val store=installationStore?:return@withLock null
+        try{
+            val session=exactSession(token)?:return@withLock null
+            val origin=api.bindingOrigin()?:return@withLock null
+            val current=enrollmentLocked(null)?:return@withLock null
+            if(current.state !in setOf("reviewed","reported","bound"))return@withLock null
+            val request=current.requestId?:return@withLock null
+            val record=store.prepare(origin,session,request)?:return@withLock null
+            val hash=store.fingerprint(record)?:return@withLock null
+            if(tokens.read()!=token)return@withLock null
+            val answer=api.reportInstallation(token,record,hash,snapshot.deviceId,snapshot.cursor)
+            if(tokens.read()!=token)return@withLock null
+            enrollmentStatus(answer)?.takeIf{it.requestId==request&&it.installationId==record.installation}
+        }catch(e:AccountException){null}
+    }
+    /** Only after explicit exact roster approval. Bound flag means stored server receipt; not a write scope. */
+    suspend fun bindAssistantInstallation(snapshot:AssistantSyncSnapshot):AssistantEnrollmentStatus?=installationBusy.withLock{
+        val token=tokens.read()?:return@withLock null
+        val store=installationStore?:return@withLock null
+        try{
+            val session=exactSession(token)?:return@withLock null
+            val origin=api.bindingOrigin()?:return@withLock null
+            val status=enrollmentLocked(null)?:return@withLock null
+            if(status.state !in setOf("approved","bound"))return@withLock null
+            val request=status.requestId?:return@withLock null
+            val record=store.current(origin,session,request)?:return@withLock null
+            // Binding itself cannot fence or edit; server checks current roster cursor. Require current local sync snapshot too.
+            if(snapshot.cursor<0||tokens.read()!=token||status.installationId!=record.installation)return@withLock null
+            val response=enrollmentStatus(api.bindInstallation(token,record))?:return@withLock null
+            if(tokens.read()!=token||response.state!="bound"||response.requestId!=record.requestId||response.installationId!=record.installation)return@withLock null
+            if(store.markBound(record)==null)return@withLock null
+            response
+        }catch(e:AccountException){null}
     }
 
     suspend fun register(name: String, email: String, password: String): AccountResult {
@@ -171,7 +238,7 @@ class AccountRepository(
      * «Выйти»: телефон забывает токен сразу, даже без связи; сервер закрывает сессию, если ответит. Данные
      * в телефоне не трогаются.
      */
-    suspend fun logout(): AccountResult {
+    suspend fun logout(): AccountResult = installationBusy.withLock {
         val token = tokens.read()
         signOut()
         if (token != null) {
@@ -181,7 +248,7 @@ class AccountRepository(
                 // Без связи сессия на сервере доживёт до срока или её закроют с другого устройства.
             }
         }
-        return AccountResult.Done
+        AccountResult.Done
     }
 
     private fun failed(message: String, code: String = "form") = AccountResult.Failed(code, message)
@@ -228,7 +295,10 @@ class AccountRepository(
     }
 
     private fun signOut() {
+        // Ordinary session invalidation remains the authority. A failed vault clear cannot enable new binding;
+        // exact session mismatch/unreadable record requires explicit recovery, pending Room ledger stays intact.
         tokens.write(null)
+        if(installationStore?.hasRecord()==true)installationStore.clear()
         prefs.putString(PROFILE, "")
         _account.value = null
     }
