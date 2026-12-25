@@ -155,15 +155,16 @@ class AssistantTypedMoveE2EProofTest {
             if(runtime){
                 val account=AccountRepository(AccountApi(client,client){"https://localhost"},MemoryTokens(token),prefs,"Fixture chosen phone",
                     AssistantInstallationStore(FixtureVault())){owner}
-                val requested=assertNotNull(account.assistantEnrollment("request"))
+                account.refresh();assertTrue(account.account.value?.admin==true,"runtime ordinary profile refreshed")
+                val requested=assertNotNull(account.assistantEnrollment("request"),"runtime enrollment request")
                 val request=assertNotNull(requested.requestId)
                 val stage=assertNotNull(runtimeStage)
                 // Owner review/approval service already exercised through actual admin POST in the V22 lifecycle test.
                 database.tx{c->assertTrue(stage.reviewed(c,request))}
-                val snapshot=assertNotNull(f.sync.assistantReadiness())
-                assertEquals("reported",assertNotNull(account.reportAssistantInstallation(snapshot)).state)
+                val snapshot=assertNotNull(f.sync.assistantReadiness(),"runtime clean sync snapshot")
+                assertEquals("reported",assertNotNull(account.reportAssistantInstallation(snapshot),"runtime secure report").state)
                 database.tx{c->val binding=assertNotNull(stage.binding);assertTrue(binding.approve(c,request,assertNotNull(binding.roster(c).snapshot)))}
-                assertEquals("bound",assertNotNull(account.bindAssistantInstallation(snapshot)).state)
+                assertEquals("bound",assertNotNull(account.bindAssistantInstallation(snapshot),"runtime secure bind").state)
                 assertNull(account.assistantWorkerPermit(device)) // binding alone never authorizes execution
                 f.runtimeAccount=account;f.runtimeStage=stage
             }else assertTrue(f.ledger.enable(id,base.first,epoch,base.second))

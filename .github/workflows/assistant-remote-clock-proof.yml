@@ -40,11 +40,25 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       - name: Actual ordinary authenticated account request plus protected diary regression
         run: ./gradlew :server:test --tests '*AssistantTypedMoveE2EProofTest' --tests '*AssistantDiaryAtomicCasProofTest' --tests '*AssistantDiaryBrowserProofTest' --tests '*AssistantServerClockMultideviceProofTest' --tests '*AssistantOwnerReviewProofTest' --tests '*AssistantInstallationBindingProofTest' --console=plain
+      - name: Synthetic failure diagnostics (assertion and fixture frames only)
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          for p in pathlib.Path("server/build/test-results/test").glob("*Assistant*ProofTest.xml"):
+              for case in ET.parse(p).getroot().findall("testcase"):
+                  failure=case.find("failure")
+                  if failure is not None:
+                      print(case.attrib.get("name"), failure.attrib.get("type"))
+                      print((failure.attrib.get("message") or "")[:300])
+                      for line in (failure.text or "").splitlines():
+                          if "ProofTest.kt:" in line: print(line[:200])
+          PY
       - name: Count exact proof tests, fail closed if none
         run: |
           python3 - <<'PY'
           import pathlib, xml.etree.ElementTree as ET
-          for name,n in [("AssistantTypedMoveE2EProofTest",7),("AssistantDiaryAtomicCasProofTest",9),("AssistantDiaryBrowserProofTest",2),("AssistantServerClockMultideviceProofTest",1),("AssistantOwnerReviewProofTest",1),("AssistantInstallationBindingProofTest",1)]:
+          for name,n in [("AssistantTypedMoveE2EProofTest",7),("AssistantDiaryAtomicCasProofTest",10),("AssistantDiaryBrowserProofTest",2),("AssistantServerClockMultideviceProofTest",1),("AssistantOwnerReviewProofTest",1),("AssistantInstallationBindingProofTest",1)]:
               files=list(pathlib.Path("server/build/test-results/test").glob("*"+name+".xml"))
               assert len(files)==1, "proof result absent"
               s=ET.parse(files[0]).getroot()

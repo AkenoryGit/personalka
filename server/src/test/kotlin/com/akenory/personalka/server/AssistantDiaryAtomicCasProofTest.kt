@@ -1,6 +1,15 @@
 package com.akenory.personalka.server
 
 import com.akenory.personalka.data.account.MemoryTokens
+import com.akenory.personalka.data.account.AccountApi
+import com.akenory.personalka.data.account.AccountRepository
+import com.akenory.personalka.data.assistant.AssistantInstallationStore
+import com.akenory.personalka.data.assistant.InstallationVault
+import com.akenory.personalka.data.assistant.AssistantWorkerLifecycle
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.UUID
 import com.akenory.personalka.data.account.AccountException
 import com.akenory.personalka.data.assistant.AssistantDiaryWireProofClient
 import com.akenory.personalka.data.assistant.AssistantMobileCredential
@@ -38,10 +47,23 @@ class AssistantDiaryAtomicCasProofTest{
     private val epoch="fixture-diary-epoch"
     private val device="0193a1b2-1111-7000-8000-00000000001a"
     private class Time(var n:Long)
+    private class FixtureVault:InstallationVault{
+        private var value:String?=null
+        override fun hasRecord()=value!=null
+        override fun read()=value
+        override fun write(value:String,expected:String?):Boolean{if(this.value!=expected)return false;this.value=value;return true}
+        override fun clear():Boolean{value=null;return true}
+        override fun newId()=UUID.randomUUID().toString()
+        override fun newSecret()=Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also{SecureRandom().nextBytes(it)})
+        override fun fingerprint(secret:String)=MessageDigest.getInstance("SHA-256").digest(secret.toByteArray()).joinToString(""){(it.toInt()and 255).toString(16).padStart(2,'0')}
+    }
+
     private inner class Fixture(
         val database:Database,val client:HttpClient,val token:String,val prefs:MemoryPrefs,val file:File,val time:Time,
         val r:AssistantDiaryRequest,val grants:AssistantGrants,var db:PersonalkaDatabase,val canonicalClock:Boolean=false,val credential:AssistantInstallationLeaseProof.Credential?=null,
     ){
+        var runtimeAccount:AccountRepository?=null
+        fun lifecycle()=AssistantWorkerLifecycle(requireNotNull(runtimeAccount),db,calendar,sync,ordinary,ledger,client){time.n+deviceOffset}
         var deviceOffset=0L
         var calendar=CalendarRepository(db){time.n+deviceOffset}
         var ordinary=ProtectedPlanLedgerProof(db,client){"http://localhost"}
@@ -67,7 +89,7 @@ class AssistantDiaryAtomicCasProofTest{
         suspend fun pendingRefs()=db.syncDao().next(10).map{DiaryRowRef(it.entity,it.rowId)}.toSet()
     }
 
-    private fun withFixture(canonicalClock:Boolean=false,mode:String="full",leaseMode:Boolean=false,block:suspend ApplicationTestBuilder.(Fixture)->Unit)=testApplication{
+    private fun withFixture(canonicalClock:Boolean=false,mode:String="full",leaseMode:Boolean=false,runtime:Boolean=false,block:suspend ApplicationTestBuilder.(Fixture)->Unit)=testApplication{
         val database=Database.connect(TestDb.fresh())
         val access=requireNotNull(AssistantAccess.fromEnv("assistant.example.test",mapOf(
             "TRENER_ASSISTANT_ENABLED" to "true","TRENER_ASSISTANT_COACH_ID" to owner,"TRENER_ASSISTANT_MODE" to "durable_otp")))
@@ -78,15 +100,16 @@ class AssistantDiaryAtomicCasProofTest{
             auth.accounts.openSession(c,owner,"Fixture chosen phone")
         }
         val coachSession=database.tx{assertNotNull(auth.accounts.session(it,token))};val session=coachSession.second
-        val lease=if(leaseMode)AssistantInstallationLeaseProof(owner,reviewRequired=true)else null
-        val credential=if(lease==null)null else database.tx{c->
+        val runtimeStage=if(runtime)AssistantEnrollmentRequestProof(owner,bindingEnabled=true,workerEnabled=true)else null
+        val lease=if(leaseMode||runtime)AssistantInstallationLeaseProof(owner,reviewRequired=true)else null
+        val credential=if(lease==null||runtime)null else database.tx{c->
             c.update("INSERT INTO assistant_enrollment_request(coach_id,session_id,reviewed_at) VALUES (?,?,now())",owner,session)
             assertNotNull(lease.enroll(c,coachSession.first,session,true))
         }
         val grants=AssistantGrants(access,{time.n})
         database.tx{c->assertTrue(grants.save(c,auth.accounts,0,true,true));c.update(
             "UPDATE assistant_grant SET diary_read=true,diary_create=true,revision=revision+1 WHERE coach_id=?",owner)}
-        val stage=AssistantDiaryWireStage(session,device,epoch,canonicalClockProof=canonicalClock,lease=lease)
+        val stage=AssistantDiaryWireStage(session,device,epoch,canonicalClockProof=canonicalClock,lease=lease,runtimePriming=runtime)
         val client=createClient{
             followRedirects=false
             defaultRequest{
@@ -94,7 +117,7 @@ class AssistantDiaryAtomicCasProofTest{
             }
         }
         application{trener(database,auth=auth,sync=Sync{time.n},assistant=access,syncFenceProof=OwnerSyncFenceProof(owner,mapOf(session to device),ordinarySession=session){time.n},
-            assistantDiaryWire=stage)}
+            assistantDiaryWire=stage,assistantEnrollmentProof=runtimeStage)}
         val file=File.createTempFile("personalka-diary-wire",".db");file.delete()
         val db=personalkaDatabase(file.absolutePath);var f:Fixture?=null
         try{
@@ -127,7 +150,19 @@ class AssistantDiaryAtomicCasProofTest{
                 val row=rows.single{it["entity"]==JsonPrimitive(ref.entity)&&it["id"]==JsonPrimitive(ref.id)}
                 DiaryCanonicalBase(ref,row["seq"]!!.jsonPrimitive.long,row["data"]!!.jsonObject)
             }
-            assertTrue(fixture.ledger.enable(epoch,bases))
+            if(runtime){
+                val account=AccountRepository(AccountApi(client,client){"https://localhost"},MemoryTokens(token),prefs,"Fixture chosen phone",
+                    AssistantInstallationStore(FixtureVault())){owner}
+                account.refresh();assertTrue(account.account.value?.admin==true,"runtime ordinary profile refreshed")
+                val requested=assertNotNull(account.assistantEnrollment("request"),"runtime enrollment request");val request=assertNotNull(requested.requestId)
+                val bindingStage=assertNotNull(runtimeStage)
+                database.tx{c->assertTrue(bindingStage.reviewed(c,request))}
+                val snapshot=assertNotNull(fixture.sync.assistantReadiness(),"runtime clean sync snapshot")
+                assertEquals("reported",assertNotNull(account.reportAssistantInstallation(snapshot),"runtime secure report").state)
+                database.tx{c->val binding=assertNotNull(bindingStage.binding);assertTrue(binding.approve(c,request,assertNotNull(binding.roster(c).snapshot)))}
+                assertEquals("bound",assertNotNull(account.bindAssistantInstallation(snapshot),"runtime secure bind").state)
+                assertNull(account.assistantWorkerPermit(device));fixture.runtimeAccount=account
+            }else assertTrue(fixture.ledger.enable(epoch,bases))
             val store=DiaryWireStore(access,auth,stage){time.n}
             database.tx{c->
                 c.update("INSERT INTO owner_sync_fence(coach_id,epoch) VALUES (?,?)",owner,epoch)
@@ -254,4 +289,16 @@ class AssistantDiaryAtomicCasProofTest{
         val db=Database.connect(TestDb.fresh());application{trener(db)}
         assertEquals(HttpStatusCode.NotFound,client.post("/api/v1/assistant/diary-wire-proof/poll").status)
     }
+    @Test fun boundVaultRuntimePrimesThreeDiaryRowsAndRestartPreservesReceipt()=withFixture(canonicalClock=true,runtime=true){f->
+        val before=f.canonical();assertEquals(listOf(null,null,null),f.localFields())
+        f.deviceOffset=24*60*60*1000L
+        assertEquals(AssistantWorkerLifecycle.State.ACKNOWLEDGED,f.lifecycle().runOnce())
+        assertEquals("ACKNOWLEDGED",f.state());assertEquals(0,f.reserved());assertEquals(emptySet(),f.pendingRefs())
+        val after=f.canonical();assertTrue(f.refs.all{after.getValue(it).first>before.getValue(it).first})
+        assertEquals(listOf("Synthetic fact","Synthetic behavior","Synthetic next plan"),f.localFields())
+        f.reopen()
+        assertEquals(AssistantWorkerLifecycle.State.IDLE,f.lifecycle().runOnce())
+        assertEquals(after,f.canonical());assertEquals(emptySet(),f.pendingRefs())
+    }
+
 }
