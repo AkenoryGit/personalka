@@ -3628,3 +3628,7 @@ Exact owner web admin review using existing password/fake OTP, CSRF, origin and 
 
 ### Typed command lease binding (synthetic)
 Actual move/diary reserve/commit/ack bound to persistent own installation credential and owner-global lease; missing/revoked credential fails closed and uncertain lease retained. CI pending. No production.
+
+
+### FINAL VERIFIED CHECKPOINT — isolated only, no production
+Source c90b9780445bd0a35f25de3676f25bb1f69ccf19: full #51821233725/job160208541008 SUCCESS 1640 tests, 0 failures/skips, APK. Targeted #51821233751 19 tests (6 move +9 diary +2 browser +1 multi-device clock +1 owner review) success. Actual Chromium #51821233720 11 PASS. Optional V20 and owner review V21 exact full/Chromium evidence in docs/assistant-consolidated-proof.md. Android bounded partial launch/actual names/step2; next select ББ+ПТ before enabled Готово; no full onboarding/restart or actual online Android E2E proven. All code stages remain isolated/default absent; actual production read-only remains 647/schema10, main unchanged. No writes or real grant/fence/credential issuance. Remaining safe pilot gates in consolidated doc. This checkpoint supersedes earlier pending notes.
