@@ -4,7 +4,7 @@
 
 ### Diary browser exact preview + encrypted durable payload · 25.12.2026 (отдельный synthetic proof)
 
-[Архитектура и owner UI proposal](docs/assistant-diary-browser-architecture.md): V16 AES-GCM only encrypted new intent payload, exact own client/date/DONE lesson bounded selection, same-origin/CSRF/revision explicit three fields/next target preview+confirm, duplicate status no re-write, actual mobile multi-row CAS proof reused. Same-name other coach and wrong chosen excluded, scope/default off, encrypted durable fields and actual Ktor/Room synthetic save targeted CI pending. No real user data/activation. Real Chromium and actual upgraded Android UI/device lease next.
+[Архитектура и owner UI proposal](docs/assistant-diary-browser-architecture.md): V16 AES-GCM only encrypted new intent payload, exact own client/date/DONE lesson bounded selection, same-origin/CSRF/revision explicit three fields/next target preview+confirm, duplicate status no re-write, actual mobile multi-row CAS proof reused. Same-name other coach and wrong chosen excluded, scope/default off, encrypted durable fields and actual Ktor/Room synthetic save targeted #51815284883 success 7 tests zero fail/skip, full #51815284780 pending. No real user data/activation. Real Chromium and actual upgraded Android UI/device lease next.
 
 ### Atomic remote diary CAS synthetic proof · 25.12.2026 (отдельная изолированная ветка)
 
