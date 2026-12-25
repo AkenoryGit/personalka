@@ -14,3 +14,5 @@ Before execution, separately issue secure random per-install credential held out
 - Restore/rebind/logout/expired token/suspension: no command until new secure binding; unread pending and data retained. Fail closed if sessions/pending unknown.
 - Both platforms use same shared protocol; Android emulator and shared tests, no model fork.
 - Diary exact same client with multiple completed sessions requires time choice; no automatic association, missing sections preserved, successful acknowledgement/read-back only.
+
+Verified exact source 4e5630c226503de67e52038d67469167ea2d27c7: targeted #51816921474/job160194662986 2 request + 2 diary browser tests passed; full #51816921386/job160194778402 1629 tests zero failures/skips, APK. No production or real data.

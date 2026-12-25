@@ -3598,3 +3598,5 @@
 
 ### Assistant enrollment request and multi-device proof (isolated)
 Request-only shared settings and server route; no execution grant or fence. Device-independent future lease and multi-device test matrix in docs/assistant-multidevice-acceptance.md. CI pending. No production changes.
+
+Verified exact source 4e5630c226503de67e52038d67469167ea2d27c7: targeted #51816921474/job160194662986 2 request + 2 diary browser tests passed; full #51816921386/job160194778402 1629 tests zero failures/skips, APK. No production or real data.
