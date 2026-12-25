@@ -1,0 +1,138 @@
+# Disposable synthetic staging only. No deployment, no production secrets, read-only repository permission.
+name: Ассистент — регрессия чтения при write-proof
+on:
+  push:
+    branches: ['feature/assistant-write-proof']
+    paths:
+      - '.github/workflows/assistant-write-proof-staging.yml'
+      - '.github/scripts/assistant-grant-browser.mjs'
+      - '.github/scripts/assistant-fixture*'
+      - 'server/src/main/**'
+      - 'server/src/test/**'
+      - 'server/build.gradle.kts'
+      - 'shared/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    if: github.ref == 'refs/heads/feature/assistant-write-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: assistant_fixture
+          POSTGRES_PASSWORD: assistant_fixture
+          POSTGRES_DB: assistant_stage_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U assistant_fixture -d assistant_stage_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TRENER_DB_URL: jdbc:postgresql://127.0.0.1:5432/assistant_stage_test
+      TRENER_DB_USER: assistant_fixture
+      TRENER_DB_PASSWORD: assistant_fixture
+      TRENER_DOMAIN: assistant.example.test
+      TRENER_HOST: 127.0.0.1
+      TRENER_PORT: 8090
+      PGHOST: 127.0.0.1
+      PGUSER: assistant_fixture
+      PGPASSWORD: assistant_fixture
+      PGDATABASE: assistant_stage_test
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Собрать тестовый Ktor harness
+        run: ./gradlew :server:testClasses --console=plain
+      - name: Собрать предыдущий код 633 для проверки отката без восстановления базы
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/assistant-previous" 97b88aa2cfaeb7cc6c41635f6988b43f1ddf6d9f
+          (cd "$RUNNER_TEMP/assistant-previous" && GITHUB_RUN_NUMBER=633 ./gradlew :server:serverJar --console=plain)
+      - name: Установить Chromium только в тестовом runner
+        run: |
+          npm install --prefix "$RUNNER_TEMP/assistant-browser" --no-audit --no-fund playwright@1.58.2
+          "$RUNNER_TEMP/assistant-browser/node_modules/.bin/playwright" install --with-deps chromium
+          cp .github/scripts/assistant-grant-browser.mjs "$RUNNER_TEMP/assistant-browser/"
+          command -v psql || { sudo apt-get update && sudo apt-get install -y postgresql-client; }
+      - name: Запустить синтетический сервер и настоящий браузер
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Everything below is inside this disposable runner. No real account or database.
+          export TRENER_ASSISTANT_ENABLED=true
+          export TRENER_ASSISTANT_COACH_ID=0193a1b2-0000-7000-8000-00000000000a
+          export TRENER_ASSISTANT_MODE=durable_otp
+          export ASSISTANT_OTP_CAPTURE="$RUNNER_TEMP/assistant-grant-code"
+          unset TRENER_ASSISTANT_KEY_SHA256
+          server_pid=""
+          proxy_pid=""
+          stop_server() {
+            if [[ -n "$server_pid" ]]; then
+              kill -TERM -- "-$server_pid" 2>/dev/null || true
+              wait "$server_pid" 2>/dev/null || true
+              server_pid=""
+            fi
+            for i in {1..20}; do
+              if ! curl --max-time 1 --silent http://127.0.0.1:8090/health >/dev/null; then return; fi
+              sleep 1
+            done
+            echo "FAIL: fixture server did not stop"; exit 1
+          }
+          cleanup() {
+            if [[ -n "$proxy_pid" ]]; then sudo kill "$proxy_pid" 2>/dev/null || true; fi
+            if [[ -n "$server_pid" ]]; then kill -TERM -- "-$server_pid" 2>/dev/null || true; fi
+            rm -f "$RUNNER_TEMP"/assistant-grant-{admin-code,code,admin-state.json,device-state.json}
+          }
+          trap cleanup EXIT
+          start_fixture() {
+            setsid ./gradlew --no-daemon :server:assistantGrantBrowserFixture --console=plain > "$RUNNER_TEMP/assistant-grant-server.log" 2>&1 &
+            server_pid=$!
+            for i in {1..120}; do if curl --fail --silent http://127.0.0.1:8090/health >/dev/null; then break; fi; sleep 1; done
+            curl --fail --silent http://127.0.0.1:8090/health | grep -qx 'схема 10'
+          }
+          start_fixture
+          sed -n '/^WITH fixture/,$p' .github/scripts/assistant-fixture.sql | psql --set ON_ERROR_STOP=1
+          before="$(psql -Atc "SELECT md5(string_agg(row_to_json(s)::text, '' ORDER BY s.owner,s.entity,s.id)) FROM sync_row s WHERE deleted_at IS NULL")"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=assistant.example.test' \
+            -addext 'subjectAltName=DNS:assistant.example.test' \
+            -keyout "$RUNNER_TEMP/assistant-test.key" -out "$RUNNER_TEMP/assistant-test.crt" >/dev/null 2>&1
+          printf '127.0.0.1 assistant.example.test\n' | sudo tee -a /etc/hosts >/dev/null
+          sudo -n python3 .github/scripts/assistant-fixture-proxy.py "$RUNNER_TEMP/assistant-test.crt" "$RUNNER_TEMP/assistant-test.key" > "$RUNNER_TEMP/assistant-proxy.log" 2>&1 &
+          proxy_pid=$!
+          for i in {1..20}; do if curl --noproxy '*' --insecure --fail --silent https://assistant.example.test/health >/dev/null; then break; fi; sleep 1; done
+          curl --noproxy '*' --insecure --fail --silent https://assistant.example.test/health
+          # The self-signed certificate is trusted only inside the Playwright fixture context.
+          node "$RUNNER_TEMP/assistant-browser/assistant-grant-browser.mjs" pair
+          stop_server
+          # Actual previous binary with schema 10 and same nonproduction configuration; unknown mode must be closed.
+          setsid java -jar "$RUNNER_TEMP/assistant-previous/server/build/libs/personalka-server.jar" > "$RUNNER_TEMP/assistant-previous.log" 2>&1 &
+          server_pid=$!
+          for i in {1..90}; do if curl --fail --silent http://127.0.0.1:8090/health >/dev/null; then break; fi; sleep 1; done
+          old_health="$(curl --fail --silent http://127.0.0.1:8090/health)"
+          grep -qx 'версия 0.1.633' <<<"$old_health"
+          grep -qx 'схема 10' <<<"$old_health"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/assistant)" = 404
+          echo 'PASS: actual previous 633 binary connects to additive schema 10, assistant unavailable'
+          stop_server
+          start_fixture
+          node "$RUNNER_TEMP/assistant-browser/assistant-grant-browser.mjs" resume
+          after="$(psql -Atc "SELECT md5(string_agg(row_to_json(s)::text, '' ORDER BY s.owner,s.entity,s.id)) FROM sync_row s WHERE deleted_at IS NULL")"
+          test "$before" = "$after"
+          echo 'PASS: active synthetic sync rows unchanged after browser actions and rollback'
+          test "$(psql -Atc "SELECT count(*) FROM assistant_device_session")" = 0
+          test "$(psql -Atc "SELECT count(*) FROM assistant_grant WHERE enabled")" = 0
+          test "$(psql -Atc "SELECT count(*) FROM coach_session")" = 0
+          echo 'PASS: revoked device and disabled grant, normal coach session not created'
