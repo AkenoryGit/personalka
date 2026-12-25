@@ -130,3 +130,12 @@ tasks.register<JavaExec>("assistantRuntimeAndroidFixture") {
     classpath = sourceSets.test.get().runtimeClasspath
     mainClass.set("com.akenory.personalka.server.AssistantRuntimeAndroidFixture")
 }
+
+
+// CI-only actual two-phone online cohort, never included in server jar.
+tasks.register<JavaExec>("assistantRuntimeAndroidMultiFixture") {
+    group = "verification"
+    dependsOn("testClasses")
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("com.akenory.personalka.server.AssistantRuntimeAndroidMultiFixture")
+}
