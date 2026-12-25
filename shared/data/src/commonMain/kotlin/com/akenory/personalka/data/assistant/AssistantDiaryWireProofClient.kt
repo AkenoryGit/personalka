@@ -32,7 +32,8 @@ class AssistantDiaryWireProofClient(
         return AssistantDiaryMultirowProof(db,calendar.withTrustedAssistantClock(trusted),canonicalClockProof=true,clock=trusted)
     }
     private fun malformed():Nothing=throw AccountException(AccountException.SERVER,"Неверный ответ proof дневника")
-    private fun JsonObject.text(name:String)=(this[name] as? JsonPrimitive)?.takeIf{it.isString}?.contentOrNull?:malformed()
+    private fun JsonObject.optionalText(name:String)=(this[name] as? JsonPrimitive)?.takeIf{it.isString}?.contentOrNull
+    private fun JsonObject.text(name:String)=optionalText(name)?:malformed()
     private fun JsonObject.long(name:String)=(this[name] as? JsonPrimitive)?.takeUnless{it.isString}?.longOrNull?:malformed()
     private suspend fun call(token:String,device:String,epoch:String,path:String,extra:Map<String,JsonElement> = emptyMap()):JsonObject{
         val body=JsonObject(mapOf("device_id" to JsonPrimitive(device),"epoch" to JsonPrimitive(epoch),"capability" to JsonPrimitive("assistant_diary_wire_proof_v1"))+extra)
@@ -41,18 +42,23 @@ class AssistantDiaryWireProofClient(
         }}
     }
     private fun parse(row:JsonObject):Command{
-        if(row.keys!=setOf("command_id","epoch","state","local_coach_id","training_id","client_id","participation_id","next_id","source_seq","source_version","source_updated_at","source_start",
+        if(row.keys!=setOf("command_id","epoch","state","local_coach_id","training_id","client_id","participation_id","next_id","next_entity","source_seq","source_version","source_updated_at","source_start",
                 "participation_seq","participation_version","participation_updated_at","next_seq","next_version","next_updated_at","next_start","fact","behavior","next_plan","issued_at","expires_at"))malformed()
         fun version(key:String)=row.long(key).takeIf{it in 1..Int.MAX_VALUE.toLong()}?.toInt()?:malformed()
         fun time(key:String)=runCatching{LocalDateTime.parse(row.text(key))}.getOrElse{malformed()}
         val r=AssistantDiaryRequest(row.text("command_id"),row.text("local_coach_id"),row.text("training_id"),row.text("client_id"),row.text("participation_id"),
             DiaryRevision(version("source_version"),row.long("source_updated_at")),DiaryRevision(version("participation_version"),row.long("participation_updated_at")),time("source_start"),
-            row.text("fact"),row.text("behavior"),row.text("next_plan"),
-            DiaryNextTarget.Training(row.text("next_id"),DiaryRevision(version("next_version"),row.long("next_updated_at")),time("next_start")),
+            row.text("fact"),row.optionalText("behavior"),row.optionalText("next_plan"),
+            when(row.optionalText("next_entity")){
+                "training"->DiaryNextTarget.Training(row.text("next_id"),DiaryRevision(version("next_version"),row.long("next_updated_at")),time("next_start"))
+                "client"->DiaryNextTarget.Client(row.text("next_id"),DiaryRevision(version("next_version"),row.long("next_updated_at")))
+                null->null
+                else->malformed()
+            },
             row.long("issued_at"),row.long("expires_at"))
         val seqs=linkedMapOf(DiaryRowRef("training",r.trainingId) to row.long("source_seq"),
-            DiaryRowRef("participation",r.participationId) to row.long("participation_seq"),
-            DiaryRowRef("training",requireNotNull(r.target).id) to row.long("next_seq"))
+            DiaryRowRef("participation",r.participationId) to row.long("participation_seq"))
+        r.targetRef()?.let{seqs[it]=row.long("next_seq")}
         if(seqs.values.any{it<=0})malformed()
         return Command(r,row.text("epoch"),row.text("state"),seqs)
     }
@@ -114,7 +120,7 @@ class AssistantDiaryWireProofClient(
                 return@exclusiveProtectedProof Outcome(r.commandId,state)
             }
             val a=receipt(result["rows"] as? JsonArray?:malformed())
-            if(a.size!=3||a.map{it.ref}.toSet()!=requested.map{it.ref}.toSet()||a.any{row->
+            if(a.size!=requested.size||a.map{it.ref}.toSet()!=requested.map{it.ref}.toSet()||a.any{row->
                     val old=requested.single{it.ref==row.ref};row.seq<=old.seq||row.version!=old.version||(if(canonicalClockProof)row.updated<=0 else row.updated!=old.updated)})malformed()
             afterCommit()
             if(ledger.acknowledge(b,a)!=ProtectedDiaryLedgerProof.Ack.CLEARED)

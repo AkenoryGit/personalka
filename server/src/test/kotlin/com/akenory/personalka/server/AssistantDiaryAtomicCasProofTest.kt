@@ -46,7 +46,7 @@ class AssistantDiaryAtomicCasProofTest{
         var ordinary=ProtectedPlanLedgerProof(db,client){"http://localhost"}
         var ledger=ProtectedDiaryLedgerProof(db,canonicalClockProof=canonicalClock)
         var sync=SyncRepository(db,SyncApi(client){"http://localhost"},MemoryTokens(token),prefs,owner={"a@example.test"},protectedProof=ordinary){time.n+deviceOffset}
-        val refs=listOf(DiaryRowRef("training",r.trainingId),DiaryRowRef("participation",r.participationId),DiaryRowRef("training",assertNotNull(r.target).id))
+        val refs=r.dependencyRefs()
         fun worker(before:suspend ()->Unit={},after:suspend ()->Unit={})=
             AssistantDiaryWireProofClient(db,calendar,sync,ledger,client,{"http://localhost"},{time.n+deviceOffset},before,after,canonicalClockProof=canonicalClock)
         fun reopen(){
@@ -62,11 +62,11 @@ class AssistantDiaryAtomicCasProofTest{
         suspend fun state():String?=database.tx{it.queryOne("SELECT state FROM assistant_diary_wire_proof_intent WHERE coach_id=? AND command_id=?",owner,r.commandId){rs->rs.getString(1)}}
         suspend fun reserved():Int=database.tx{it.queryOne("SELECT count(*) FROM owner_sync_reserved_row WHERE coach_id=?",owner){rs->rs.getInt(1)}?:-1}
         suspend fun localFields()=listOf(db.trainingDao().training(r.trainingId)?.fact,db.trainingDao().participationsOf(r.trainingId).single().behavior,
-            db.trainingDao().training(assertNotNull(r.target).id)?.plan)
+            when(val target=r.target){is DiaryNextTarget.Training->db.trainingDao().training(target.id)?.plan;is DiaryNextTarget.Client->db.clientDao().client(target.id)?.pendingPlan;null->null})
         suspend fun pendingRefs()=db.syncDao().next(10).map{DiaryRowRef(it.entity,it.rowId)}.toSet()
     }
 
-    private fun withFixture(canonicalClock:Boolean=false,block:suspend ApplicationTestBuilder.(Fixture)->Unit)=testApplication{
+    private fun withFixture(canonicalClock:Boolean=false,mode:String="full",block:suspend ApplicationTestBuilder.(Fixture)->Unit)=testApplication{
         val database=Database.connect(TestDb.fresh())
         val access=requireNotNull(AssistantAccess.fromEnv("assistant.example.test",mapOf(
             "TRENER_ASSISTANT_ENABLED" to "true","TRENER_ASSISTANT_COACH_ID" to owner,"TRENER_ASSISTANT_MODE" to "durable_otp")))
@@ -100,11 +100,17 @@ class AssistantDiaryAtomicCasProofTest{
             val place=settings.places.first().single{it.shortName=="ББ"}.id
             fun rev(f:com.akenory.personalka.data.db.SyncFields)=DiaryRevision(f.version,f.updatedAt)
             val id=assertNotNull(assertIs<SaveResult.Saved>(calendar.forms.create(TrainingDraft(LocalDateTime(2026,12,26,13,0),pt,listOf(kid),null,place,50,null,"Original plan"))).createdId)
-            val nextId=assertNotNull(assertIs<SaveResult.Saved>(calendar.forms.create(TrainingDraft(LocalDateTime(2026,12,27,13,0),pt,listOf(kid),null,place,50))).createdId)
+            val nextId=if(mode=="client_plan")null else assertNotNull(assertIs<SaveResult.Saved>(calendar.forms.create(TrainingDraft(LocalDateTime(2026,12,27,13,0),pt,listOf(kid),null,place,50))).createdId)
             time.n+=1000;calendar.cards.closeEnded();time.n+=1000
-            val t=assertNotNull(db.trainingDao().training(id));val p=db.trainingDao().participationsOf(id).single();val n=assertNotNull(db.trainingDao().training(nextId))
+            if(mode in setOf("fact_only","client_plan")){calendar.diaries.saveBehavior(id,kid,"Existing behavior");time.n+=1000}
+            val t=assertNotNull(db.trainingDao().training(id));val p=db.trainingDao().participationsOf(id).single();val n=nextId?.let{assertNotNull(db.trainingDao().training(it))}
+            val target=when(mode){
+                "fact_only","fact_behavior"->null
+                "client_plan"->assertNotNull(db.clientDao().client(kid)).let{DiaryNextTarget.Client(kid,rev(it.sync))}
+                else->requireNotNull(n).let{DiaryNextTarget.Training(it.id,rev(it.sync),it.start)}
+            }
             val req=AssistantDiaryRequest("fixture_diary_wire_command",t.sync.coachId,id,kid,p.id,rev(t.sync),rev(p.sync),t.start,
-                "Synthetic fact","Synthetic behavior","Synthetic next plan",DiaryNextTarget.Training(nextId,rev(n.sync),n.start),time.n,time.n+300_000)
+                "Synthetic fact",if(mode in setOf("fact_only","client_plan"))null else "Synthetic behavior",if(target==null)null else "Synthetic next plan",target,time.n,time.n+300_000)
             val prefs=MemoryPrefs().apply{putString("sync.device",device)}
             val fixture=Fixture(database,client,token,prefs,file,time,req,grants,db,canonicalClock);f=fixture
             assertTrue(fixture.sync.connect());assertEquals(0,db.syncDao().pending())
@@ -198,6 +204,42 @@ class AssistantDiaryAtomicCasProofTest{
             f.db.trainingDao().training(requireNotNull(f.r.target).id)!!.sync.updatedAt)
         assertEquals(committed.values.map{it.second["updatedAt"]!!.jsonPrimitive.long},localStamps)
         assertEquals(listOf("Synthetic fact","Synthetic behavior","Synthetic next plan"),f.localFields())
+    }
+
+    @Test fun factOnlyPreservesExistingBehaviorAndDoesNotMutateUnspecifiedPlan()=withFixture(canonicalClock=true,mode="fact_only"){f->
+        val before=f.canonical();assertEquals(listOf(null,"Existing behavior",null),f.localFields())
+        val unrelatedBefore=f.database.tx{c->c.query("SELECT seq,data::text FROM sync_row WHERE owner=? AND entity='training' AND id<>?",owner,f.r.trainingId){it.getLong(1) to it.getString(2)}}
+        f.time.n+=1000
+        assertEquals("ACKNOWLEDGED",assertNotNull(f.worker(before={f.time.n+=1000}).runNext(f.token,device,epoch)).state)
+        assertEquals(listOf("Synthetic fact","Existing behavior",null),f.localFields())
+        val after=f.canonical()
+        assertTrue(after.getValue(f.refs[0]).first>before.getValue(f.refs[0]).first)
+        assertEquals(before.getValue(f.refs[1]),after.getValue(f.refs[1]))
+        assertEquals(unrelatedBefore,f.database.tx{c->c.query("SELECT seq,data::text FROM sync_row WHERE owner=? AND entity='training' AND id<>?",owner,f.r.trainingId){it.getLong(1) to it.getString(2)}})
+        assertEquals(0,f.reserved());assertEquals(emptySet(),f.pendingRefs())
+    }
+
+    @Test fun factBehaviorOnlyChangesTwoRowsWithoutInventedPlan()=withFixture(canonicalClock=true,mode="fact_behavior"){f->
+        val before=f.canonical();f.time.n+=1000
+        assertEquals("ACKNOWLEDGED",assertNotNull(f.worker().runNext(f.token,device,epoch)).state)
+        assertEquals(listOf("Synthetic fact","Synthetic behavior",null),f.localFields())
+        val after=f.canonical();assertTrue(f.refs.all{after.getValue(it).first>before.getValue(it).first})
+        assertEquals(0,f.reserved());assertEquals(emptySet(),f.pendingRefs())
+    }
+
+    @Test fun noNextLessonSavesPendingPlanOnClientAndPreservesOmittedBehaviorAcrossLostReply()=withFixture(canonicalClock=true,mode="client_plan"){f->
+        val before=f.canonical();assertEquals(listOf(null,"Existing behavior",null),f.localFields())
+        f.time.n+=1000
+        assertFailsWith<IllegalStateException>{f.worker(before={f.time.n+=1_000},after={error("lost optional plan receipt")}).runNext(f.token,device,epoch)}
+        assertEquals("COMMITTED",f.state());assertEquals(3,f.reserved());assertEquals(f.r.writeRefs().toSet(),f.pendingRefs())
+        val committed=f.canonical()
+        assertEquals(before.getValue(f.refs[1]),committed.getValue(f.refs[1]))
+        assertEquals("Synthetic next plan",committed.getValue(f.refs[2]).second["pendingPlan"]!!.jsonPrimitive.content)
+        assertEquals(listOf("Synthetic fact","Existing behavior","Synthetic next plan"),f.localFields())
+        f.reopen()
+        assertEquals("ACKNOWLEDGED",assertNotNull(f.worker().runNext(f.token,device,epoch)).state)
+        assertEquals(committed,f.canonical());assertEquals(0,f.reserved());assertEquals(emptySet(),f.pendingRefs())
+        assertEquals(listOf("Synthetic fact","Existing behavior","Synthetic next plan"),f.localFields())
     }
 
     @Test fun diaryRemoteProofAbsentByDefault()=testApplication{

@@ -210,7 +210,8 @@ class ProtectedPlanLedgerProof(
     internal suspend fun observeOrdinary(connection:PooledConnection,change:JsonObject):Boolean=with(connection){
         val entity=change.text("entity")?:return@with false
         val id=change.text("id")?:return@with false
-        if(entity=="participation")return@with observeParticipation(id,change)
+        if(entity=="participation")return@with observeAuxiliary("participation",id,change,setOf("behavior","version","updatedAt"))
+        if(entity=="client")return@with observeAuxiliary("client",id,change,setOf("pendingPlan","version","updatedAt"))
         if(entity!="training")return@with false
         val prior=shadow(id)?:return@with false
         val data=change["data"] as? JsonObject?:throw IllegalStateException("protected incoming missing")
@@ -225,39 +226,38 @@ class ProtectedPlanLedgerProof(
 
 
     /** Actual protected ordinary pull for the diary participation row. No LWW or pending deletion. */
-    private suspend fun PooledConnection.observeParticipation(id:String,change:JsonObject):Boolean{
-        val old=one("SELECT epoch,seq,canonicalJson FROM sync_cas_shadow WHERE entity='participation' AND rowId=?",id){
+    private suspend fun PooledConnection.observeAuxiliary(entity:String,id:String,change:JsonObject,allowed:Set<String>):Boolean{
+        val old=one("SELECT epoch,seq,canonicalJson FROM sync_cas_shadow WHERE entity=? AND rowId=?",entity,id){
             Shadow(it.getText(0),it.getLong(1),parse(it.getText(2)))
         }?:return false
         val canonical=change["data"] as? JsonObject?:error("protected participation unavailable")
         val seq=change.n("seq")?:error("protected participation seq")
-        val allowed=setOf("behavior","version","updatedAt")
         if(canonical.text("id")!=id||canonical.text("coachId")!=old.row.text("coachId")||change["deleted_at"]!=JsonNull||
             canonical["deletedAt"] !in listOf(null,JsonNull)||change.n("version")!=canonical.n("version")||
             change.n("updated_at")!=canonical.n("updatedAt")||seq<old.seq||
             (seq==old.seq&&canonical!=old.row)||(seq>old.seq&&(canonical.n("version")?:0L)<=(old.row.n("version")?:Long.MAX_VALUE)))
             error("protected participation revision")
-        val queued=SyncOutbox.pending(this,"participation",id)
-        val state=one("SELECT state FROM sync_cas_pending WHERE entity='participation' AND rowId=?",id){it.getText(0)}
+        val queued=SyncOutbox.pending(this,entity,id)
+        val state=one("SELECT state FROM sync_cas_pending WHERE entity=? AND rowId=?",entity,id){it.getText(0)}
         if(queued||state!=null){
             if(!queued||state==null)error("protected participation pending")
             if(seq>old.seq){
-                run("UPDATE sync_cas_shadow SET seq=?,canonicalJson=? WHERE entity='participation' AND rowId=?",seq,canonical.toString(),id)
-                if(state=="PENDING")run("UPDATE sync_cas_pending SET state='CONFLICT' WHERE entity='participation' AND rowId=?",id)
+                run("UPDATE sync_cas_shadow SET seq=?,canonicalJson=? WHERE entity=? AND rowId=?",seq,canonical.toString(),entity,id)
+                if(state=="PENDING")run("UPDATE sync_cas_pending SET state='CONFLICT' WHERE entity=? AND rowId=?",entity,id)
             }
             return true
         }
-        val local=SyncOutbox.read(this,"participation",id)?:error("protected participation missing")
+        val local=SyncOutbox.read(this,entity,id)?:error("protected participation missing")
         if(local.filterKeys{it !in allowed}!=canonical.filterKeys{it !in allowed})error("protected participation change")
         if(local!=canonical){
-            val columns=SyncOutbox.columns(this,"participation")
+            val columns=SyncOutbox.columns(this,entity)
             if(canonical.keys!=columns)error("protected participation columns")
-            SyncOutbox.write(this,"participation",canonical,columns)
-            if(SyncOutbox.read(this,"participation",id)!=canonical)error("protected participation apply")
-            SyncOutbox.forget(this,"participation",id)
-            run("DELETE FROM sync_cas_pending WHERE entity='participation' AND rowId=?",id)
+            SyncOutbox.write(this,entity,canonical,columns)
+            if(SyncOutbox.read(this,entity,id)!=canonical)error("protected participation apply")
+            SyncOutbox.forget(this,entity,id)
+            run("DELETE FROM sync_cas_pending WHERE entity=? AND rowId=?",entity,id)
         }
-        run("UPDATE sync_cas_shadow SET seq=?,canonicalJson=? WHERE entity='participation' AND rowId=?",seq,canonical.toString(),id)
+        run("UPDATE sync_cas_shadow SET seq=?,canonicalJson=? WHERE entity=? AND rowId=?",seq,canonical.toString(),entity,id)
         return true
     }
 

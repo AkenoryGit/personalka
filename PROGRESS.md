@@ -3616,3 +3616,7 @@ Integrates verified shared enrollment UI and real Chromium test fixture with cum
 
 ### V19 remote canonical clock proof (consolidated)
 Exact submitted replay stamps and server canonical receipt for actual move and three-row diary; authenticated poll trusted clock with monotonic elapsed and actual domain repository, local matching snapshot normalization only. Tests and Chromium/full CI pending. No production.
+
+
+### V20 optional diary proof (consolidated)
+Mandatory fact; omitted behavior/plan preserved, 1–3 actual mutation rows, exact guarded dependencies, client pendingPlan fallback, protected auxiliary pull. Corrected Chromium health guard from schema16 to schema20. CI pending. No production.

@@ -24,6 +24,21 @@ enum class AssistantDiaryRefusal{
 }
 
 data class DiaryRowRef(val entity:String,val id:String)
+fun AssistantDiaryRequest.targetRef():DiaryRowRef?=when(val t=target){
+    is DiaryNextTarget.Training->DiaryRowRef("training",t.id)
+    is DiaryNextTarget.Client->DiaryRowRef("client",t.id)
+    null->null
+}
+fun AssistantDiaryRequest.dependencyRefs():List<DiaryRowRef> =
+    listOfNotNull(DiaryRowRef("training",trainingId),DiaryRowRef("participation",participationId),targetRef())
+fun AssistantDiaryRequest.writeRefs():List<DiaryRowRef> =
+    listOfNotNull(DiaryRowRef("training",trainingId),behavior?.let{DiaryRowRef("participation",participationId)},targetRef())
+fun AssistantDiaryRequest.revisionOf(ref:DiaryRowRef):DiaryRevision=when(ref){
+    DiaryRowRef("training",trainingId)->trainingRevision
+    DiaryRowRef("participation",participationId)->participationRevision
+    targetRef()->requireNotNull(target).revision
+    else->error("unexpected diary ref")
+}
 object AssistantDiaryRules{
     const val MAX_TTL_MS=300_000L
     const val MAX_TEXT=4096

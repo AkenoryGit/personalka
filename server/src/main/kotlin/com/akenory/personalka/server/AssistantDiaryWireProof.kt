@@ -35,12 +35,8 @@ private const val DIARY_ROOT="/assistant/diary-proof"
 private fun JsonObject.dText(k:String)=(this[k] as? JsonPrimitive)?.takeIf{it.isString}?.contentOrNull
 private fun JsonObject.dLong(k:String)=(this[k] as? JsonPrimitive)?.takeUnless{it.isString}?.longOrNull
 private fun dState(state:String)=buildJsonObject{put("state",state)}
-private fun AssistantDiaryRequest.refs():List<DiaryRowRef> = listOf(DiaryRowRef("training",trainingId),DiaryRowRef("participation",participationId),DiaryRowRef("training",requireNotNull(target).id))
-private fun AssistantDiaryRequest.revision(ref:DiaryRowRef):DiaryRevision=when(ref){
-    DiaryRowRef("training",trainingId)->trainingRevision
-    DiaryRowRef("participation",participationId)->participationRevision
-    else->requireNotNull(target).revision
-}
+private fun AssistantDiaryRequest.refs():List<DiaryRowRef> = dependencyRefs()
+private fun AssistantDiaryRequest.revision(ref:DiaryRowRef):DiaryRevision=revisionOf(ref)
 private data class Base(val ref:DiaryRowRef,val seq:Long,val row:JsonObject)
 private data class RowStamp(val version:Long,val updated:Long)
 private data class Stored(
@@ -63,7 +59,7 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
         val nonce=ByteArray(12).also(random::nextBytes)
         val cipher=Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE,SecretKeySpec(stage.payloadKey,"AES"),GCMParameterSpec(128,nonce));cipher.updateAAD(aad(r.commandId,stage.epoch,rev))
-        val plain=buildJsonObject{put("fact",r.fact);put("behavior",requireNotNull(r.behavior));put("next_plan",requireNotNull(r.nextPlan))}.toString().toByteArray(Charsets.UTF_8)
+        val plain=buildJsonObject{put("fact",r.fact);put("behavior",r.behavior);put("next_plan",r.nextPlan)}.toString().toByteArray(Charsets.UTF_8)
         return try{nonce to cipher.doFinal(plain)}finally{plain.fill(0)}
     }
     private fun decrypt(id:String,epoch:String,rev:Long,nonce:ByteArray?,encrypted:ByteArray?):JsonObject=try{
@@ -149,18 +145,22 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
         val p=raw(c,DiaryRowRef("participation",pId))?:return null
         if(p.seq!=choice.participationSeq||p.revision!=choice.participationRevision)return null
         val start=runCatching{LocalDateTime.parse(t.data.dText("start").orEmpty())}.getOrNull()?:return null
-        // First proof supports an existing next planned personal session only. Local actual domain rechecks earliest target.
-        val nextId=c.queryOne("""SELECT t.id FROM sync_row p JOIN sync_row t ON t.owner=p.owner AND t.entity='training' AND t.deleted_at IS NULL AND t.id=p.data->>'trainingId'
+        // Optional plan targets the next actual planned session or the client pendingPlan, never invents text.
+        val nextId=if(plan.isBlank())null else c.queryOne("""SELECT t.id FROM sync_row p JOIN sync_row t ON t.owner=p.owner AND t.entity='training' AND t.deleted_at IS NULL AND t.id=p.data->>'trainingId'
             WHERE p.owner=? AND p.entity='participation' AND p.deleted_at IS NULL AND p.data->>'clientId'=? AND p.data->>'status' NOT IN ('CANCELLED','CANCELLED_CHARGED')
               AND t.data->>'status'='PLANNED' AND t.data->>'start'>? AND t.data->>'groupId' IS NULL
-            ORDER BY t.data->>'start',t.id LIMIT 1""",access.coachId,choice.client,start.toString()){it.getString(1)}?:return null
-        val n=raw(c,DiaryRowRef("training",nextId))?:return null
-        val nextStart=runCatching{LocalDateTime.parse(n.data.dText("start").orEmpty())}.getOrNull()?:return null
+            ORDER BY t.data->>'start',t.id LIMIT 1""",access.coachId,choice.client,start.toString()){it.getString(1)}
+        val n=if(plan.isBlank())null else {raw(c,if(nextId==null)DiaryRowRef("client",choice.client)else DiaryRowRef("training",nextId))?:return null}
+        val target=when{
+            n==null->null
+            n.ref.entity=="client"->DiaryNextTarget.Client(n.ref.id,n.revision)
+            else->DiaryNextTarget.Training(n.ref.id,n.revision,runCatching{LocalDateTime.parse(n.data.dText("start").orEmpty())}.getOrNull()?:return null)
+        }
         val local=t.data.dText("coachId")?:return null
         val issued=now()
         val r=AssistantDiaryRequest(UUID.randomUUID().toString(),local,t.ref.id,choice.client,p.ref.id,t.revision,p.revision,start,
-            fact,behavior,plan,DiaryNextTarget.Training(n.ref.id,n.revision,nextStart),issued,issued+AssistantDiaryRules.MAX_TTL_MS)
-        val seqs=listOf(t,p,n).associate{it.ref to it.seq}
+            fact,behavior.takeIf{it.isNotBlank()},plan.takeIf{it.isNotBlank()},target,issued,issued+AssistantDiaryRules.MAX_TTL_MS)
+        val seqs=listOfNotNull(t,p,n).associate{it.ref to it.seq}
         if(AssistantDiaryRules.problem(r,issued)!=null||readBases(c,r,seqs)==null)return null
         val secret=token()
         return DiaryBrowserPreview(r,seqs,deps(c),rev,browserHash(key),previewHash(secret),choice.name) to secret
@@ -193,8 +193,8 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
         return "${pair.first}:${pair.second}:$purge"
     }
     private fun readBases(c:Connection,r:AssistantDiaryRequest,seqs:Map<DiaryRowRef,Long>):List<Base>?{
-        val target=r.target as? DiaryNextTarget.Training?:return null
-        if(r.behavior==null||r.nextPlan==null||seqs.keys!=r.refs().toSet())return null
+        val target=r.target
+        if(seqs.keys!=r.refs().toSet())return null
         val rows=mutableListOf<Base>()
         for(ref in r.refs()){
             val expected=r.revision(ref)
@@ -206,17 +206,23 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
                 data["deletedAt"] !in listOf(null,JsonNull)||data.dText("scope")=="CLUB")return null
             rows+=Base(ref,stamp[0],data)
         }
-        val t=rows[0].row;val p=rows[1].row;val next=rows[2].row
+        val t=rows[0].row;val p=rows[1].row;val next=rows.getOrNull(2)?.row
         fun own(t:JsonObject)=t.dText("owner")=="SELF"&&t.dText("conductedBy")=="SELF"&&t["seriesId"] in listOf(null,JsonNull)&&t["groupId"] in listOf(null,JsonNull)
-        if(!own(t)||!own(next)||t.dText("status")!="DONE"||next.dText("status")!="PLANNED"||
-            t.dText("start")!=r.start.toString()||next.dText("start")!=target.start.toString()||
-            t.dLong("doneAt")==null||!t.dText("fact").isNullOrBlank()||!p.dText("behavior").isNullOrBlank()||
-            !next.dText("plan").isNullOrBlank()||next["planCarriedFromId"] !in listOf(null,JsonNull)||next["planCarriedText"] !in listOf(null,JsonNull)||
+        if(!own(t)||t.dText("status")!="DONE"||t.dText("start")!=r.start.toString()||
+            t.dLong("doneAt")==null||!t.dText("fact").isNullOrBlank()||(r.behavior!=null&&!p.dText("behavior").isNullOrBlank())||
             p.dText("trainingId")!=r.trainingId||p.dText("clientId")!=r.clientId||p.dText("status")!="ATTENDED"||p.dText("coach")!="SELF")return null
         // Exact one existing participation for source and next. Local actual domain also revalidates type/settings/next target.
-        val nextPeople=c.query("SELECT data->>'clientId',data->>'status',data->>'coach' FROM sync_row WHERE owner=? AND entity='participation' AND deleted_at IS NULL AND data->>'trainingId'=?",
-            access.coachId,target.id){listOf(it.getString(1),it.getString(2),it.getString(3))}
-        if(nextPeople.singleOrNull()!=listOf(r.clientId,"EXPECTED","SELF"))return null
+        when(target){
+            is DiaryNextTarget.Training->{
+                if(next==null||!own(next)||next.dText("status")!="PLANNED"||next.dText("start")!=target.start.toString()||
+                    !next.dText("plan").isNullOrBlank()||next["planCarriedFromId"] !in listOf(null,JsonNull)||next["planCarriedText"] !in listOf(null,JsonNull))return null
+                val nextPeople=c.query("SELECT data->>'clientId',data->>'status',data->>'coach' FROM sync_row WHERE owner=? AND entity='participation' AND deleted_at IS NULL AND data->>'trainingId'=?",
+                    access.coachId,target.id){listOf(it.getString(1),it.getString(2),it.getString(3))}
+                if(nextPeople.singleOrNull()!=listOf(r.clientId,"EXPECTED","SELF"))return null
+            }
+            is DiaryNextTarget.Client->if(next==null||target.id!=r.clientId||next.dText("status")!="ACTIVE"||!next.dText("pendingPlan").isNullOrBlank())return null
+            null->if(next!=null)return null
+        }
         val people=c.queryOne("SELECT count(*) FROM sync_row WHERE owner=? AND entity='participation' AND deleted_at IS NULL AND data->>'trainingId'=?",access.coachId,r.trainingId){it.getInt(1)}
         if(people!=1)return null
         return rows
@@ -230,29 +236,34 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
         return true
     }
     private fun insert(c:Connection,r:AssistantDiaryRequest,seqs:Map<DiaryRowRef,Long>,rev:Long,stamp:String,browser:ByteArray?,preview:ByteArray?){
-        val target=r.target as DiaryNextTarget.Training
+        val target=r.target
         val encrypted=encrypt(r,rev)
         c.update("""INSERT INTO assistant_diary_wire_proof_intent(command_id,coach_id,epoch,grant_revision,mobile_session_id,device_id,
             local_coach_id,training_id,client_id,participation_id,next_id,source_seq,source_version,source_updated_at,source_start,
-            participation_seq,participation_version,participation_updated_at,next_seq,next_version,next_updated_at,next_start,
+            participation_seq,participation_version,participation_updated_at,next_seq,next_version,next_updated_at,next_start,next_entity,
             deps_stamp,issued_at,expires_at,state,payload_nonce,payload_cipher,browser_hash,preview_hash)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'QUEUED',?,?,?,?)""",r.commandId,access.coachId,stage.epoch,rev,stage.sessionId,stage.deviceId,
-            r.localCoachId,r.trainingId,r.clientId,r.participationId,target.id,seqs[DiaryRowRef("training",r.trainingId)],r.trainingRevision.version,r.trainingRevision.updatedAt,r.start.toString(),
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'QUEUED',?,?,?,?)""",r.commandId,access.coachId,stage.epoch,rev,stage.sessionId,stage.deviceId,
+            r.localCoachId,r.trainingId,r.clientId,r.participationId,target?.id,seqs[DiaryRowRef("training",r.trainingId)],r.trainingRevision.version,r.trainingRevision.updatedAt,r.start.toString(),
             seqs[DiaryRowRef("participation",r.participationId)],r.participationRevision.version,r.participationRevision.updatedAt,
-            seqs[DiaryRowRef("training",target.id)],target.revision.version,target.revision.updatedAt,target.start.toString(),
+            r.targetRef()?.let{seqs[it]},target?.revision?.version,target?.revision?.updatedAt,(target as? DiaryNextTarget.Training)?.start?.toString(),r.targetRef()?.entity,
             stamp,r.issuedAt,r.expiresAt,encrypted.first,encrypted.second,browser,preview)
     }
 
     private fun stored(c:Connection,id:String):Stored?=c.queryOne("""SELECT command_id,local_coach_id,training_id,client_id,participation_id,next_id,
         source_seq,source_version,source_updated_at,source_start,participation_seq,participation_version,participation_updated_at,
         next_seq,next_version,next_updated_at,next_start,fact,behavior,next_plan,issued_at,expires_at,deps_stamp,grant_revision,
-        epoch,mobile_session_id,device_id,state,receipt::text,payload_nonce,payload_cipher,browser_hash,preview_hash,submitted_stamps::text FROM assistant_diary_wire_proof_intent WHERE coach_id=? AND command_id=? FOR UPDATE""",access.coachId,id){rs->
+        epoch,mobile_session_id,device_id,state,receipt::text,payload_nonce,payload_cipher,browser_hash,preview_hash,submitted_stamps::text,next_entity FROM assistant_diary_wire_proof_intent WHERE coach_id=? AND command_id=? FOR UPDATE""",access.coachId,id){rs->
         val payload=decrypt(rs.getString(1),rs.getString(25),rs.getLong(24),rs.getBytes(30),rs.getBytes(31))
         val r=AssistantDiaryRequest(rs.getString(1),rs.getString(2),rs.getString(3),rs.getString(4),rs.getString(5),
             DiaryRevision(rs.getInt(8),rs.getLong(9)),DiaryRevision(rs.getInt(12),rs.getLong(13)),LocalDateTime.parse(rs.getString(10)),
-            requireNotNull(payload.dText("fact")),requireNotNull(payload.dText("behavior")),requireNotNull(payload.dText("next_plan")),DiaryNextTarget.Training(rs.getString(6),DiaryRevision(rs.getInt(15),rs.getLong(16)),LocalDateTime.parse(rs.getString(17))),
+            requireNotNull(payload.dText("fact")),payload.dText("behavior"),payload.dText("next_plan"),when(rs.getString(35)){
+                "training"->DiaryNextTarget.Training(rs.getString(6),DiaryRevision(rs.getInt(15),rs.getLong(16)),LocalDateTime.parse(rs.getString(17)))
+                "client"->DiaryNextTarget.Client(rs.getString(6),DiaryRevision(rs.getInt(15),rs.getLong(16)))
+                null->null
+                else->error("invalid stored diary target")
+            },
             rs.getLong(21),rs.getLong(22))
-        val seqs=r.refs().zip(listOf(rs.getLong(7),rs.getLong(11),rs.getLong(14))).toMap()
+        val seqs=r.refs().zip(listOfNotNull(rs.getLong(7),rs.getLong(11),r.target?.let{rs.getLong(14)})).toMap()
         Stored(r,seqs,rs.getString(23),rs.getLong(24),rs.getString(25),rs.getLong(26),rs.getString(27),rs.getString(28),rs.getString(29)?.let{Json.parseToJsonElement(it).jsonArray},rs.getBytes(32),rs.getBytes(33),rs.getString(34)?.let{Json.parseToJsonElement(it).jsonArray})
     }
     private fun bound(row:Stored)=row.epoch==stage.epoch&&row.session==stage.sessionId&&row.device==stage.deviceId
@@ -276,12 +287,12 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
         mark(c,row,"RESERVED");return dState("RESERVED")
     }
     private fun payload(row:Stored)=buildJsonObject{
-        val r=row.r;val target=r.target as DiaryNextTarget.Training
+        val r=row.r;val target=r.target
         put("command_id",r.commandId);put("epoch",row.epoch);put("state",row.state);put("local_coach_id",r.localCoachId)
-        put("training_id",r.trainingId);put("client_id",r.clientId);put("participation_id",r.participationId);put("next_id",target.id)
+        put("training_id",r.trainingId);put("client_id",r.clientId);put("participation_id",r.participationId);put("next_id",target?.id);put("next_entity",r.targetRef()?.entity)
         put("source_seq",row.seqs[DiaryRowRef("training",r.trainingId)]);put("source_version",r.trainingRevision.version);put("source_updated_at",r.trainingRevision.updatedAt);put("source_start",r.start.toString())
         put("participation_seq",row.seqs[DiaryRowRef("participation",r.participationId)]);put("participation_version",r.participationRevision.version);put("participation_updated_at",r.participationRevision.updatedAt)
-        put("next_seq",row.seqs[DiaryRowRef("training",target.id)]);put("next_version",target.revision.version);put("next_updated_at",target.revision.updatedAt);put("next_start",target.start.toString())
+        put("next_seq",r.targetRef()?.let{row.seqs[it]});put("next_version",target?.revision?.version);put("next_updated_at",target?.revision?.updatedAt);put("next_start",(target as? DiaryNextTarget.Training)?.start?.toString())
         put("fact",r.fact);put("behavior",r.behavior);put("next_plan",r.nextPlan);put("issued_at",r.issuedAt);put("expires_at",r.expiresAt)
     }
     private fun stamps(a:JsonArray,receipt:Boolean=false):Map<DiaryRowRef,RowStamp>?{
@@ -304,19 +315,20 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
         if(row.state!="RESERVED")return dState(row.state)
         invalid(c,row,rev)?.let{mark(c,row,it);return dState(it)}
         val bases=readBases(c,row.r,row.seqs)?:return dState("CONFLICT")
-        if(given.keys!=row.seqs.keys||row.r.refs().any{!reserved(c,row,it)}||
+        if(given.keys!=row.r.writeRefs().toSet()||row.r.refs().any{!reserved(c,row,it)}||
             given.any{(ref,stamp)->stamp.version!=row.r.revision(ref).version.toLong()+1||stamp.updated<=0||(!stage.canonicalClockProof&&(stamp.updated<=row.r.revision(ref).updatedAt||stamp.updated>now()))}){
             mark(c,row,"CONFLICT");return dState("CONFLICT")
         }
         // All three preconditions validated before first mutation; any missing RETURNING throws so the entire PostgreSQL txn rolls back.
         val results=buildJsonArray{
-            for((i,base) in bases.withIndex()){
+            for(base in bases.filter{it.ref in row.r.writeRefs()}){
                 val stamp=given.getValue(base.ref)
                 val canonicalUpdated=if(stage.canonicalClockProof){if(row.r.revision(base.ref).updatedAt==Long.MAX_VALUE)error("canonical clock exhausted");maxOf(now(),row.r.revision(base.ref).updatedAt+1)}else stamp.updated
-                val patch=when(i){
-                    0->mapOf("fact" to JsonPrimitive(row.r.fact))
-                    1->mapOf("behavior" to JsonPrimitive(requireNotNull(row.r.behavior)))
-                    else->mapOf("plan" to JsonPrimitive(requireNotNull(row.r.nextPlan)),"planCarriedFromId" to JsonPrimitive(row.r.trainingId),"planCarriedText" to JsonPrimitive(requireNotNull(row.r.nextPlan)))
+                val patch=when(base.ref){
+                    DiaryRowRef("training",row.r.trainingId)->mapOf("fact" to JsonPrimitive(row.r.fact))
+                    DiaryRowRef("participation",row.r.participationId)->mapOf("behavior" to JsonPrimitive(requireNotNull(row.r.behavior)))
+                    row.r.targetRef()->if(base.ref.entity=="client")mapOf("pendingPlan" to JsonPrimitive(requireNotNull(row.r.nextPlan)))else mapOf("plan" to JsonPrimitive(requireNotNull(row.r.nextPlan)),"planCarriedFromId" to JsonPrimitive(row.r.trainingId),"planCarriedText" to JsonPrimitive(requireNotNull(row.r.nextPlan)))
+                    else->error("unexpected diary write")
                 }
                 val data=JsonObject(base.row+patch+mapOf("version" to JsonPrimitive(stamp.version),"updatedAt" to JsonPrimitive(canonicalUpdated)))
                 val seq=c.queryOne("""UPDATE sync_row SET version=?,updated_at=?,device_id=?,data=?::jsonb,seq=nextval('sync_seq')
@@ -338,6 +350,10 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
             val obj=element.jsonObject;val ref=DiaryRowRef(requireNotNull(obj.dText("entity")),requireNotNull(obj.dText("id")))
             val seq=c.queryOne("SELECT seq FROM sync_row WHERE owner=? AND entity=? AND id=? AND deleted_at IS NULL",access.coachId,ref.entity,ref.id){it.getLong(1)}
             if(seq!=obj.dLong("seq")||!reserved(c,row,ref))return dState("CONFLICT")
+        }
+        for(ref in row.r.refs().filter{it !in row.r.writeRefs()}){
+            val current=c.queryOne("SELECT seq FROM sync_row WHERE owner=? AND entity=? AND id=? AND deleted_at IS NULL",access.coachId,ref.entity,ref.id){it.getLong(1)}
+            if(current!=row.seqs[ref]||!reserved(c,row,ref))return dState("CONFLICT")
         }
         c.update("UPDATE assistant_diary_wire_proof_intent SET state='ACKNOWLEDGED' WHERE coach_id=? AND command_id=? AND state='COMMITTED'",access.coachId,row.r.commandId)
         c.update("DELETE FROM owner_sync_reserved_row WHERE coach_id=? AND epoch=? AND command_id=?",access.coachId,stage.epoch,row.r.commandId)
@@ -427,9 +443,9 @@ internal fun Route.assistantDiaryWireProof(database:Database,auth:Auth,access:As
                 label{htmlFor="fact";+"Ход тренировки"}
                 textArea{ id="fact";name="fact";required=true;attributes["maxlength"]="4096"}
                 label{htmlFor="behavior";+"Поведение на тренировке"}
-                textArea{id="behavior";name="behavior";required=true;attributes["maxlength"]="4096"}
+                textArea{id="behavior";name="behavior";attributes["maxlength"]="4096"}
                 label{htmlFor="next_plan";+"План на следующее занятие"}
-                textArea{id="next_plan";name="next_plan";required=true;attributes["maxlength"]="4096"}
+                textArea{id="next_plan";name="next_plan";attributes["maxlength"]="4096"}
                 button(type=ButtonType.submit){+"Показать дневник"}
             }
         }}
@@ -447,8 +463,8 @@ internal fun Route.assistantDiaryWireProof(database:Database,auth:Auth,access:As
         call.respondHtml{diaryShell("Подтвердите дневник"){
             p{+"${p.name} · ${r.start}"}
             h2{+"Ход тренировки"};p{+r.fact}
-            h2{+"Поведение на тренировке"};p{+requireNotNull(r.behavior)}
-            h2{+"План на следующее занятие · ${(r.target as DiaryNextTarget.Training).start}"};p{+requireNotNull(r.nextPlan)}
+            h2{+"Поведение на тренировке"};p{+(r.behavior?:"Не изменяется")}
+            h2{+when(val target=r.target){is DiaryNextTarget.Training->"План на следующее занятие · ${target.start}";is DiaryNextTarget.Client->"План до назначения следующего занятия";null->"План на следующее занятие"}};p{+(r.nextPlan?:"Не изменяется")}
             p{+"Все три поля сохраняются вместе, если телефон подтвердит именно это занятие и следующие ревизии."}
             form(action="$DIARY_ROOT/confirm",method=FormMethod.post){
                 input(InputType.hidden,name="csrf"){value=f["csrf"].orEmpty()}

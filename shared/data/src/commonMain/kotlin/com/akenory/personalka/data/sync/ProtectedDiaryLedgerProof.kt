@@ -18,7 +18,7 @@ class ProtectedDiaryLedgerProof(private val db:PersonalkaDatabase,private val ca
     internal class Bundle(val command:String,val epoch:String,val rows:List<Row>)
     enum class Ack { CLEARED, PRESERVED_NEWER, CONFLICT, REFUSED }
     private data class Pending(val epoch:String,val seq:Long?,val base:String?,val op:String?,val request:String?,val state:String)
-    private fun refs(r:AssistantDiaryRequest)=listOf(DiaryRowRef("training",r.trainingId),DiaryRowRef("participation",r.participationId),DiaryRowRef("training",requireNotNull(r.target).id))
+    private fun refs(r:AssistantDiaryRequest)=r.dependencyRefs()
     private fun JsonObject.n(k:String)=(this[k] as? JsonPrimitive)?.takeUnless{it.isString}?.longOrNull
     private fun JsonObject.text(k:String)=(this[k] as? JsonPrimitive)?.takeIf{it.isString}?.contentOrNull
     private fun parse(s:String)=Json.parseToJsonElement(s).jsonObject
@@ -27,12 +27,12 @@ class ProtectedDiaryLedgerProof(private val db:PersonalkaDatabase,private val ca
 
     /** Explicit clean synthetic enrollment/three known canonical bases, installs fixed triggers for reserved row kinds only. */
     suspend fun enable(epoch:String,bases:List<DiaryCanonicalBase>):Boolean=db.useWriterConnection{connection->connection.immediateTransaction{
-        if(epoch.isBlank()||bases.size!=3||bases.map{it.ref}.toSet().size!=3||bases.count{it.ref.entity=="training"}!=2||
-            bases.count{it.ref.entity=="participation"}!=1||bases.any{it.seq<=0||SyncOutbox.read(this,it.ref.entity,it.ref.id)!=it.row}||
+        if(epoch.isBlank()||bases.size !in 2..3||bases.map{it.ref}.toSet().size!=bases.size||bases.count{it.ref.entity=="training"} !in 1..2||
+            bases.count{it.ref.entity=="participation"}!=1||bases.any{it.ref.entity !in setOf("training","participation","client")}||bases.any{it.seq<=0||SyncOutbox.read(this,it.ref.entity,it.ref.id)!=it.row}||
             one("SELECT COUNT(*) FROM sync_outbox"){it.getLong(0)}!=0L||one("SELECT COUNT(*) FROM sync_cas_mode"){it.getLong(0)}!=0L)return@immediateTransaction false
         run("INSERT INTO sync_cas_mode(id,epoch) VALUES('owner',?)",epoch)
         for(b in bases)run("INSERT INTO sync_cas_shadow(entity,rowId,epoch,seq,canonicalJson) VALUES(?,?,?,?,?)",b.ref.entity,b.ref.id,epoch,b.seq,b.row.toString())
-        for(entity in listOf("training","participation"))for((event,key) in listOf("INSERT" to "NEW.id","UPDATE" to "NEW.id","DELETE" to "OLD.id")){
+        for(entity in listOf("training","participation","client"))for((event,key) in listOf("INSERT" to "NEW.id","UPDATE" to "NEW.id","DELETE" to "OLD.id")){
             run("""CREATE TRIGGER IF NOT EXISTS proof_cas_${entity}_${event.lowercase()} AFTER $event ON $entity BEGIN
                 INSERT INTO sync_cas_pending(entity,rowId,epoch,baseSeq,baseJson,operationId,requestJson,state)
                 SELECT '$entity',$key,m.epoch,s.seq,s.canonicalJson,NULL,NULL,'PENDING'
@@ -47,25 +47,25 @@ class ProtectedDiaryLedgerProof(private val db:PersonalkaDatabase,private val ca
         fun str(i:Int)=if(it.getColumnType(i)==SQLITE_DATA_NULL)null else it.getText(i)
         Pending(it.getText(0),if(it.getColumnType(1)==SQLITE_DATA_NULL)null else it.getLong(1),str(2),str(3),str(4),it.getText(5))
     }
-    private fun matches(r:AssistantDiaryRequest,index:Int,base:JsonObject,row:JsonObject):Boolean{
-        val fields=when(index){0->setOf("fact");1->setOf("behavior");else->setOf("plan","planCarriedFromId","planCarriedText")}
-        val expectedVersion=when(index){0->r.trainingRevision.version;1->r.participationRevision.version;else->requireNotNull(r.target).revision.version}.toLong()
-        val expectedUpdated=when(index){0->r.trainingRevision.updatedAt;1->r.participationRevision.updatedAt;else->requireNotNull(r.target).revision.updatedAt}
+    private fun matches(r:AssistantDiaryRequest,ref:DiaryRowRef,base:JsonObject,row:JsonObject):Boolean{
+        val fields=when(ref){DiaryRowRef("training",r.trainingId)->setOf("fact");DiaryRowRef("participation",r.participationId)->setOf("behavior");else->if(ref.entity=="client")setOf("pendingPlan")else setOf("plan","planCarriedFromId","planCarriedText")}
+        val expectedVersion=r.revisionOf(ref).version.toLong()
+        val expectedUpdated=r.revisionOf(ref).updatedAt
         if(base.n("version")!=expectedVersion||base.n("updatedAt")!=expectedUpdated||row.n("version")!=expectedVersion+1||
             (if(canonicalClockProof)(row.n("updatedAt")?:0L)<=0 else (row.n("updatedAt")?:0L)<=expectedUpdated)||row.filterKeys{it !in fields+setOf("version","updatedAt")}!=base.filterKeys{it !in fields+setOf("version","updatedAt")})return false
-        return when(index){
-            0->row.text("fact")==r.fact
-            1->row.text("behavior")==r.behavior
-            else->row.text("plan")==r.nextPlan&&row.text("planCarriedFromId")==r.trainingId&&row.text("planCarriedText")==r.nextPlan
+        return when(ref){
+            DiaryRowRef("training",r.trainingId)->row.text("fact")==r.fact
+            DiaryRowRef("participation",r.participationId)->row.text("behavior")==r.behavior
+            else->if(ref.entity=="client")row.text("pendingPlan")==r.nextPlan else row.text("plan")==r.nextPlan&&row.text("planCarriedFromId")==r.trainingId&&row.text("planCarriedText")==r.nextPlan
         }
     }
 
     /** All three pending snapshots prepared atomically, or exact durable replay. */
     internal suspend fun prepare(r:AssistantDiaryRequest,epoch:String,seqs:Map<DiaryRowRef,Long>):Bundle?=db.useWriterConnection{connection->connection.immediateTransaction{
-        if(r.behavior==null||r.nextPlan==null||r.target !is DiaryNextTarget.Training||seqs.keys!=refs(r).toSet())return@immediateTransaction null
+        if(seqs.keys!=refs(r).toSet())return@immediateTransaction null
         val rows=mutableListOf<Row>()
         var replay:Boolean?=null
-        for((i,ref) in refs(r).withIndex()){
+        for(ref in r.writeRefs()){
             val p=pending(ref)?:return@immediateTransaction null
             val base=p.base?.let(::parse)?:return@immediateTransaction null
             val seq=p.seq?:return@immediateTransaction null
@@ -80,11 +80,11 @@ class ProtectedDiaryLedgerProof(private val db:PersonalkaDatabase,private val ca
                 if(p.state!="PENDING")return@immediateTransaction null
                 SyncOutbox.read(this,ref.entity,ref.id)?:return@immediateTransaction null
             }
-            if(!matches(r,i,base,snapshot))return@immediateTransaction null
+            if(!matches(r,ref,base,snapshot))return@immediateTransaction null
             rows+=Row(ref,seq,snapshot)
         }
         if(replay!=true){
-            if(one("SELECT COUNT(*) FROM sync_outbox"){it.getLong(0)}!=3L)return@immediateTransaction null
+            if(one("SELECT COUNT(*) FROM sync_outbox"){it.getLong(0)}!=rows.size.toLong())return@immediateTransaction null
             for(row in rows)run("UPDATE sync_cas_pending SET operationId=?,requestJson=?,state='PREPARED' WHERE entity=? AND rowId=?",
                 r.commandId,row.snapshot.toString(),row.ref.entity,row.ref.id)
         }
@@ -98,7 +98,7 @@ class ProtectedDiaryLedgerProof(private val db:PersonalkaDatabase,private val ca
 
     /** All receipt rows checked before first cleanup. If any newer local edit, preserve ALL linked pending rows. */
     internal suspend fun acknowledge(bundle:Bundle,receipt:List<DiaryWireStamp>):Ack=db.useWriterConnection{connection->connection.immediateTransaction{
-        if(receipt.size!=3||receipt.map{it.ref}.toSet()!=bundle.rows.map{it.ref}.toSet())return@immediateTransaction Ack.REFUSED
+        if(receipt.size!=bundle.rows.size||receipt.map{it.ref}.toSet()!=bundle.rows.map{it.ref}.toSet())return@immediateTransaction Ack.REFUSED
         for(row in bundle.rows){
             val p=pending(row.ref)?:return@immediateTransaction Ack.REFUSED
             val a=receipt.single{it.ref==row.ref}
@@ -141,7 +141,7 @@ class ProtectedDiaryLedgerProof(private val db:PersonalkaDatabase,private val ca
 
     internal suspend fun acceptedReceipt(r:AssistantDiaryRequest,epoch:String):List<DiaryWireStamp>?=db.useWriterConnection{connection->connection.immediateTransaction{
         val result=mutableListOf<DiaryWireStamp>()
-        for(ref in refs(r)){
+        for(ref in r.writeRefs()){
             if(pending(ref)!=null||SyncOutbox.pending(this,ref.entity,ref.id))return@immediateTransaction null
             val shadow=one("SELECT epoch,seq,canonicalJson FROM sync_cas_shadow WHERE entity=? AND rowId=?",ref.entity,ref.id){
                 Triple(it.getText(0),it.getLong(1),parse(it.getText(2)))
@@ -163,8 +163,13 @@ class ProtectedDiaryLedgerProof(private val db:PersonalkaDatabase,private val ca
             }?:return@immediateTransaction false
             if(shadow.first!=epoch||shadow.second!=a.seq||SyncOutbox.read(this,a.ref.entity,a.ref.id)!=shadow.third)return@immediateTransaction false
         }
-        if(receipt.map{it.ref}.toSet()!=refs(r).toSet())return@immediateTransaction false
-        for(a in receipt)run("DELETE FROM sync_cas_shadow WHERE entity=? AND rowId=? AND epoch=? AND seq=?",a.ref.entity,a.ref.id,epoch,a.seq)
+        if(receipt.map{it.ref}.toSet()!=r.writeRefs().toSet())return@immediateTransaction false
+        for(ref in refs(r).filter{it !in r.writeRefs()}){
+            if(pending(ref)!=null||SyncOutbox.pending(this,ref.entity,ref.id))return@immediateTransaction false
+            val shadow=one("SELECT epoch,canonicalJson FROM sync_cas_shadow WHERE entity=? AND rowId=?",ref.entity,ref.id){it.getText(0) to parse(it.getText(1))}?:return@immediateTransaction false
+            if(shadow.first!=epoch||SyncOutbox.read(this,ref.entity,ref.id)!=shadow.second)return@immediateTransaction false
+        }
+        for(ref in refs(r))run("DELETE FROM sync_cas_shadow WHERE entity=? AND rowId=? AND epoch=?",ref.entity,ref.id,epoch)
         true
     }}
 

@@ -156,10 +156,14 @@ class AssistantDiaryBrowserProofTest{
             assertEquals(3,Regex("<option").findAll(html).count()) // placeholder + two same-name client choices
             val selection=hidden(html,"selection")
             val fact="Synthetic fact <tag>";val behavior="Synthetic behavior";val plan="Synthetic next plan"
-            suspend fun preview(chosen:String)=client.submitForm("$root/preview",parameters{
-                append("csrf",csrf);append("selection",selection);append("chosen",chosen);append("fact",fact);append("behavior",behavior);append("next_plan",plan)
+            suspend fun preview(chosen:String,behaviorText:String=behavior,planText:String=plan)=client.submitForm("$root/preview",parameters{
+                append("csrf",csrf);append("selection",selection);append("chosen",chosen);append("fact",fact);append("behavior",behaviorText);append("next_plan",planText)
             }){header(HttpHeaders.Cookie,cookie);header("Origin",origin)}
             assertEquals(HttpStatusCode.Conflict,preview("foreign-training:foreign-client").status)
+            val only=preview("$lesson:$kid","","");assertEquals(HttpStatusCode.OK,only.status)
+            assertEquals(2,Regex("Не изменяется").findAll(only.bodyAsText()).count())
+            val fallback=preview("$secondLesson:$sameName","",plan);assertEquals(HttpStatusCode.OK,fallback.status)
+            assertTrue("План до назначения следующего занятия" in fallback.bodyAsText())
             val pr=preview("$lesson:$kid");assertEquals(HttpStatusCode.OK,pr.status)
             val pv=pr.bodyAsText();assertTrue("Подтвердите дневник" in pv);assertTrue("2026-12-27T13:00" in pv)
             assertTrue("&lt;tag&gt;" in pv);assertFalse("<tag>" in pv)
