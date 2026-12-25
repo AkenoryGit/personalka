@@ -2,6 +2,10 @@
 
 ## Где остановились
 
+### Локальная долговечная CAS очередь · 25.12.2026 (отдельный proof)
+
+[Архитектура](docs/assistant-mobile-ledger-architecture.md): local-only Room31 при wire30, пустая migration 30→31, synthetic first-base trigger, durable operation/receipt/shadow, file reopen exact retry after lost response, same-ms newer pending preserved, no production caller/route/activation. Actual Ktor+Room test and migration/wire exact CI pending. Full protected pull/conflict UI and safe upgrades remain, actual assistant write disabled.
+
 ### Protected owner sync CAS compatibility proof · 25.12.2026 (отдельная изолированная ветка)
 
 [План и rollout gates](docs/assistant-sync-fence-architecture.md): V12 empty owner fence + receipts; test-only injection ordinary protected owner A legacy push/pull отказ 426, existing colleague B LWW, actual two Room phones compare exact source seq and ordinary plan-only CAS, durable hash receipt replay, guarded full snapshot ack, losing pending preserved. Production main не регистрирует proof, релиз/активация запрещены; это ещё не полноценная защищённая синхронизация, следующий gate durable base seq/index + conflict store/canonical pull/upgrade/rollback, затем assistant write. Synthetic exact targeted CI #51807208155 success (2 tests/no errors), full CI #51807208018 pending.

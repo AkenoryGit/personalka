@@ -6,7 +6,7 @@ import com.akenory.personalka.domain.model.TrainingKind
 import com.akenory.personalka.domain.reference.ReferenceRules
 
 /** Переходы базы со старых версий: телефон с прежней сборкой открывает базу без потерь. */
-internal val PersonalkaMigrations: Array<Migration> = arrayOf(Migration1To2, Migration2To3, Migration3To4, Migration4To5, Migration5To6, Migration6To7, Migration7To8, Migration8To9, Migration9To10, Migration10To11, Migration11To12, Migration12To13, Migration13To14, Migration14To15, Migration15To16, Migration16To17, Migration17To18, Migration18To19, Migration19To20, Migration20To21, Migration21To22, Migration22To23, Migration23To24, Migration24To25, Migration25To26, Migration26To27, Migration27To28, Migration28To29, Migration29To30)
+internal val PersonalkaMigrations: Array<Migration> = arrayOf(Migration1To2, Migration2To3, Migration3To4, Migration4To5, Migration5To6, Migration6To7, Migration7To8, Migration8To9, Migration9To10, Migration10To11, Migration11To12, Migration12To13, Migration13To14, Migration14To15, Migration15To16, Migration16To17, Migration17To18, Migration18To19, Migration19To20, Migration20To21, Migration21To22, Migration22To23, Migration23To24, Migration24To25, Migration25To26, Migration26To27, Migration27To28, Migration28To29, Migration29To30, Migration30To31)
 
 /**
  * Что сделать с базой старой версии перед первым переходом (ТЗ 10.2): копия всех таблиц ([connection] — база ещё
@@ -430,6 +430,16 @@ internal object Migration29To30 : Migration(29, 30) {
         connection.exec("ALTER TABLE `rate_version` ADD COLUMN `bonusFromTiers` INTEGER NOT NULL DEFAULT 0")
         connection.exec("ALTER TABLE `tier_scheme_version` ADD COLUMN `thresholds` TEXT")
         connection.exec("ALTER TABLE `tier_scheme_version` ADD COLUMN `bonuses` TEXT")
+    }
+}
+
+/** Версия 31: только локальные пустые служебные таблицы proof. Данные и существующая очередь не меняются. */
+internal object Migration30To31 : Migration(30, 31) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.exec("CREATE TABLE IF NOT EXISTS `sync_cas_mode` (`id` TEXT NOT NULL, `epoch` TEXT NOT NULL, PRIMARY KEY(`id`))")
+        connection.exec("CREATE TABLE IF NOT EXISTS `sync_cas_shadow` (`entity` TEXT NOT NULL, `rowId` TEXT NOT NULL, `epoch` TEXT NOT NULL, `seq` INTEGER NOT NULL, `canonicalJson` TEXT NOT NULL, PRIMARY KEY(`entity`, `rowId`))")
+        connection.exec("CREATE TABLE IF NOT EXISTS `sync_cas_pending` (`entity` TEXT NOT NULL, `rowId` TEXT NOT NULL, `epoch` TEXT NOT NULL, `baseSeq` INTEGER, `baseJson` TEXT, `operationId` TEXT, `requestJson` TEXT, `state` TEXT NOT NULL, PRIMARY KEY(`entity`, `rowId`))")
+        connection.exec("CREATE TABLE IF NOT EXISTS `sync_cas_receipt` (`operationId` TEXT NOT NULL, `entity` TEXT NOT NULL, `rowId` TEXT NOT NULL, `epoch` TEXT NOT NULL, `seq` INTEGER NOT NULL, `version` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`operationId`))")
     }
 }
 

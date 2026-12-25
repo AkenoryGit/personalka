@@ -1018,8 +1018,32 @@ class MigrationTest {
     }
 
     @Test
-    fun newDatabaseIsVersion30() {
-        assertEquals(30, PersonalkaDatabase.VERSION)
+    fun version30PreservesPreUpgradeOutboxAndCreatesEmptyLocalLedger(): Unit = runBlocking {
+        val file=File.createTempFile("personalka-v30",".db")
+        file.delete()
+        val path=file.absolutePath
+        try {
+            BundledSQLiteDriver().open(path).useConnection { raw ->
+                createVersion(raw,30)
+                raw.exec("INSERT INTO sync_outbox(entity,rowId,updatedAt) VALUES('training','legacy-pending',123)")
+            }
+            val db=personalkaDatabase(path)
+            try {
+                assertEquals("legacy-pending",db.syncDao().next(2).single().rowId)
+                assertEquals(123L,db.syncDao().next(2).single().updatedAt)
+            }finally{db.close()}
+            BundledSQLiteDriver().open(path).useConnection{raw->
+                assertEquals(31L,raw.long("PRAGMA user_version"))
+                for(table in listOf("sync_cas_mode","sync_cas_shadow","sync_cas_pending","sync_cas_receipt"))
+                    assertEquals(0L,raw.long("SELECT COUNT(*) FROM "+table))
+                assertEquals(1L,raw.long("SELECT COUNT(*) FROM sync_outbox"))
+            }
+        }finally{deleteDatabase(path)}
+    }
+
+    @Test
+    fun newDatabaseIsVersion31() {
+        assertEquals(31, PersonalkaDatabase.VERSION)
         assertTrue((1..16).all { schemaFile(it).exists() }, "Схемы версий 1–16 хранятся: по ним строятся переходы")
     }
 }

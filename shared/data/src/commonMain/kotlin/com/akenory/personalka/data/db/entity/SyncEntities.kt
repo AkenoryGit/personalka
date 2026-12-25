@@ -18,3 +18,21 @@ data class SyncOutboxEntity(
     val rowId: String,
     val updatedAt: Long,
 )
+
+/** Device-local synthetic proof marker. Not synced or exported; production never creates a row. */
+@Entity(tableName="sync_cas_mode", primaryKeys=["id"])
+data class SyncCasModeEntity(val id:String,val epoch:String)
+
+@Entity(tableName="sync_cas_shadow", primaryKeys=["entity","rowId"])
+data class SyncCasShadowEntity(val entity:String,val rowId:String,val epoch:String,val seq:Long,val canonicalJson:String)
+
+@Entity(tableName="sync_cas_pending", primaryKeys=["entity","rowId"])
+data class SyncCasPendingEntity(
+    val entity:String,val rowId:String,val epoch:String,val baseSeq:Long?,val baseJson:String?,
+    val operationId:String?,val requestJson:String?,val state:String,
+)
+
+@Entity(tableName="sync_cas_receipt", primaryKeys=["operationId"])
+data class SyncCasReceiptEntity(
+    val operationId:String,val entity:String,val rowId:String,val epoch:String,val seq:Long,val version:Long,val updatedAt:Long,
+)

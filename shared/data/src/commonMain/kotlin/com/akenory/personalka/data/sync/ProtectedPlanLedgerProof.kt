@@ -1,0 +1,149 @@
+package com.akenory.personalka.data.sync
+
+import androidx.room3.PooledConnection
+import androidx.room3.useWriterConnection
+import androidx.room3.immediateTransaction
+import androidx.sqlite.SQLITE_DATA_NULL
+import com.akenory.personalka.data.account.serverCall
+import com.akenory.personalka.data.db.PersonalkaDatabase
+import com.akenory.personalka.domain.sync.SyncRules
+import io.ktor.client.HttpClient
+import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.http.ContentType
+import io.ktor.http.content.TextContent
+import kotlinx.serialization.json.*
+
+/**
+ * Isolated local ledger proof, one existing training.plan, no production caller.
+ * Local schema only (sync_* never synced/exported). Legacy sync must be fenced on server.
+ * Explicit synthetic activation installs SQLite triggers; they retain first base and operation across restarts.
+ */
+class ProtectedPlanLedgerProof(
+    private val db:PersonalkaDatabase,private val client:HttpClient,private val url:suspend ()->String,
+) {
+    class Intent internal constructor(internal val id:String,internal val epoch:String,internal val seq:Long,
+        internal val operation:String,internal val snapshot:JsonObject)
+    class Reply internal constructor(internal val operation:String,val accepted:Boolean,val seq:Long?,
+        internal val version:Long?,internal val updated:Long?)
+    enum class Ack { CLEARED, PRESERVED_NEWER, CONFLICT, REPLAY, REFUSED }
+    private data class Pending(val epoch:String,val seq:Long?,val base:String?,val op:String?,val request:String?,val state:String)
+
+    /** Only clean synthetic initial canonical snapshot with exact full row/seq. Unknown legacy pending is not adopted. */
+    suspend fun enable(id:String,seq:Long,epoch:String,canonical:JsonObject):Boolean=db.useWriterConnection { connection ->
+        connection.immediateTransaction {
+            if(seq<=0||epoch.isBlank()||SyncOutbox.read(this,"training",id)!=canonical||
+                one("SELECT COUNT(*) FROM sync_outbox"){it.getLong(0)}!=0L||
+                one("SELECT COUNT(*) FROM sync_cas_mode"){it.getLong(0)}!=0L)return@immediateTransaction false
+            run("INSERT INTO sync_cas_mode(id,epoch) VALUES('owner',?)",epoch)
+            run("INSERT INTO sync_cas_shadow(entity,rowId,epoch,seq,canonicalJson) VALUES('training',?,?,?,?)",id,epoch,seq,canonical.toString())
+            // Separate fixed triggers. WHERE NOT EXISTS (not INSERT OR IGNORE) preserves first base even for outer OR REPLACE.
+            for((event,key) in listOf("INSERT" to "NEW.id","UPDATE" to "NEW.id","DELETE" to "OLD.id")){
+                run("""CREATE TRIGGER IF NOT EXISTS proof_cas_training_${event.lowercase()} AFTER $event ON training BEGIN
+                    INSERT INTO sync_cas_pending(entity,rowId,epoch,baseSeq,baseJson,operationId,requestJson,state)
+                    SELECT 'training',$key,m.epoch,s.seq,s.canonicalJson,NULL,NULL,'PENDING'
+                    FROM sync_cas_mode m LEFT JOIN sync_cas_shadow s ON s.entity='training' AND s.rowId=$key AND s.epoch=m.epoch
+                    WHERE m.id='owner' AND NOT EXISTS(SELECT 1 FROM sync_cas_pending WHERE entity='training' AND rowId=$key);
+                    END""")
+            }
+            true
+        }
+    }
+
+    private suspend fun PooledConnection.pending(id:String):Pending?=one(
+        "SELECT epoch,baseSeq,baseJson,operationId,requestJson,state FROM sync_cas_pending WHERE entity='training' AND rowId=?",id){
+        Pending(it.getText(0),if(it.getColumnType(1)==SQLITE_DATA_NULL) null else it.getLong(1),if(it.getColumnType(2)==SQLITE_DATA_NULL)null else it.getText(2),
+            if(it.getColumnType(3)==SQLITE_DATA_NULL)null else it.getText(3),if(it.getColumnType(4)==SQLITE_DATA_NULL)null else it.getText(4),it.getText(5))
+    }
+    private fun JsonObject.n(key:String)=(this[key] as? JsonPrimitive)?.takeUnless{it.isString}?.longOrNull
+    private fun JsonObject.text(key:String)=(this[key] as? JsonPrimitive)?.takeIf{it.isString}?.contentOrNull
+    private fun parse(s:String)=Json.parseToJsonElement(s).jsonObject
+
+    /** First prepare persists immutable request; restart/retry returns exact previous operation even if newer local edit. */
+    suspend fun prepare(id:String,newOperation:String):Intent?=db.useWriterConnection{connection->
+        connection.immediateTransaction {
+            val p=pending(id)?:return@immediateTransaction null
+            val baseSeq=p.seq?:return@immediateTransaction null
+            val base=p.base?.let(::parse)?:return@immediateTransaction null
+            if(p.state=="PREPARED"&&p.op!=null&&p.request!=null)
+                return@immediateTransaction Intent(id,p.epoch,baseSeq,p.op,parse(p.request))
+            if(p.state!="PENDING"||!newOperation.matches(Regex("[A-Za-z0-9_-]{16,64}")))return@immediateTransaction null
+            if(one("SELECT COUNT(*) FROM sync_outbox"){it.getLong(0)}!=1L||
+                !SyncOutbox.pending(this,"training",id))return@immediateTransaction null
+            val row=SyncOutbox.read(this,"training",id)?:return@immediateTransaction null
+            val excluded=setOf("plan","version","updatedAt")
+            val v=base.n("version")?:return@immediateTransaction null
+            val t=base.n("updatedAt")?:return@immediateTransaction null
+            if(row.text("plan").isNullOrBlank()||row["plan"]==base["plan"]||row.n("version")!=v+1||
+                (row.n("updatedAt")?:0L)<=t||row.filterKeys{it !in excluded}!=base.filterKeys{it !in excluded})
+                return@immediateTransaction null
+            run("UPDATE sync_cas_pending SET operationId=?,requestJson=?,state='PREPARED' WHERE entity='training' AND rowId=?",newOperation,row.toString(),id)
+            Intent(id,p.epoch,baseSeq,newOperation,row)
+        }
+    }
+
+    /** Ordinary mobile proof API; assistant token never used. Network failures retain persisted request. */
+    suspend fun send(token:String,device:String,i:Intent):Reply {
+        val version=requireNotNull(i.snapshot.n("version"))
+        val updated=requireNotNull(i.snapshot.n("updatedAt"))
+        val body=buildJsonObject{
+            put("schema_version",SyncRules.SCHEMA_VERSION);put("device_id",device);put("capability","owner_cas_plan_proof_v1")
+            put("epoch",i.epoch);put("operation_id",i.operation);put("training_id",i.id);put("base_seq",i.seq)
+            put("version",version);put("updated_at",updated);put("plan",requireNotNull(i.snapshot.text("plan")))
+        }
+        val answer=serverCall{client.post(url().trimEnd('/')+"/api/v1/sync/cas-proof/plan"){
+            bearerAuth(token);setBody(TextContent(body.toString(),ContentType.Application.Json))
+        }}
+        if(answer["status"]==JsonPrimitive("conflict"))return Reply(i.operation,false,null,null,null)
+        val seq=answer.n("seq")
+        if(answer["status"]!=JsonPrimitive("accepted")||answer.text("operation_id")!=i.operation||
+            seq==null||seq<=i.seq||answer.n("version")!=version||answer.n("updated_at")!=updated)
+            throw IllegalStateException("CAS protocol response")
+        return Reply(i.operation,true,seq,version,updated)
+    }
+
+    /** Receipt, shadow and exact outbox removal are one transaction. Losing/newer intents stay; no automatic rebase. */
+    suspend fun acknowledge(i:Intent,r:Reply):Ack=db.useWriterConnection { connection->
+        connection.immediateTransaction {
+            if(r.operation!=i.operation)return@immediateTransaction Ack.REFUSED
+            val recorded=one("SELECT seq,version,updatedAt FROM sync_cas_receipt WHERE operationId=? AND entity='training' AND rowId=? AND epoch=?",
+                i.operation,i.id,i.epoch){listOf(it.getLong(0),it.getLong(1),it.getLong(2))}
+            if(recorded!=null)return@immediateTransaction if(r.accepted&&recorded==listOf(r.seq,r.version,r.updated))Ack.REPLAY else Ack.REFUSED
+            val p=pending(i.id)?:return@immediateTransaction Ack.REFUSED
+            if(p.state!="PREPARED"||p.epoch!=i.epoch||p.seq!=i.seq||p.op!=i.operation||p.request?.let(::parse)!=i.snapshot)
+                return@immediateTransaction Ack.REFUSED
+            if(!r.accepted){
+                run("UPDATE sync_cas_pending SET state='CONFLICT' WHERE entity='training' AND rowId=?",i.id)
+                return@immediateTransaction Ack.CONFLICT
+            }
+            val seq=r.seq?:return@immediateTransaction Ack.REFUSED
+            val version=r.version?:return@immediateTransaction Ack.REFUSED
+            val updated=r.updated?:return@immediateTransaction Ack.REFUSED
+            if(seq<=i.seq||version!=i.snapshot.n("version")||updated!=i.snapshot.n("updatedAt"))return@immediateTransaction Ack.REFUSED
+            run("INSERT INTO sync_cas_receipt(operationId,entity,rowId,epoch,seq,version,updatedAt) VALUES(?,'training',?,?,?,?,?)",
+                i.operation,i.id,i.epoch,seq,version,updated)
+            run("UPDATE sync_cas_shadow SET seq=?,canonicalJson=? WHERE entity='training' AND rowId=? AND epoch=?",
+                seq,i.snapshot.toString(),i.id,i.epoch)
+            val actual=SyncOutbox.read(this,"training",i.id)
+            val out=one("SELECT updatedAt FROM sync_outbox WHERE entity='training' AND rowId=?",i.id){it.getLong(0)}
+            if(actual==i.snapshot && out==updated){
+                run("DELETE FROM sync_outbox WHERE entity='training' AND rowId=? AND updatedAt=?",i.id,updated)
+                run("DELETE FROM sync_cas_pending WHERE entity='training' AND rowId=?",i.id)
+                Ack.CLEARED
+            }else{
+                run("UPDATE sync_cas_pending SET state='ACK_NEWER' WHERE entity='training' AND rowId=?",i.id)
+                Ack.PRESERVED_NEWER
+            }
+        }
+    }
+
+    /** Narrow, non-content status for test and eventual reconciliation UI. */
+    suspend fun state(id:String):String?=db.useWriterConnection{connection->connection.immediateTransaction{pending(id)?.state}}
+    private suspend fun PooledConnection.run(sql:String,vararg args:Any?){
+        usePrepared(sql){s->args.forEachIndexed{idx,v->s.param(idx+1,v)};while(s.step())Unit}
+    }
+    private suspend fun <T>PooledConnection.one(sql:String,vararg args:Any?,read:(androidx.sqlite.SQLiteStatement)->T):T?=
+        usePrepared(sql){s->args.forEachIndexed{idx,v->s.param(idx+1,v)};if(s.step())read(s)else null}
+    private fun androidx.sqlite.SQLiteStatement.param(i:Int,v:Any?){when(v){null->bindNull(i);is Long->bindLong(i,v);is Int->bindLong(i,v.toLong());else->bindText(i,v.toString())}}
+}
