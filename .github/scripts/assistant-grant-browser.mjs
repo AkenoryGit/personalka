@@ -24,6 +24,12 @@ async function clickPost(page,route,locator,status) {
     page.waitForResponse(r=>r.url()===origin+route && r.request().method()==="POST"),
     locator.click(),
   ]);
+  if (response.status() !== status) {
+    const h = await response.request().allHeaders();
+    const form = new URLSearchParams(response.request().postData() || "");
+    const failure = await response.text().catch(()=>"");
+    console.log("fixture diagnostic: origin matches="+(h.origin===origin)+", origin absent="+(!h.origin)+", origin null="+(h.origin==="null")+", admin cookie present="+Boolean(h.cookie?.includes("adm="))+", csrf present="+form.has("csrf")+", revision="+form.get("revision")+", enabled="+form.has("enabled")+", scope="+form.has("schedule_read")+", policy rejection="+failure.includes("настройки изменились"));
+  }
   assert.equal(response.status(),status,"unexpected form response");
 }
 async function codeFrom(file) {
@@ -53,7 +59,8 @@ try {
     check((await admin.cookies(origin+"/admin")).some(c=>c.name==="adm"&&c.httpOnly&&c.secure),"real admin password + synthetic email code login");
     await ap.goto(origin+"/admin/coaches/"+other);
     check(!await ap.locator("#assistant-grant").count(),"foreign coach page has no grant controls");
-    await ap.goto(origin+account);
+    const accountPage = await ap.goto(origin+account);
+    check((await accountPage.allHeaders())["referrer-policy"]==="same-origin","owner page sends strict same-origin referrer policy");
     const form=ap.locator('#assistant-grant form').first();
     check(await ap.locator("#assistant-grant").isVisible() && !await form.locator('input[name="enabled"]').isChecked(),"owner page default master off");
     const csrf=await form.locator('input[name="csrf"]').getAttribute("value");
