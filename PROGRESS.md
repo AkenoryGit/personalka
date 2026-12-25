@@ -3612,3 +3612,7 @@ Verified exact source 9fda391de457b83f4712da85a7761397d5cda675: targeted #518174
 
 ### Consolidated isolated proof
 Integrates verified shared enrollment UI and real Chromium test fixture with cumulative clock/lease/diary/move proofs. CI on exact consolidation pending. No production changes.
+
+
+### V19 remote canonical clock proof (consolidated)
+Exact submitted replay stamps and server canonical receipt for actual move and three-row diary; authenticated poll trusted clock with monotonic elapsed and actual domain repository, local matching snapshot normalization only. Tests and Chromium/full CI pending. No production.

@@ -25,7 +25,7 @@ import kotlinx.html.*
 import kotlinx.datetime.LocalDate
 
 /** Synthetic only; fixture seeds already approved command, no browser/production enrollment or actual scope UI. */
-class AssistantDiaryWireStage internal constructor(internal val sessionId:Long,internal val deviceId:String,internal val epoch:String,key:ByteArray=ByteArray(32).also{SecureRandom().nextBytes(it)}) {
+class AssistantDiaryWireStage internal constructor(internal val sessionId:Long,internal val deviceId:String,internal val epoch:String,key:ByteArray=ByteArray(32).also{SecureRandom().nextBytes(it)},internal val canonicalClockProof:Boolean=false) {
     internal val payloadKey=key.copyOf().also{require(it.size==32)}
 }
 
@@ -45,7 +45,7 @@ private data class Base(val ref:DiaryRowRef,val seq:Long,val row:JsonObject)
 private data class RowStamp(val version:Long,val updated:Long)
 private data class Stored(
     val r:AssistantDiaryRequest,val seqs:Map<DiaryRowRef,Long>,val deps:String,val rev:Long,
-    val epoch:String,val session:Long,val device:String,val state:String,val receipt:JsonArray?,val browser:ByteArray?,val preview:ByteArray?,
+    val epoch:String,val session:Long,val device:String,val state:String,val receipt:JsonArray?,val browser:ByteArray?,val preview:ByteArray?,val submitted:JsonArray?,
 )
 
 
@@ -246,14 +246,14 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
     private fun stored(c:Connection,id:String):Stored?=c.queryOne("""SELECT command_id,local_coach_id,training_id,client_id,participation_id,next_id,
         source_seq,source_version,source_updated_at,source_start,participation_seq,participation_version,participation_updated_at,
         next_seq,next_version,next_updated_at,next_start,fact,behavior,next_plan,issued_at,expires_at,deps_stamp,grant_revision,
-        epoch,mobile_session_id,device_id,state,receipt::text,payload_nonce,payload_cipher,browser_hash,preview_hash FROM assistant_diary_wire_proof_intent WHERE coach_id=? AND command_id=? FOR UPDATE""",access.coachId,id){rs->
+        epoch,mobile_session_id,device_id,state,receipt::text,payload_nonce,payload_cipher,browser_hash,preview_hash,submitted_stamps::text FROM assistant_diary_wire_proof_intent WHERE coach_id=? AND command_id=? FOR UPDATE""",access.coachId,id){rs->
         val payload=decrypt(rs.getString(1),rs.getString(25),rs.getLong(24),rs.getBytes(30),rs.getBytes(31))
         val r=AssistantDiaryRequest(rs.getString(1),rs.getString(2),rs.getString(3),rs.getString(4),rs.getString(5),
             DiaryRevision(rs.getInt(8),rs.getLong(9)),DiaryRevision(rs.getInt(12),rs.getLong(13)),LocalDateTime.parse(rs.getString(10)),
             requireNotNull(payload.dText("fact")),requireNotNull(payload.dText("behavior")),requireNotNull(payload.dText("next_plan")),DiaryNextTarget.Training(rs.getString(6),DiaryRevision(rs.getInt(15),rs.getLong(16)),LocalDateTime.parse(rs.getString(17))),
             rs.getLong(21),rs.getLong(22))
         val seqs=r.refs().zip(listOf(rs.getLong(7),rs.getLong(11),rs.getLong(14))).toMap()
-        Stored(r,seqs,rs.getString(23),rs.getLong(24),rs.getString(25),rs.getLong(26),rs.getString(27),rs.getString(28),rs.getString(29)?.let{Json.parseToJsonElement(it).jsonArray},rs.getBytes(32),rs.getBytes(33))
+        Stored(r,seqs,rs.getString(23),rs.getLong(24),rs.getString(25),rs.getLong(26),rs.getString(27),rs.getString(28),rs.getString(29)?.let{Json.parseToJsonElement(it).jsonArray},rs.getBytes(32),rs.getBytes(33),rs.getString(34)?.let{Json.parseToJsonElement(it).jsonArray})
     }
     private fun bound(row:Stored)=row.epoch==stage.epoch&&row.session==stage.sessionId&&row.device==stage.deviceId
     private fun invalid(c:Connection,row:Stored,rev:Long?):String?=when{
@@ -300,33 +300,34 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
         val given=stamps(provided)?:return dState("CONFLICT")
         if(!bound(row))return dState("REVOKED")
         if(row.state in listOf("COMMITTED","ACKNOWLEDGED"))
-            return if(row.receipt?.let{stamps(it,true)}==given)receipt(row)else dState("CONFLICT")
+            return if((row.submitted?.let{stamps(it)}?:row.receipt?.let{stamps(it,true)})==given)receipt(row)else dState("CONFLICT")
         if(row.state!="RESERVED")return dState(row.state)
         invalid(c,row,rev)?.let{mark(c,row,it);return dState(it)}
         val bases=readBases(c,row.r,row.seqs)?:return dState("CONFLICT")
         if(given.keys!=row.seqs.keys||row.r.refs().any{!reserved(c,row,it)}||
-            given.any{(ref,stamp)->stamp.version!=row.r.revision(ref).version.toLong()+1||stamp.updated<=row.r.revision(ref).updatedAt||stamp.updated>now()}){
+            given.any{(ref,stamp)->stamp.version!=row.r.revision(ref).version.toLong()+1||stamp.updated<=0||(!stage.canonicalClockProof&&(stamp.updated<=row.r.revision(ref).updatedAt||stamp.updated>now()))}){
             mark(c,row,"CONFLICT");return dState("CONFLICT")
         }
         // All three preconditions validated before first mutation; any missing RETURNING throws so the entire PostgreSQL txn rolls back.
         val results=buildJsonArray{
             for((i,base) in bases.withIndex()){
                 val stamp=given.getValue(base.ref)
+                val canonicalUpdated=if(stage.canonicalClockProof){if(row.r.revision(base.ref).updatedAt==Long.MAX_VALUE)error("canonical clock exhausted");maxOf(now(),row.r.revision(base.ref).updatedAt+1)}else stamp.updated
                 val patch=when(i){
                     0->mapOf("fact" to JsonPrimitive(row.r.fact))
                     1->mapOf("behavior" to JsonPrimitive(requireNotNull(row.r.behavior)))
                     else->mapOf("plan" to JsonPrimitive(requireNotNull(row.r.nextPlan)),"planCarriedFromId" to JsonPrimitive(row.r.trainingId),"planCarriedText" to JsonPrimitive(requireNotNull(row.r.nextPlan)))
                 }
-                val data=JsonObject(base.row+patch+mapOf("version" to JsonPrimitive(stamp.version),"updatedAt" to JsonPrimitive(stamp.updated)))
+                val data=JsonObject(base.row+patch+mapOf("version" to JsonPrimitive(stamp.version),"updatedAt" to JsonPrimitive(canonicalUpdated)))
                 val seq=c.queryOne("""UPDATE sync_row SET version=?,updated_at=?,device_id=?,data=?::jsonb,seq=nextval('sync_seq')
-                    WHERE owner=? AND entity=? AND id=? AND seq=? AND deleted_at IS NULL RETURNING seq""",stamp.version,stamp.updated,stage.deviceId,data.toString(),
+                    WHERE owner=? AND entity=? AND id=? AND seq=? AND deleted_at IS NULL RETURNING seq""",stamp.version,canonicalUpdated,stage.deviceId,data.toString(),
                     access.coachId,base.ref.entity,base.ref.id,base.seq){it.getLong(1)}?:error("atomic diary CAS precondition")
-                addJsonObject{put("entity",base.ref.entity);put("id",base.ref.id);put("seq",seq);put("version",stamp.version);put("updated_at",stamp.updated)}
+                addJsonObject{put("entity",base.ref.entity);put("id",base.ref.id);put("seq",seq);put("version",stamp.version);put("updated_at",canonicalUpdated)}
             }
         }
-        c.update("UPDATE assistant_diary_wire_proof_intent SET state='COMMITTED',receipt=?::jsonb WHERE coach_id=? AND command_id=? AND state='RESERVED'",
-            results.toString(),access.coachId,row.r.commandId)
-        return receipt(row.copy(state="COMMITTED",receipt=results))
+        c.update("UPDATE assistant_diary_wire_proof_intent SET state='COMMITTED',receipt=?::jsonb,submitted_stamps=?::jsonb WHERE coach_id=? AND command_id=? AND state='RESERVED'",
+            results.toString(),provided.toString(),access.coachId,row.r.commandId)
+        return receipt(row.copy(state="COMMITTED",receipt=results,submitted=provided))
     }
     private fun ack(c:Connection,row:Stored,provided:JsonArray):JsonObject{
         if(!bound(row)||provided!=row.receipt)return dState("CONFLICT")
@@ -348,10 +349,10 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
         if(!mobile(c,token,body.dText("device_id"),body.dText("epoch"),body.dText("capability")))return null
         if(action=="poll"){
             val id=c.queryOne("SELECT command_id FROM assistant_diary_wire_proof_intent WHERE coach_id=? AND epoch=? AND state IN ('QUEUED','RESERVED','COMMITTED') ORDER BY issued_at,command_id LIMIT 1",access.coachId,stage.epoch){it.getString(1)}
-            val row=id?.let{stored(c,it)}?:return buildJsonObject{put("command",JsonNull)}
+            val row=id?.let{stored(c,it)}?:return buildJsonObject{put("command",JsonNull);if(stage.canonicalClockProof)put("server_now",now())}
             if(!bound(row))return null
-            if(row.state!="COMMITTED")invalid(c,row,rev)?.let{mark(c,row,it);return buildJsonObject{put("command",JsonNull)}}
-            return buildJsonObject{put("command",payload(row))}
+            if(row.state!="COMMITTED")invalid(c,row,rev)?.let{mark(c,row,it);return buildJsonObject{put("command",JsonNull);if(stage.canonicalClockProof)put("server_now",now())}}
+            return buildJsonObject{put("command",payload(row));if(stage.canonicalClockProof)put("server_now",now())}
         }
         val row=stored(c,body.dText("command_id")?:return null)?:return null
         if(!bound(row))return null

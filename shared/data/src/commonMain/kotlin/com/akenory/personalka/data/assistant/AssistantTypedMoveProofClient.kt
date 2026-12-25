@@ -19,13 +19,19 @@ import kotlinx.serialization.json.*
 
 /** Synthetic-only actual command worker. No scheduler, production caller or assistant access to mobile credentials. */
 class AssistantTypedMoveProofClient(
-    private val db:PersonalkaDatabase,calendar:CalendarRepository,private val sync:SyncRepository,
+    private val db:PersonalkaDatabase,private val calendar:CalendarRepository,private val sync:SyncRepository,
     private val ledger:ProtectedPlanLedgerProof,private val http:HttpClient,private val url:suspend ()->String,
-    clock:()->Long,
+    private val clock:()->Long,
     private val beforeCommit:suspend ()->Unit={},
     private val afterCommit:suspend ()->Unit={},
+    private val canonicalClockProof:Boolean=false,
 ){
-    private val engine=AssistantMoveProof(db,calendar,clock)
+    private fun engine(serverNow:Long?):AssistantMoveProof{
+        if(serverNow==null)return AssistantMoveProof(db,calendar,clock=clock)
+        val mark=kotlin.time.TimeSource.Monotonic.markNow()
+        val trusted={serverNow+mark.elapsedNow().inWholeMilliseconds}
+        return AssistantMoveProof(db,calendar.withTrustedAssistantClock(trusted),canonicalClockProof=true,clock=trusted)
+    }
     data class Outcome(val commandId:String,val state:String)
     private data class Command(val r:AssistantMoveRequest,val seq:Long,val epoch:String,val state:String)
     private class LocalRollback:RuntimeException()
@@ -66,7 +72,8 @@ class AssistantTypedMoveProofClient(
         val clean=sync.sync()
         return sync.exclusiveProtectedProof {
             val poll=call(token,device,epoch,"poll")
-            if(poll.keys!=setOf("command"))malformed()
+            if(poll.keys!=setOf("command")+(if(canonicalClockProof)setOf("server_now")else emptySet()))malformed()
+            val engine=engine(if(canonicalClockProof)poll.long("server_now").takeIf{it>0}?:malformed() else null)
             if(poll["command"]==JsonNull)return@exclusiveProtectedProof null
             val c=parse(poll["command"] as? JsonObject?:malformed())
             val r=c.r
@@ -108,9 +115,9 @@ class AssistantTypedMoveProofClient(
                 return@exclusiveProtectedProof Outcome(r.commandId,state)
             }
             val seq=result.long("seq")
-            if(seq<=c.seq||result.long("version")!=v||result.long("updated_at")!=t)malformed()
+            if(seq<=c.seq||result.long("version")!=v||(if(canonicalClockProof)result.long("updated_at")<=0 else result.long("updated_at")!=t))malformed()
             afterCommit() // synthetic lost-response test hook, not invoked by production
-            val receipt=ProtectedPlanLedgerProof.Reply(r.commandId,true,seq,v,t)
+            val receipt=ProtectedPlanLedgerProof.Reply(r.commandId,true,seq,v,result.long("updated_at"))
             when(ledger.acknowledge(i,receipt)){
                 ProtectedPlanLedgerProof.Ack.CLEARED,ProtectedPlanLedgerProof.Ack.REPLAY->{
                     val local=ledger.acceptedReceipt(r.trainingId,epoch,r.commandId)?:return@exclusiveProtectedProof Outcome(r.commandId,"PROTECTED_PENDING")

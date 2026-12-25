@@ -47,8 +47,10 @@ internal fun TrainingEntity.assistantRevision() = AssistantMoveRevision(
 internal class AssistantMoveProof(
     private val db: PersonalkaDatabase,
     private val calendar: CalendarRepository,
+    private val canonicalClockProof:Boolean,
     private val clock: () -> Long,
 ) {
+    constructor(db:PersonalkaDatabase,calendar:CalendarRepository,clock:()->Long):this(db,calendar,false,clock)
     private val dao = db.trainingDao()
 
     /** True dry run through the same actual repository, with deliberate rollback after validation. */
@@ -72,7 +74,7 @@ internal class AssistantMoveProof(
             if (result !is MoveResult.Moved) throw Rollback()
             val after = dao.training(before.id) ?: throw Rollback()
             if (after.start != request.newStart ||
-                after.sync.version != before.sync.version + 1 || after.sync.updatedAt <= before.sync.updatedAt ||
+                after.sync.version != before.sync.version + 1 || (if(canonicalClockProof)after.sync.updatedAt<=0 else after.sync.updatedAt <= before.sync.updatedAt) ||
                 after.copy(start = before.start, sync = before.sync) != before ||
                 dao.participationsOf(before.id).toSet() != checked.people.toSet()) throw Rollback()
             // The queue was empty. Exactly the target training must be pending; any other side effect

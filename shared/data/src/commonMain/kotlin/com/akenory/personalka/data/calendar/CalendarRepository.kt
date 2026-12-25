@@ -329,9 +329,10 @@ data class WorkHours(val start: LocalTime = LocalTime(7, 0), val end: LocalTime 
 class CalendarRepository(
     private val db: PersonalkaDatabase,
     // Виды оплаты аккаунта: для строки оплаты «Каждый своих» в карточке (шаг 5.3м).
-    payTypes: Flow<Boolean> = flowOf(true),
+    private val payTypes: Flow<Boolean> = flowOf(true),
     private val clock: () -> Long,
 ) {
+    internal fun withTrustedAssistantClock(clock:()->Long)=CalendarRepository(db,payTypes,clock)
     private val trainings = db.trainingDao()
     private val clients = db.clientDao()
     private val reference = db.referenceDao()

@@ -28,8 +28,9 @@ internal fun SyncFields.diaryRevision()=DiaryRevision(version,updatedAt)
  * Existing text, wrong target or any additional row effect refuses atomically, never overwrites.
  */
 internal class AssistantDiaryMultirowProof(
-    private val db:PersonalkaDatabase,private val calendar:CalendarRepository,private val clock:()->Long,
+    private val db:PersonalkaDatabase,private val calendar:CalendarRepository,private val canonicalClockProof:Boolean,private val clock:()->Long,
 ){
+    constructor(db:PersonalkaDatabase,calendar:CalendarRepository,clock:()->Long):this(db,calendar,false,clock)
     private val training=db.trainingDao()
     private val clients=db.clientDao()
     private sealed interface Check{
@@ -41,7 +42,7 @@ internal class AssistantDiaryMultirowProof(
     private fun refuse(reason:AssistantDiaryRefusal)=Check.Refused(reason)
     private fun own(t:TrainingEntity)=t.owner==Owner.SELF&&t.conductedBy==ConductedBy.SELF&&t.ownerColleagueId==null&&
         t.colleagueId==null&&t.groupId==null&&t.seriesId==null&&!t.seriesDetached&&!t.splitHalf&&t.coverFor==null
-    private fun touched(before:SyncFields,after:SyncFields)=after.updatedAt>before.updatedAt&&after==before.touched(after.updatedAt)
+    private fun touched(before:SyncFields,after:SyncFields)=(if(canonicalClockProof)after.updatedAt>0 else after.updatedAt>before.updatedAt)&&after==before.touched(after.updatedAt)
 
     suspend fun preview(r:AssistantDiaryRequest)=execute(r,true)
     suspend fun applyConfirmed(r:AssistantDiaryRequest)=execute(r,false)

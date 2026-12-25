@@ -13,7 +13,7 @@ class DiaryCanonicalBase(val ref:DiaryRowRef,val seq:Long,val row:JsonObject)
 internal data class DiaryWireStamp(val ref:DiaryRowRef,val seq:Long,val version:Long,val updated:Long)
 
 /** Isolated three-row ledger proof on existing local sync_cas_* schema. No production caller. */
-class ProtectedDiaryLedgerProof(private val db:PersonalkaDatabase){
+class ProtectedDiaryLedgerProof(private val db:PersonalkaDatabase,private val canonicalClockProof:Boolean=false){
     internal class Row(val ref:DiaryRowRef,val baseSeq:Long,val snapshot:JsonObject)
     internal class Bundle(val command:String,val epoch:String,val rows:List<Row>)
     enum class Ack { CLEARED, PRESERVED_NEWER, CONFLICT, REFUSED }
@@ -52,7 +52,7 @@ class ProtectedDiaryLedgerProof(private val db:PersonalkaDatabase){
         val expectedVersion=when(index){0->r.trainingRevision.version;1->r.participationRevision.version;else->requireNotNull(r.target).revision.version}.toLong()
         val expectedUpdated=when(index){0->r.trainingRevision.updatedAt;1->r.participationRevision.updatedAt;else->requireNotNull(r.target).revision.updatedAt}
         if(base.n("version")!=expectedVersion||base.n("updatedAt")!=expectedUpdated||row.n("version")!=expectedVersion+1||
-            (row.n("updatedAt")?:0L)<=expectedUpdated||row.filterKeys{it !in fields+setOf("version","updatedAt")}!=base.filterKeys{it !in fields+setOf("version","updatedAt")})return false
+            (if(canonicalClockProof)(row.n("updatedAt")?:0L)<=0 else (row.n("updatedAt")?:0L)<=expectedUpdated)||row.filterKeys{it !in fields+setOf("version","updatedAt")}!=base.filterKeys{it !in fields+setOf("version","updatedAt")})return false
         return when(index){
             0->row.text("fact")==r.fact
             1->row.text("behavior")==r.behavior
@@ -103,27 +103,36 @@ class ProtectedDiaryLedgerProof(private val db:PersonalkaDatabase){
             val p=pending(row.ref)?:return@immediateTransaction Ack.REFUSED
             val a=receipt.single{it.ref==row.ref}
             if(p.op!=bundle.command||p.epoch!=bundle.epoch||p.seq!=row.baseSeq||p.request?.let(::parse)!=row.snapshot||p.state!="PREPARED"||
-                a.seq<=row.baseSeq||a.version!=row.snapshot.n("version")||a.updated!=row.snapshot.n("updatedAt"))return@immediateTransaction Ack.REFUSED
+                a.seq<=row.baseSeq||a.version!=row.snapshot.n("version")||(if(canonicalClockProof)a.updated<=0 else a.updated!=row.snapshot.n("updatedAt")))return@immediateTransaction Ack.REFUSED
             val shadow=one("SELECT epoch,seq,canonicalJson FROM sync_cas_shadow WHERE entity=? AND rowId=?",row.ref.entity,row.ref.id){
                 Triple(it.getText(0),it.getLong(1),parse(it.getText(2)))
             }?:return@immediateTransaction Ack.REFUSED
-            if(shadow.first!=bundle.epoch||(shadow.second==a.seq&&shadow.third!=row.snapshot))return@immediateTransaction Ack.REFUSED
+            val canonical=if(canonicalClockProof)JsonObject(row.snapshot+mapOf("updatedAt" to JsonPrimitive(a.updated)))else row.snapshot
+            if(shadow.first!=bundle.epoch||(shadow.second==a.seq&&shadow.third!=canonical))return@immediateTransaction Ack.REFUSED
         }
         var exact=true
         for(row in bundle.rows){
             val a=receipt.single{it.ref==row.ref}
             val local=SyncOutbox.read(this,row.ref.entity,row.ref.id)
             val out=one("SELECT updatedAt FROM sync_outbox WHERE entity=? AND rowId=?",row.ref.entity,row.ref.id){it.getLong(0)}
-            if(local!=row.snapshot||out!=a.updated)exact=false
+            val observedSeq=one("SELECT seq FROM sync_cas_shadow WHERE entity=? AND rowId=?",row.ref.entity,row.ref.id){it.getLong(0)}?:return@immediateTransaction Ack.REFUSED
+            if(local!=row.snapshot||out!=row.snapshot.n("updatedAt")||(canonicalClockProof&&observedSeq>a.seq))exact=false
         }
         for(row in bundle.rows){
             val a=receipt.single{it.ref==row.ref}
             run("INSERT INTO sync_cas_receipt(operationId,entity,rowId,epoch,seq,version,updatedAt) VALUES(?,?,?,?,?,?,?)",
                 receiptKey(bundle.command,row.ref),row.ref.entity,row.ref.id,bundle.epoch,a.seq,a.version,a.updated)
             run("UPDATE sync_cas_shadow SET seq=?,canonicalJson=? WHERE entity=? AND rowId=? AND epoch=? AND seq<=?",
-                a.seq,row.snapshot.toString(),row.ref.entity,row.ref.id,bundle.epoch,a.seq)
+                a.seq,(if(canonicalClockProof)JsonObject(row.snapshot+mapOf("updatedAt" to JsonPrimitive(a.updated)))else row.snapshot).toString(),row.ref.entity,row.ref.id,bundle.epoch,a.seq)
             if(exact){
-                run("DELETE FROM sync_outbox WHERE entity=? AND rowId=? AND updatedAt=?",row.ref.entity,row.ref.id,a.updated)
+                if(canonicalClockProof&&a.updated!=row.snapshot.n("updatedAt")){
+                    val canonical=JsonObject(row.snapshot+mapOf("updatedAt" to JsonPrimitive(a.updated)))
+                    val columns=SyncOutbox.columns(this,row.ref.entity)
+                    if(canonical.keys!=columns)error("diary canonical receipt columns")
+                    SyncOutbox.write(this,row.ref.entity,canonical,columns)
+                    if(SyncOutbox.read(this,row.ref.entity,row.ref.id)!=canonical)error("diary canonical receipt apply")
+                    SyncOutbox.forget(this,row.ref.entity,row.ref.id)
+                }else run("DELETE FROM sync_outbox WHERE entity=? AND rowId=? AND updatedAt=?",row.ref.entity,row.ref.id,a.updated)
                 run("DELETE FROM sync_cas_pending WHERE entity=? AND rowId=?",row.ref.entity,row.ref.id)
             }else run("UPDATE sync_cas_pending SET state='ACK_NEWER' WHERE entity=? AND rowId=?",row.ref.entity,row.ref.id)
         }

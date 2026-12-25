@@ -18,14 +18,19 @@ import kotlinx.serialization.json.*
 
 /** Synthetic mobile-only atomic diary worker. No scheduler or production caller. */
 class AssistantDiaryWireProofClient(
-    private val db:PersonalkaDatabase,calendar:CalendarRepository,private val sync:SyncRepository,
-    private val ledger:ProtectedDiaryLedgerProof,private val http:HttpClient,private val url:suspend ()->String,clock:()->Long,
-    private val beforeCommit:suspend ()->Unit={},private val afterCommit:suspend ()->Unit={},
+    private val db:PersonalkaDatabase,private val calendar:CalendarRepository,private val sync:SyncRepository,
+    private val ledger:ProtectedDiaryLedgerProof,private val http:HttpClient,private val url:suspend ()->String,private val clock:()->Long,
+    private val beforeCommit:suspend ()->Unit={},private val afterCommit:suspend ()->Unit={},private val canonicalClockProof:Boolean=false,
 ){
     data class Outcome(val commandId:String,val state:String)
     private data class Command(val r:AssistantDiaryRequest,val epoch:String,val state:String,val seqs:Map<DiaryRowRef,Long>)
     private class Rollback:RuntimeException()
-    private val engine=AssistantDiaryMultirowProof(db,calendar,clock)
+    private fun engine(serverNow:Long?):AssistantDiaryMultirowProof{
+        if(serverNow==null)return AssistantDiaryMultirowProof(db,calendar,clock=clock)
+        val mark=kotlin.time.TimeSource.Monotonic.markNow()
+        val trusted={serverNow+mark.elapsedNow().inWholeMilliseconds}
+        return AssistantDiaryMultirowProof(db,calendar.withTrustedAssistantClock(trusted),canonicalClockProof=true,clock=trusted)
+    }
     private fun malformed():Nothing=throw AccountException(AccountException.SERVER,"Неверный ответ proof дневника")
     private fun JsonObject.text(name:String)=(this[name] as? JsonPrimitive)?.takeIf{it.isString}?.contentOrNull?:malformed()
     private fun JsonObject.long(name:String)=(this[name] as? JsonPrimitive)?.takeUnless{it.isString}?.longOrNull?:malformed()
@@ -77,7 +82,8 @@ class AssistantDiaryWireProofClient(
         val clean=sync.sync()
         return sync.exclusiveProtectedProof<Outcome?>{
             val p=call(token,device,epoch,"poll")
-            if(p.keys!=setOf("command"))malformed()
+            if(p.keys!=setOf("command")+(if(canonicalClockProof)setOf("server_now")else emptySet()))malformed()
+            val engine=engine(if(canonicalClockProof)p.long("server_now").takeIf{it>0}?:malformed() else null)
             if(p["command"]==JsonNull)return@exclusiveProtectedProof null
             val c=parse(p["command"] as? JsonObject?:malformed())
             val r=c.r
@@ -109,7 +115,7 @@ class AssistantDiaryWireProofClient(
             }
             val a=receipt(result["rows"] as? JsonArray?:malformed())
             if(a.size!=3||a.map{it.ref}.toSet()!=requested.map{it.ref}.toSet()||a.any{row->
-                    val old=requested.single{it.ref==row.ref};row.seq<=old.seq||row.version!=old.version||row.updated!=old.updated})malformed()
+                    val old=requested.single{it.ref==row.ref};row.seq<=old.seq||row.version!=old.version||(if(canonicalClockProof)row.updated<=0 else row.updated!=old.updated)})malformed()
             afterCommit()
             if(ledger.acknowledge(b,a)!=ProtectedDiaryLedgerProof.Ack.CLEARED)
                 return@exclusiveProtectedProof Outcome(r.commandId,"PROTECTED_PENDING")

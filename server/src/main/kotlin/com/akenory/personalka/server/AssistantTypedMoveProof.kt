@@ -21,7 +21,7 @@ import java.util.Base64
 import java.util.UUID
 
 /** Explicit synthetic route injection only. Main production never enables a write stage. */
-class AssistantTypedMoveStage internal constructor(internal val sessionId:Long,internal val deviceId:String,internal val epoch:String)
+class AssistantTypedMoveStage internal constructor(internal val sessionId:Long,internal val deviceId:String,internal val epoch:String,internal val canonicalClockProof:Boolean=false)
 
 private const val WRITE_ROOT="/assistant/move-write-proof"
 private const val WRITE_MOBILE="/api/v1/assistant/move-write-proof"
@@ -32,7 +32,7 @@ private data class WriteCandidate(val id:String,val localCoach:String,val seq:Lo
 private class WritePreview(val request:AssistantMoveRequest,val seq:Long,val deps:String,val revision:Long,val browser:ByteArray,val secret:ByteArray)
 private data class WriteIntent(
     val r:AssistantMoveRequest,val sourceSeq:Long,val deps:String,val grantRev:Long,val browser:ByteArray,val secret:ByteArray,
-    val epoch:String,val session:Long,val device:String,val state:String,val seq:Long?,val version:Long?,val updated:Long?,
+    val epoch:String,val session:Long,val device:String,val state:String,val seq:Long?,val version:Long?,val updated:Long?,val submittedUpdated:Long?,
 )
 private class MoveWriteStore(
     val access:AssistantAccess,val auth:Auth,val stage:AssistantTypedMoveStage,val now:()->Long,
@@ -97,13 +97,13 @@ private class MoveWriteStore(
     @Synchronized fun preview(id:String)=previews[id]?.takeIf{it.request.expiresAt>now()}
     fun stored(c:Connection,id:String,lock:Boolean=false):WriteIntent?=c.queryOne("""SELECT command_id,local_coach_id,training_id,source_version,source_updated_at,old_start,
         duration_min,type_id,location_id,new_start,issued_at,expires_at,source_seq,deps_stamp,grant_revision,session_hash,preview_hash,
-        epoch,mobile_session_id,device_id,state,canonical_seq,canonical_version,canonical_updated_at
+        epoch,mobile_session_id,device_id,state,canonical_seq,canonical_version,canonical_updated_at,submitted_updated_at
         FROM assistant_move_write_intent WHERE coach_id=? AND command_id=?"""+if(lock)" FOR UPDATE"else "",access.coachId,id){rs->
         val r=AssistantMoveRequest(rs.getString(1),rs.getString(2),rs.getString(3),
             AssistantMoveRevision(rs.getInt(4),rs.getLong(5),LocalDateTime.parse(rs.getString(6)),rs.getInt(7),rs.getString(8),rs.getString(9)),
             LocalDateTime.parse(rs.getString(10)),rs.getLong(11),rs.getLong(12))
         fun n(i:Int)=(rs.getObject(i) as? Number)?.toLong()
-        WriteIntent(r,rs.getLong(13),rs.getString(14),rs.getLong(15),rs.getBytes(16),rs.getBytes(17),rs.getString(18),rs.getLong(19),rs.getString(20),rs.getString(21),n(22),n(23),n(24))
+        WriteIntent(r,rs.getLong(13),rs.getString(14),rs.getLong(15),rs.getBytes(16),rs.getBytes(17),rs.getString(18),rs.getLong(19),rs.getString(20),rs.getString(21),n(22),n(23),n(24),n(25))
     }
     fun insert(c:Connection,p:WritePreview){
         val r=p.request
@@ -143,21 +143,22 @@ private class MoveWriteStore(
     fun commit(c:Connection,row:WriteIntent,rev:Long?,version:Long,updated:Long):JsonObject{
         if(!bound(row))return writeState("REVOKED")
         if(row.state in listOf("COMMITTED","ACKNOWLEDGED"))
-            return if(row.version==version&&row.updated==updated)receipt(row) else writeState("CONFLICT")
+            return if(row.version==version&&(row.submittedUpdated?:row.updated)==updated)receipt(row) else writeState("CONFLICT")
         if(row.state!="RESERVED")return writeState(row.state)
         invalid(c,row,rev)?.let{mark(c,row,it);return writeState(it)}
-        if(!reserved(c,row)||version!=row.r.expected.version.toLong()+1||updated<=row.r.expected.updatedAt||updated>now()){
+        if(!reserved(c,row)||version!=row.r.expected.version.toLong()+1||updated<=0||(!stage.canonicalClockProof&&(updated<=row.r.expected.updatedAt||updated>now()))){
             mark(c,row,"CONFLICT");return writeState("CONFLICT")
         }
         val data=c.queryOne("SELECT data::text FROM sync_row WHERE owner=? AND entity='training' AND id=? AND seq=? AND deleted_at IS NULL",
             access.coachId,row.r.trainingId,row.sourceSeq){Json.parseToJsonElement(it.getString(1)).jsonObject}?:return writeState("CONFLICT")
-        val changed=JsonObject(data+mapOf("start" to JsonPrimitive(row.r.newStart.toString()),"version" to JsonPrimitive(version),"updatedAt" to JsonPrimitive(updated)))
+        val canonicalUpdated=if(stage.canonicalClockProof){if(row.r.expected.updatedAt==Long.MAX_VALUE)return writeState("CONFLICT");maxOf(now(),row.r.expected.updatedAt+1)}else updated
+        val changed=JsonObject(data+mapOf("start" to JsonPrimitive(row.r.newStart.toString()),"version" to JsonPrimitive(version),"updatedAt" to JsonPrimitive(canonicalUpdated)))
         val seq=c.queryOne("""UPDATE sync_row SET version=?,updated_at=?,device_id=?,data=?::jsonb,seq=nextval('sync_seq')
             WHERE owner=? AND entity='training' AND id=? AND seq=? AND deleted_at IS NULL RETURNING seq""",
-            version,updated,stage.deviceId,changed.toString(),access.coachId,row.r.trainingId,row.sourceSeq){it.getLong(1)}?:return writeState("CONFLICT")
-        c.update("""UPDATE assistant_move_write_intent SET state='COMMITTED',canonical_seq=?,canonical_version=?,canonical_updated_at=?
-            WHERE coach_id=? AND command_id=? AND state='RESERVED'""",seq,version,updated,access.coachId,row.r.commandId)
-        return receipt(row.copy(state="COMMITTED",seq=seq,version=version,updated=updated))
+            version,canonicalUpdated,stage.deviceId,changed.toString(),access.coachId,row.r.trainingId,row.sourceSeq){it.getLong(1)}?:return writeState("CONFLICT")
+        c.update("""UPDATE assistant_move_write_intent SET state='COMMITTED',canonical_seq=?,canonical_version=?,canonical_updated_at=?,submitted_updated_at=?
+            WHERE coach_id=? AND command_id=? AND state='RESERVED'""",seq,version,canonicalUpdated,updated,access.coachId,row.r.commandId)
+        return receipt(row.copy(state="COMMITTED",seq=seq,version=version,updated=canonicalUpdated,submittedUpdated=updated))
     }
     fun ack(c:Connection,row:WriteIntent,seq:Long):JsonObject{
         if(!bound(row)||row.seq!=seq)return writeState("CONFLICT")
@@ -264,10 +265,10 @@ internal fun Route.assistantTypedMoveProof(database:Database,auth:Auth,access:As
             val rev=store.revision(c,true)
             c.queryOne("SELECT pg_advisory_xact_lock(hashtext('sync'))"){}
             if(!store.mobile(c,call.bearer(),f.wText("device_id"),f.wText("epoch"),f.wText("capability")))return@tx null
-            val row=store.next(c)?.let{store.stored(c,it,true)}?:return@tx buildJsonObject{put("command",JsonNull)}
+            val row=store.next(c)?.let{store.stored(c,it,true)}?:return@tx buildJsonObject{put("command",JsonNull);if(stage.canonicalClockProof)put("server_now",now())}
             if(!store.bound(row))return@tx null
-            if(row.state!="COMMITTED")store.invalid(c,row,rev)?.let{store.mark(c,row,it);return@tx buildJsonObject{put("command",JsonNull)}}
-            buildJsonObject{put("command",row.payload())}
+            if(row.state!="COMMITTED")store.invalid(c,row,rev)?.let{store.mark(c,row,it);return@tx buildJsonObject{put("command",JsonNull);if(stage.canonicalClockProof)put("server_now",now())}}
+            buildJsonObject{put("command",row.payload());if(stage.canonicalClockProof)put("server_now",now())}
         }?:return@post call.denied()
         call.respondJson(result)
     }
