@@ -154,7 +154,8 @@ class ProtectedPlanLedgerProof(
 
     /** Exact canonical pull proof for one existing own training. Never uses legacy LWW or clears pre-existing pending. */
     suspend fun pull(token:String,device:String,id:String):Pull {
-        val prior=db.useWriterConnection{connection->connection.immediateTransaction{shadow(id)}}?:return Pull.REFUSED
+        val priorResult:Shadow?=db.useWriterConnection { connection -> connection.immediateTransaction { shadow(id) } }
+        val prior=priorResult?:return Pull.REFUSED
         val body=buildJsonObject{
             put("schema_version",SyncRules.SCHEMA_VERSION);put("device_id",device);put("capability","owner_cas_plan_proof_v1")
             put("epoch",prior.epoch);put("training_id",id)
@@ -178,11 +179,12 @@ class ProtectedPlanLedgerProof(
             val local=SyncOutbox.read(this,"training",id)?:return@immediateTransaction Pull.REFUSED
             if(p!=null||queued){
                 // If shadow advanced due an accepted-but-unacknowledged operation, replay its durable receipt first.
-                if(p==null||p.epoch!=old.epoch||!queued)return@immediateTransaction Pull.REFUSED
+                val pendingRow=p?:return@immediateTransaction Pull.REFUSED
+                if(pendingRow.epoch!=old.epoch||!queued)return@immediateTransaction Pull.REFUSED
                 if(seq>old.seq)updateShadow(id,old.epoch,seq,incoming)
-                if(p.state=="PREPARED")return@immediateTransaction Pull.AWAITING_RECEIPT
-                if(p.state in setOf("CONFLICT","ACK_NEWER"))return@immediateTransaction Pull.CONFLICT
-                if(seq==p.seq)return@immediateTransaction Pull.CURRENT
+                if(pendingRow.state=="PREPARED")return@immediateTransaction Pull.AWAITING_RECEIPT
+                if(pendingRow.state in setOf("CONFLICT","ACK_NEWER"))return@immediateTransaction Pull.CONFLICT
+                if(seq==pendingRow.seq)return@immediateTransaction Pull.CURRENT
                 run("UPDATE sync_cas_pending SET state='CONFLICT' WHERE entity='training' AND rowId=?",id)
                 return@immediateTransaction Pull.CONFLICT
             }
