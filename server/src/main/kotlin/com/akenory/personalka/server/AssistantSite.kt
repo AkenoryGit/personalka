@@ -14,6 +14,8 @@ import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import kotlinx.html.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.sql.Connection
@@ -149,6 +151,21 @@ private fun schedule(c: Connection, access: AssistantAccess, range: AssistantRan
     return AssistantSchedule(entries.take(500).filterNotNull(), entries.size > 500 || entries.any { it == null })
 }
 
+/** PostgreSQL itself rejects writes in these transactions. This never changes the pool's default for the other routes. */
+private suspend fun <T> Database.assistantRead(block: (Connection) -> T): T = withContext(Dispatchers.IO) {
+    dataSource.connection.use { c ->
+        c.isReadOnly = true
+        c.autoCommit = false
+        try {
+            block(c)
+        } finally {
+            c.rollback()
+            c.autoCommit = true
+            c.isReadOnly = false
+        }
+    }
+}
+
 /** Disabled unless configured at installation. Independent routes, no database writes or existing auth side effects. */
 fun Route.assistantSite(database: Database, auth: Auth, access: AssistantAccess, now: () -> Long) {
     val sessions = AssistantSessions(now)
@@ -166,11 +183,11 @@ fun Route.assistantSite(database: Database, auth: Auth, access: AssistantAccess,
             call.request.queryParameters.names().any { call.request.queryParameters.getAll(it)?.size != 1 }) {
             return@get call.respond(HttpStatusCode.BadRequest)
         }
-        val view = database.tx { c ->
-            val snapshot = snapshot(c, accounts, access, now()) ?: return@tx null
+        val view = database.assistantRead { c ->
+            val snapshot = snapshot(c, accounts, access, now()) ?: return@assistantRead null
             val today = java.time.Instant.ofEpochMilli(now()).atZone(snapshot.zone).toLocalDate()
             val range = AssistantRange.parse(call.request.queryParameters["from"], call.request.queryParameters["to"], today)
-            if (range == null) return@tx View.Invalid
+            if (range == null) return@assistantRead View.Invalid
             View.Schedule(snapshot, range, schedule(c, access, range))
         }
         when (view) {
@@ -191,7 +208,7 @@ fun Route.assistantSite(database: Database, auth: Auth, access: AssistantAccess,
         if (form == null || form.names() != setOf("access_key") || !access.matches(form.getAll("access_key")?.singleOrNull().orEmpty())) {
             return@post call.assistantLogin("Вход не выполнен", HttpStatusCode.Unauthorized)
         }
-        if (database.tx { snapshot(it, accounts, access, now()) } == null) {
+        if (database.assistantRead { snapshot(it, accounts, access, now()) } == null) {
             return@post call.assistantLogin("Вход не выполнен", HttpStatusCode.Unauthorized)
         }
         val key = sessions.open()
@@ -221,7 +238,8 @@ private fun ApplicationCall.privateAssistantHeaders() {
     response.header(HttpHeaders.CacheControl, "private, no-store")
     response.header("Content-Security-Policy", "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
     response.header("X-Robots-Tag", "noindex, nofollow")
-    response.header("Referrer-Policy", "no-referrer")
+    // Same-origin form posts keep their Origin header; cross-origin referrers are stripped.
+    response.header("Referrer-Policy", "same-origin")
     response.header("X-Content-Type-Options", "nosniff")
     response.header("X-Frame-Options", "DENY")
 }

@@ -125,6 +125,7 @@ class AssistantSiteTest {
         assertEquals(HttpStatusCode.OK, response.status)
         assertTrue(response.headers[HttpHeaders.CacheControl]!!.contains("no-store"))
         assertEquals("noindex, nofollow", response.headers["X-Robots-Tag"])
+        assertEquals("same-origin", response.headers["Referrer-Policy"])
         val html = response.bodyAsText()
         for (visible in listOf("09:00", "09:50", "Тип только A", "Общий бассейн", "Отменено", "Последний обмен с сервером", "Asia/Yekaterinburg")) {
             assertTrue(visible in html, visible)
