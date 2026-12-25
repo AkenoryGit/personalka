@@ -11,7 +11,7 @@ import java.util.UUID
  * not per hardware model. A lease is NOT sufficient to mutate a row: typed CAS, reservation, grant
  * revision and local durable receipt are separate required checks before integration.
  */
-class AssistantInstallationLeaseProof(private val owner: String, private val random: SecureRandom = SecureRandom()) {
+class AssistantInstallationLeaseProof(private val owner: String, private val random: SecureRandom = SecureRandom(),private val reviewRequired:Boolean=false) {
     data class Credential(val installation: String, val secret: String) {
         override fun toString() = "Credential(redacted)"
     }
@@ -29,7 +29,7 @@ class AssistantInstallationLeaseProof(private val owner: String, private val ran
     fun enroll(c: Connection, coach: Coach, session: Long, explicitlyReconciled: Boolean): Credential? {
         if(!explicitlyReconciled || !ownSession(c,coach,session)) return null
         lock(c)
-        if(c.queryOne("SELECT 1 FROM assistant_enrollment_request WHERE coach_id=? AND session_id=?",owner,session){true}!=true) return null
+        if(c.queryOne("SELECT 1 FROM assistant_enrollment_request WHERE coach_id=? AND session_id=?"+if(reviewRequired)" AND reviewed_at IS NOT NULL"else "",owner,session){true}!=true) return null
         if(c.queryOne("SELECT 1 FROM assistant_installation_proof WHERE session_id=?",session){true}==true) return null
         if(unresolved(c)!=null) return null
         val id=UUID.randomUUID().toString()

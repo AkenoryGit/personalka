@@ -3620,3 +3620,7 @@ Exact submitted replay stamps and server canonical receipt for actual move and t
 
 ### V20 optional diary proof (consolidated)
 Mandatory fact; omitted behavior/plan preserved, 1–3 actual mutation rows, exact guarded dependencies, client pendingPlan fallback, protected auxiliary pull. Corrected Chromium health guard from schema16 to schema20. CI pending. No production.
+
+
+### V21 owner request recognition
+Exact owner web admin review using existing password/fake OTP, CSRF, origin and current request ID. Request is recognized only; still no execution credential, fence, activation or write scope. CI pending. No production changes.

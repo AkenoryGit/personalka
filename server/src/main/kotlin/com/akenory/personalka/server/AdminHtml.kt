@@ -197,7 +197,24 @@ object AdminHtml {
             p("mut") { +AdminFormat.APPLIES }
         }
         page.assistantGrant?.let { assistantGrant(page, it) }
+        page.assistantEnrollmentRequests?.let{ assistantEnrollment(page,it) }
         cabinets(page.cabinets)
+    }
+
+    private fun FlowContent.assistantEnrollment(page:AdminCoachPage,requests:List<AssistantEnrollmentReview>)=section("sec"){
+        id="assistant-enrollment-review"
+        h2{+"Запросы устройств помощника"}
+        p("mut"){+"Опознание запроса не даёт прав записи и не ограничивает обычную синхронизацию. Перед подключением нужна сверка всех устройств и несинхронизированных изменений."}
+        if(requests.isEmpty())p("mut"){+"Нет ожидающих запросов."}
+        for(r in requests){
+            p{+r.deviceName;+" · ";+r.requestedAt.club().toString()}
+            if(r.reviewedAt!=null)p("mut"){+"Запрос опознан. Изменения через помощника выключены."}
+            else form(action="/admin/coaches/${page.coach.coach.id}/assistant-device-review-proof",method=FormMethod.post,classes="frm"){
+                csrf(page.session.csrf)
+                input(InputType.hidden,name="request_id"){value=r.requestId}
+                button(type=ButtonType.submit,classes="btn"){+"Это мой запрос"}
+            }
+        }
     }
 
     private fun FlowContent.assistantGrant(page: AdminCoachPage, grant: AssistantGrantStatus) = section("sec") {

@@ -46,7 +46,7 @@ fun Application.trener(
         sync(database, auth, sync, syncFenceProof)
         cabinets(database, auth, cabinets, limit)
         admin(database, auth)
-        adminSite(database, auth, limit, server, cabinets, assistant)
+        adminSite(database, auth, limit, server, cabinets, assistant, assistantEnrollmentProof)
         assistant?.let {
             assistantSite(database, auth, it, sync.now)
             if (assistantValidation != null && it.mode == AssistantMode.DURABLE_OTP)

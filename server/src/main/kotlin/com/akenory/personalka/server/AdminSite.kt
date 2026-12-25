@@ -116,7 +116,7 @@ class AdminSessions(private val accounts: Accounts, private val random: SecureRa
  * Администратор — только почта из `TRENER_ADMIN_EMAIL` (отметка в базе её не заменит). Пароль и код считаются
  * попытками входа (5 в минуту на почту и на IP), у кода — 5 попыток. Каждый вход и действие пишутся в журнал.
  */
-fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: ServerState, cabinets: Cabinets, assistant: AssistantAccess? = null) {
+fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: ServerState, cabinets: Cabinets, assistant: AssistantAccess? = null, assistantEnrollment: AssistantEnrollmentRequestProof?=null) {
     val accounts = auth.accounts
     val codes = auth.codes
     val sessions = AdminSessions(accounts)
@@ -132,7 +132,8 @@ fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: Se
     fun coachPage(c: Connection, session: AdminSession, summary: CoachSummary, grants: List<FeatureGrant>, error: String? = null) =
         AdminCoachPage(session, summary, grants, error, cabinetsOf(c, session, summary.coach.id),
             assistantGrants?.takeIf { it.ownerId == session.coach.id && summary.coach.id == session.coach.id }
-                ?.status(c, accounts))
+                ?.status(c, accounts),
+            assistantEnrollment?.takeIf{assistantGrants?.ownerId==it.owner && it.owner==session.coach.id && summary.coach.id==session.coach.id}?.requests(c))
 
     get(AdminHtml.CSS_PATH) {
         val css = ADMIN_CSS ?: return@get call.respondText("", ContentType.Text.CSS, HttpStatusCode.NotFound)
@@ -330,6 +331,25 @@ fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: Se
         call.respond(HttpStatusCode.SeeOther)
     }
 
+    // Recognize pending exact live request only. No installation credential, execution scope, fence or command is issued.
+    if(assistantGrants!=null&&assistantEnrollment!=null&&assistantGrants.ownerId==assistantEnrollment.owner)post("/admin/coaches/{id}/assistant-device-review-proof"){
+        if(!call.adminLimit(limit))return@post
+        if(call.request.headers["Origin"]!=assistantGrants.origin)return@post call.respond(HttpStatusCode.Forbidden)
+        val form=call.form()
+        if(form.names()!=setOf("csrf","request_id")||form.names().any{form.getAll(it)?.size!=1})return@post call.respond(HttpStatusCode.BadRequest)
+        val id=call.parameters["id"].orEmpty()
+        val ok=database.tx{c->
+            val session=sessions.find(c,call.request.cookies[AdminSessions.COOKIE])?:return@tx false
+            if(id!=assistantEnrollment.owner||session.coach.id!=id||!session.coach.confirmed||session.coach.suspended||
+                !sameText(session.csrf,form["csrf"])||!assistantGrants.status(c,accounts).eligible)return@tx false
+            assistantEnrollment.reviewed(c,form["request_id"].orEmpty())
+        }
+        if(!ok)return@post call.respond(HttpStatusCode.Forbidden)
+        call.cabinetHeaders()
+        call.response.header(HttpHeaders.Location,"/admin/coaches/"+assistantEnrollment.owner)
+        call.respond(HttpStatusCode.SeeOther)
+    }
+
     post("/admin/defaults") {
         if (!call.adminLimit(limit)) return@post
         val form = call.form()
@@ -374,6 +394,7 @@ data class AdminCoachPage(
     val error: String? = null,
     val cabinets: AdminCabinets,
     val assistantGrant: AssistantGrantStatus? = null,
+    val assistantEnrollmentRequests:List<AssistantEnrollmentReview>?=null,
 )
 
 /**

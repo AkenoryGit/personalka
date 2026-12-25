@@ -13,7 +13,19 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /** Synthetic injection only: a request cannot issue a grant, lease or fence. No model-specific identifiers. */
-class AssistantEnrollmentRequestProof(val owner: String)
+class AssistantEnrollmentRequestProof(val owner: String) {
+    fun reviewed(c:java.sql.Connection,requestId:String):Boolean {
+        if(!requestId.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")))return false
+        return c.update("""UPDATE assistant_enrollment_request r SET reviewed_at=COALESCE(reviewed_at,now())
+            WHERE r.coach_id=? AND r.request_id=?::uuid AND EXISTS(SELECT 1 FROM coach_session s WHERE s.id=r.session_id AND s.coach_id=r.coach_id AND s.expires_at>now())""",owner,requestId)==1
+    }
+    fun requests(c:java.sql.Connection):List<AssistantEnrollmentReview> = c.query("""SELECT r.request_id::text,s.device_name,r.requested_at,r.reviewed_at
+        FROM assistant_enrollment_request r JOIN coach_session s ON s.id=r.session_id AND s.coach_id=r.coach_id
+        WHERE r.coach_id=? AND s.expires_at>now() ORDER BY r.requested_at,r.request_id""",owner){
+        AssistantEnrollmentReview(it.getString(1),it.getString(2),it.getObject(3,java.time.OffsetDateTime::class.java),it.getObject(4,java.time.OffsetDateTime::class.java))
+    }
+}
+data class AssistantEnrollmentReview(val requestId:String,val deviceName:String,val requestedAt:java.time.OffsetDateTime,val reviewedAt:java.time.OffsetDateTime?)
 
 fun Route.assistantEnrollmentRequest(database: Database, auth: Auth, now: () -> Long, stage: AssistantEnrollmentRequestProof) {
     suspend fun ApplicationCall.enrollment(action: String?) {
@@ -29,10 +41,10 @@ fun Route.assistantEnrollmentRequest(database: Database, auth: Auth, now: () -> 
                 "request" -> c.update("INSERT INTO assistant_enrollment_request(coach_id,session_id) VALUES (?,?) ON CONFLICT DO NOTHING", coach.id, session)
                 "cancel" -> c.update("DELETE FROM assistant_enrollment_request WHERE coach_id=? AND session_id=?", coach.id, session)
             }
-            val pending = c.queryOne("SELECT 1 FROM assistant_enrollment_request WHERE coach_id=? AND session_id=?", coach.id, session){true} == true
+            val pending = c.queryOne("SELECT reviewed_at IS NOT NULL FROM assistant_enrollment_request WHERE coach_id=? AND session_id=?", coach.id, session){it.getBoolean(1)}
             val sessions = c.queryOne("SELECT count(*) FROM coach_session WHERE coach_id=? AND expires_at>now()", coach.id){it.getInt(1)} ?: 0
             buildJsonObject {
-                put("state",if(pending) "pending" else "not_requested")
+                put("state",when(pending){true->"reviewed";false->"pending";null->"not_requested"})
                 put("active_sessions",sessions)
                 put("execution_enabled",false)
             }

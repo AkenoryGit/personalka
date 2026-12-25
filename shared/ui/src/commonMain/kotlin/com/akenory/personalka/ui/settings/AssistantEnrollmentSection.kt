@@ -29,7 +29,7 @@ internal fun AssistantEnrollmentSection(account: AccountRepository, sync: SyncRe
     LaunchedEffect(profile?.email) { status=account.assistantEnrollment() }
     val shown=status ?: return
     SectionLabel("Помощник: подключение устройства")
-    Text(if(shown.pending) "Запрос ожидает проверки. Изменения через помощника выключены." else
+    Text(if(shown.reviewed) "Запрос опознан владельцем. Изменения через помощника выключены." else if(shown.pending) "Запрос ожидает проверки. Изменения через помощника выключены." else
         "Это устройство не подключено к изменениям через помощника.",
         color=PersonalkaTheme.colors.text,style=MaterialTheme.typography.bodyMedium,modifier=Modifier.testTag("assistant-enrollment-status"))
     Text("Действующих входов: ${shown.activeSessions}. Ожидают отправки: $pendingRows. Проверка других устройств обязательна.",
