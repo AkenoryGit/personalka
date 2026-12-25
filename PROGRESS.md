@@ -4,7 +4,7 @@
 
 ### Локальная долговечная CAS очередь · 25.12.2026 (отдельный proof)
 
-[Архитектура](docs/assistant-mobile-ledger-architecture.md): local-only Room31 при wire30, пустая migration 30→31, synthetic first-base trigger, durable operation/receipt/shadow, file reopen exact retry after lost response, same-ms newer pending preserved, no production caller/route/activation. Actual Ktor+Room test and migration/wire exact CI pending. Full protected pull/conflict UI and safe upgrades remain, actual assistant write disabled.
+[Архитектура](docs/assistant-mobile-ledger-architecture.md): local-only Room31 при wire30, пустая migration 30→31, synthetic first-base trigger, durable operation/receipt/shadow, file reopen exact retry after lost response, same-ms newer pending preserved, no production caller/route/activation. Actual Ktor+Room #51808246623 and full #51808246522 successful, 1,606 tests zero fail/skip, APK0.1.660, schema31 generated df8ad2b0 only. Full protected pull/conflict UI and safe upgrades remain, actual assistant write disabled.
 
 ### Protected owner sync CAS compatibility proof · 25.12.2026 (отдельная изолированная ветка)
 
