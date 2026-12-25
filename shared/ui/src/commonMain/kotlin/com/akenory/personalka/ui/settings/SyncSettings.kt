@@ -30,6 +30,7 @@ import com.akenory.personalka.data.sync.SignOutCheck
 import com.akenory.personalka.data.sync.SyncProgress
 import com.akenory.personalka.data.sync.SyncRepository
 import com.akenory.personalka.data.sync.OwnerProtectedOrdinaryLedgerProof
+import com.akenory.personalka.data.sync.LegacyMatchingPreview
 import com.akenory.personalka.domain.ClubTime
 import com.akenory.personalka.domain.account.AccountRules
 import com.akenory.personalka.domain.account.Feature
@@ -133,6 +134,9 @@ internal fun SyncSection(
     var protectedChoices by remember(sync){mutableStateOf<List<OwnerProtectedOrdinaryLedgerProof.PlanConflictPreview>?>(null)}
     var protectedChosen by remember(sync){mutableStateOf<OwnerProtectedOrdinaryLedgerProof.PlanConflictPreview?>(null)}
     var protectedBusy by remember(sync){mutableStateOf(false)}
+    var legacyChoices by remember(sync){mutableStateOf<List<LegacyMatchingPreview>?>(null)}
+    var legacyChosen by remember(sync){mutableStateOf<LegacyMatchingPreview?>(null)}
+    var legacyBusy by remember(sync){mutableStateOf(false)}
     SectionLabel(SyncFormat.SECTION)
     val progress = state.progress
     when {
@@ -164,6 +168,32 @@ internal fun SyncSection(
                 color = colors.text,
                 modifier = Modifier.testTag(SYNC_STATUS_TAG),
             )
+
+            if(state.legacyProtectedConflicts>0){
+                Text("Есть несогласованная запись со старой версии. Локальные изменения сохранены. Не очищайте приложение.",
+                    color=colors.error,modifier=Modifier.testTag("sync-legacy-protected-conflict"))
+                OutlineButton("Сверить сохранённый план",{
+                    if(!legacyBusy){legacyBusy=true;scope.launch{
+                        try{legacyChoices=sync.legacyMatchingPreviews();legacyChosen=null}
+                        finally{legacyBusy=false}
+                    }}
+                },Modifier.fillMaxWidth().testTag("sync-legacy-preview"))
+                legacyChoices?.let{choices->
+                    if(choices.isEmpty())Text("Нет доступной точной сверки. Локальные данные не удалены.",color=colors.textMuted)
+                    choices.forEach{choice->OutlineButton("Сверить: "+(choice.localStart?:"занятие"),{legacyChosen=choice},Modifier.fillMaxWidth())}
+                }
+                legacyChosen?.let{choice->
+                    LegacyMatchingCard(choice.localStart,choice.serverStart,choice.localPlan,choice.serverPlan,choice.matching,{
+                        if(!legacyBusy){legacyBusy=true;scope.launch{
+                            try{
+                                if(sync.confirmLegacyMatching(choice)){
+                                    legacyChosen=null;legacyChoices=null;messages.show("Совпадающая сохранённая запись подтверждена. Другие изменения не затронуты.");onSyncNow()
+                                }else messages.show("Нет точного совпадения или данные изменились. Локальные данные сохранены.")
+                            }finally{legacyBusy=false}
+                        }}
+                    },{legacyChosen=null})
+                }
+            }
             if(state.protectedConflicts>0){
                 Text("Несогласованные защищённые записи: ${state.protectedConflicts}. Локальные изменения сохранены, требуется сверка.",
                     style=MaterialTheme.typography.bodyMedium,color=colors.error,
@@ -328,4 +358,21 @@ internal fun UploadProgress(progress: SyncProgress, modifier: Modifier = Modifie
             trackColor = PersonalkaTheme.colors.surfaceAlt,
         )
     }
+}
+
+/** Presentation only: an explicit confirmation is offered solely when full-content equality has been checked. */
+@Composable
+internal fun LegacyMatchingCard(localStart:String?,serverStart:String?,localPlan:String?,serverPlan:String?,matching:Boolean,confirm:()->Unit,cancel:()->Unit){
+    val colors=PersonalkaTheme.colors
+    Text("На этом телефоне: "+(localStart?:"занятие"),color=colors.textMuted)
+    Text("Ваш план: "+(localPlan?:"пусто"),color=colors.text)
+    Text("На сервере: "+(serverStart?:"занятие"),color=colors.textMuted)
+    Text("План на сервере: "+(serverPlan?:"пусто"),color=colors.text)
+    if(matching){
+        Text("Все содержательные поля совпадают. Подтверждение сверяет только служебные версии этой записи.",color=colors.textMuted)
+        OutlineButton("Подтвердить совпадение",confirm,Modifier.fillMaxWidth().testTag("sync-legacy-confirm"))
+    }else{
+        Text("Записи различаются. Сначала осознанно согласуйте вариант на уже подключённом устройстве; затем повторите сверку. Ничего не удалено.",color=colors.error,modifier=Modifier.testTag("sync-legacy-mismatch"))
+    }
+    OutlineButton("Отмена",cancel,Modifier.fillMaxWidth())
 }

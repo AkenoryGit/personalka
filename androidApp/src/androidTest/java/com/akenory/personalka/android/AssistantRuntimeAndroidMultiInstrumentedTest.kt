@@ -208,4 +208,46 @@ class AssistantRuntimeAndroidMultiInstrumentedTest{
         assertEquals("Second offline edit survives guard",local.plan)
         assertTrue(app.database.trainingDao().allTrainings().any{it.plan=="Ordinary protected edit after guard"})
     }
+
+    @Test fun advanceCanonicalAfterLegacyOffline():Unit=runBlocking{
+        fixture();app.account.refresh()
+        val row=app.database.trainingDao().allTrainings().single{it.plan=="Ordinary protected edit after guard"}
+        app.calendar.diaries.savePlan(row.id,"Canonical newer plan")
+        assertTrue(app.sync.sync())
+        assertEquals("Canonical newer plan",app.database.trainingDao().training(row.id)?.plan)
+        assertEquals(1,app.sync.state.value.protectedConflicts)
+    }
+    @Test fun verifyLegacyUpgradeKeepsPending():Unit=runBlocking{
+        fixture();app.account.refresh()
+        assertTrue(app.database.trainingDao().allTrainings().any{it.plan=="Stale plan from old APK"})
+        assertEquals(1,app.database.syncDao().pending())
+        assertFalse(app.sync.sync())
+        assertEquals(1,app.database.syncDao().pending())
+        assertTrue(app.database.trainingDao().allTrainings().any{it.plan=="Stale plan from old APK"})
+        val preview=app.sync.legacyMatchingPreviews().single()
+        assertFalse(preview.matching)
+        assertEquals("Stale plan from old APK",preview.localPlan)
+        assertEquals("Canonical newer plan",preview.serverPlan)
+        assertFalse(app.sync.confirmLegacyMatching(preview))
+        assertEquals(1,app.database.syncDao().pending())
+    }
+    @Test fun ownerChoosesLegacyPlanOnBoundDevice():Unit=runBlocking{
+        fixture();app.account.refresh()
+        val row=app.database.trainingDao().allTrainings().single{it.plan=="Canonical newer plan"}
+        app.calendar.diaries.savePlan(row.id,"Stale plan from old APK")
+        assertTrue(app.sync.sync())
+        assertEquals("Stale plan from old APK",app.database.trainingDao().training(row.id)?.plan)
+        assertEquals(1,app.sync.state.value.protectedConflicts)
+    }
+    @Test fun verifyLegacyMatchingRecovery():Unit=runBlocking{
+        fixture();app.account.refresh()
+        assertEquals(1,app.database.syncDao().pending())
+        val matching=app.sync.legacyMatchingPreviews().single()
+        assertTrue(matching.matching);assertEquals("Stale plan from old APK",matching.localPlan);assertEquals(matching.localPlan,matching.serverPlan)
+        assertTrue(app.sync.confirmLegacyMatching(matching))
+        assertEquals(0,app.database.syncDao().pending())
+        assertTrue(app.sync.sync())
+        assertTrue(app.database.trainingDao().allTrainings().any{it.plan=="Stale plan from old APK"})
+        assertEquals(0,app.database.syncDao().pending())
+    }
 }

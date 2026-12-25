@@ -79,6 +79,7 @@ data class SyncState(
     val completed: Int = 0,
     /** Local protected edits retained for explicit reconciliation; transport success is not a save acknowledgement. */
     val protectedConflicts:Int = 0,
+    val legacyProtectedConflicts:Int=0,
 )
 
 /**
@@ -97,6 +98,14 @@ data class SyncState(
  */
 data class AssistantSyncSnapshot(val deviceId:String,val cursor:Long)
 data class AssistantBaselineSnapshot(val deviceId:String,val epoch:String,val cursor:Long,val rows:Int,val stamp:String)
+
+
+/** Local-only preview; never a new write. Without a trusted first base, only complete equality with an
+ * already-saved protected canonical row permits the owner to acknowledge this stale local copy. */
+class LegacyMatchingPreview internal constructor(
+    val trainingId:String,val localStart:String?,val serverStart:String?,val localPlan:String?,val serverPlan:String?,val matching:Boolean,
+    internal val local:JsonObject,internal val canonical:JsonObject,internal val seq:Long,internal val outboxAt:Long,internal val epoch:String,
+){override fun toString()="LegacyMatchingPreview(redacted)"}
 
 class SyncRepository(
     private val db: PersonalkaDatabase,
@@ -184,6 +193,94 @@ class SyncRepository(
         if(otherAccount())return@withLock false
         val calendar=protectedCalendar?:return@withLock false
         protectedOrdinary?.confirmKeepPlan(preview,calendar)==true
+    }
+
+
+    private data class LegacyCanonical(val seq:Long,val epoch:String,val data:JsonObject)
+    private fun JsonObject.legacyLong(key:String)=(this[key] as? JsonPrimitive)?.takeUnless{it.isString}?.longOrNull
+    private fun matchingLegacy(local:JsonObject,server:JsonObject)=local.keys==server.keys&&
+        local.filterKeys{it !in setOf("version","updatedAt")}==server.filterKeys{it !in setOf("version","updatedAt")}
+    private suspend fun legacyRecoveryAllowed():Boolean{
+        val email=owner()?.takeIf{it.isNotBlank()}?:return false
+        return _state.value.connected&&prefs.string(OWNER)?.equals(email,ignoreCase=true)==true&&
+            protectedProof?.active()!=true&&protectedOrdinary?.activeEpoch()==null
+    }
+    /** Bounded read-only own ordinary pull; never advances the device cursor or edits another row. */
+    private suspend fun legacyCanonical(token:String,ids:Set<String>):Map<String,LegacyCanonical>{
+        if(ids.isEmpty())return emptyMap()
+        var since=0L;var purge:Long?=null;var scanned=0;var chars=0L
+        val found=mutableMapOf<String,LegacyCanonical>()
+        while(true){
+            val page=api.pull(token,SyncRules.SCHEMA_VERSION,since,SyncRules.PULL_MAX,purge)
+            if(since==0L)purge=(page["purged_seq"]as? JsonPrimitive)?.longOrNull
+            val next=(page["last_seq"]as? JsonPrimitive)?.longOrNull?:return emptyMap()
+            val more=(page["has_more"]as? JsonPrimitive)?.booleanOrNull?:return emptyMap()
+            val changes=page["changes"]as? JsonArray?:return emptyMap()
+            if(next<since||(more&&next==since))return emptyMap()
+            scanned+=changes.size;chars+=page.toString().length
+            if(scanned>20_000||chars>32_000_000L)return emptyMap()
+            for(item in changes){
+                val row=item as? JsonObject?:return emptyMap()
+                if(row.string("entity")!="training")continue
+                val id=row.string("id")?.takeIf{it in ids}?:continue
+                val epoch=row.string("protected_epoch")?.takeIf{it.startsWith("multi_")}
+                val seq=row.legacyLong("seq")
+                val data=row["data"]as? JsonObject
+                if(epoch==null||seq==null||data==null||row["deleted_at"] !in listOf(null,JsonNull)||data["deletedAt"] !in listOf(null,JsonNull)||
+                    data.string("id")!=id||data.string("scope")=="CLUB"||data.legacyLong("version")!=row.legacyLong("version")||data.legacyLong("updatedAt")!=row.legacyLong("updated_at")){
+                    found.remove(id);continue
+                }
+                if(found[id]?.seq?.let{it>=seq}==true)return emptyMap()
+                found[id]=LegacyCanonical(seq,epoch,data)
+            }
+            if(!more)return found
+            since=next
+        }
+    }
+    suspend fun legacyMatchingPreviews():List<LegacyMatchingPreview> = busy.withLock{
+        if(!legacyRecoveryAllowed())return@withLock emptyList()
+        val token=tokens.read()?:return@withLock emptyList()
+        val expectedOwner=owner()
+        try{
+            val pending=db.syncDao().next(50).filter{it.entity=="training"}
+            val canonical=legacyCanonical(token,pending.map{it.rowId}.toSet())
+            if(tokens.read()!=token||owner()!=expectedOwner||!legacyRecoveryAllowed())return@withLock emptyList()
+            db.useReaderConnection{connection->connection.deferredTransaction{
+                pending.mapNotNull{item->
+                    val row=SyncOutbox.read(this,"training",item.rowId)?:return@mapNotNull null
+                    val remote=canonical[item.rowId]?:return@mapNotNull null
+                    if(!SyncOutbox.pending(this,"training",item.rowId)||row.legacyLong("updatedAt")!=item.updatedAt||
+                        row["deletedAt"] !in listOf(null,JsonNull)||row.string("scope")=="CLUB")return@mapNotNull null
+                    LegacyMatchingPreview(item.rowId,row.string("start"),remote.data.string("start"),row.string("plan"),remote.data.string("plan"),
+                        matchingLegacy(row,remote.data),row,remote.data,remote.seq,item.updatedAt,remote.epoch)
+                }
+            }}
+        }catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}
+    }
+    private class LegacyRecoveryRollback:RuntimeException()
+    /** Explicit owner confirmation, exact fresh canonical and local equality, only local canonical stamps applied.
+     * A differing local value is never overwritten or acknowledged, even when the previous client lacks a first base. */
+    suspend fun confirmLegacyMatching(preview:LegacyMatchingPreview):Boolean=busy.withLock{
+        if(!preview.matching||!legacyRecoveryAllowed())return@withLock false
+        val token=tokens.read()?:return@withLock false
+        val expectedOwner=owner()
+        try{
+            val remote=legacyCanonical(token,setOf(preview.trainingId))[preview.trainingId]?:return@withLock false
+            if(remote.seq!=preview.seq||remote.epoch!=preview.epoch||remote.data!=preview.canonical||!matchingLegacy(preview.local,remote.data)||tokens.read()!=token||owner()!=expectedOwner||!legacyRecoveryAllowed())return@withLock false
+            db.useWriterConnection{connection->connection.immediateTransaction{
+                if(owner()!=expectedOwner)return@immediateTransaction false
+                val id=preview.trainingId
+                val local=SyncOutbox.read(this,"training",id)?:return@immediateTransaction false
+                val outboxAt=usePrepared("SELECT updatedAt FROM sync_outbox WHERE entity='training' AND rowId=?"){q->q.bindText(1,id);if(q.step())q.getLong(0)else null}
+                if(local!=preview.local||outboxAt!=preview.outboxAt||!SyncOutbox.pending(this,"training",id)||!matchingLegacy(local,remote.data))return@immediateTransaction false
+                val columns=SyncOutbox.columns(this,"training")
+                if(remote.data.keys!=columns)return@immediateTransaction false
+                SyncOutbox.write(this,"training",remote.data,columns)
+                if(SyncOutbox.read(this,"training",id)!=remote.data)throw LegacyRecoveryRollback()
+                SyncOutbox.forget(this,"training",id)
+                true
+            }}
+        }catch(e:CancellationException){throw e}catch(_:Exception){false}
     }
 
     /** Test-only command worker shares exact ordinary exchange serialization. */
@@ -423,6 +520,8 @@ class SyncRepository(
                 }else if((result as? JsonObject)?.string("status")=="protected_conflict"&&multi!=null){
                     val captured=db.useWriterConnection{connection->connection.immediateTransaction{multi.unknownConflict(this,item.entity,item.rowId)}}
                     if(captured)deferred++
+                }else if((result as? JsonObject)?.string("status")=="protected_conflict"){
+                    _state.update{it.copy(legacyProtectedConflicts=maxOf(1,it.legacyProtectedConflicts))}
                 }
             }
             _state.update { s -> s.progress?.let { s.copy(progress = it.copy(sent = (it.sent + removed).coerceAtMost(it.total))) } ?: s }
@@ -551,7 +650,7 @@ class SyncRepository(
     private fun done(): Boolean {
         val now = clock()
         prefs.putString(LAST, now.toString())
-        _state.update { it.copy(lastSync = now, problem = null, failures = 0, progress = null, error = null, completed = it.completed + 1) }
+        _state.update { it.copy(lastSync = now, problem = null, failures = 0, progress = null, error = null, completed = it.completed + 1, legacyProtectedConflicts=0) }
         return true
     }
 

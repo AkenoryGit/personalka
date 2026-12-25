@@ -41,6 +41,9 @@ object AssistantRuntimeAndroidMultiFixture{
         runBlocking{db.tx{c->
             c.update("INSERT INTO coach (id,email,display_name,password_hash,email_confirmed_at) VALUES (?,?,?,?,now())",owner,"a@example.test","Fixture",passwords.hash("Fixture-only-password-123"))
             c.update("INSERT INTO coach_feature (coach_id,feature) VALUES (?,'server_copy') ON CONFLICT DO NOTHING",owner)
+            val other="0193a1b2-0000-7000-8000-00000000000b"
+            c.update("INSERT INTO coach (id,email,display_name,password_hash,email_confirmed_at) VALUES (?,?,?,?,now())",other,"b@example.test","Fixture B",passwords.hash("Fixture-only-password-123"))
+            c.update("INSERT INTO coach_feature (coach_id,feature) VALUES (?,'server_copy') ON CONFLICT DO NOTHING",other)
             check(grants.save(c,auth.accounts,0,true,true))
         }}
 

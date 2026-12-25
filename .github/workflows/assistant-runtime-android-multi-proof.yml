@@ -1,4 +1,4 @@
-name: Ассистент — actual two-device online Android cohort and guard rollback proof
+name: Ассистент — actual two-device cohort, prior guard and legacy APK recovery proof
 on:
   push:
     branches: ['feature/assistant-write-consolidated-proof']
@@ -17,7 +17,7 @@ jobs:
   online:
     if: github.ref == 'refs/heads/feature/assistant-write-consolidated-proof'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     services:
       postgres:
         image: postgres:16
@@ -88,6 +88,30 @@ jobs:
           ( cd "$RUNNER_TEMP/previous-guard" && ./gradlew :server:serverJar --console=plain )
           cp "$RUNNER_TEMP/previous-guard/server/build/libs/personalka-server.jar" "$RUNNER_TEMP/previous-guard.jar"
           test "$(sha256sum "$RUNNER_TEMP/previous-guard.jar" | cut -d' ' -f1)" != "$(sha256sum server/build/libs/personalka-server.jar | cut -d' ' -f1)"
+      - name: Build exact prior 647-source APK and test-only instrumentation with fixture CA
+        run: |
+          set -euo pipefail
+          previous=556d674c92c5916c23c1a97270ffe7164378c280
+          git fetch --no-tags --depth=1 origin "$previous"
+          git worktree add --detach "$RUNNER_TEMP/previous-client" "$previous"
+          test "$(git -C "$RUNNER_TEMP/previous-client" rev-parse HEAD)" = "$previous"
+          old="$RUNNER_TEMP/previous-client/androidApp"
+          mkdir -p "$old/src/debug/res/raw" "$old/src/debug/res/xml" "$old/src/androidTest/java/com/akenory/personalka/android"
+          cp androidApp/src/debug/res/raw/assistant_runtime_fixture_ca.pem "$old/src/debug/res/raw/"
+          cp androidApp/src/debug/res/xml/assistant_runtime_network_security.xml "$old/src/debug/res/xml/"
+          cp .github/scripts/LegacyProtectedGuardInstrumentedTest.kt "$old/src/androidTest/java/com/akenory/personalka/android/"
+          python3 - "$old" <<'PY'
+          from pathlib import Path
+          import sys
+          root=Path(sys.argv[1])
+          p=root/'src/debug/AndroidManifest.xml';s=p.read_text();assert 'networkSecurityConfig' not in s
+          p.write_text(s.replace('</manifest>','<application android:networkSecurityConfig="@xml/assistant_runtime_network_security" /></manifest>'))
+          p=root/'build.gradle.kts';s=p.read_text();assert 'testInstrumentationRunner' not in s
+          s=s.replace('    defaultConfig {','    defaultConfig {\n        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"',1)
+          s=s.replace('dependencies {','dependencies {\n    androidTestImplementation(kotlin("test"))\n    androidTestImplementation("androidx.test:runner:1.7.0")\n    androidTestImplementation("androidx.test.ext:junit:1.3.0")',1)
+          p.write_text(s)
+          PY
+          ( cd "$RUNNER_TEMP/previous-client" && ./gradlew :androidApp:assembleDebug :androidApp:assembleDebugAndroidTest --console=plain )
       - name: Install Chromium and fixture SDK
         run: |
           npm install --prefix "$RUNNER_TEMP/runtime-browser" --no-audit --no-fund playwright@1.58.2
@@ -101,9 +125,9 @@ jobs:
           unset TRENER_ASSISTANT_KEY_SHA256
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           test -x "$ANDROID_HOME/platform-tools/adb"
-          server_pid=""; proxy_pid=""; emu1=""; emu2=""
+          server_pid=""; proxy_pid=""; emu1=""; emu2=""; emu3=""
           cleanup() {
-            for emu in "$emu1" "$emu2"; do if [[ -n "$emu" ]]; then kill "$emu" 2>/dev/null || true; fi; done
+            for emu in "$emu1" "$emu2" "$emu3"; do if [[ -n "$emu" ]]; then kill "$emu" 2>/dev/null || true; fi; done
             if [[ -n "$proxy_pid" ]]; then sudo kill "$proxy_pid" 2>/dev/null || true; fi
             if [[ -n "$server_pid" ]]; then kill -TERM -- "-$server_pid" 2>/dev/null || true; fi
             rm -f "$RUNNER_TEMP"/assistant-runtime-{key,crt} "$RUNNER_TEMP"/assistant-multi-{admin-code,browser-code,admin-state,browser-state,ready,params} "$RUNNER_TEMP"/assistant-multi-key-*.json
@@ -248,6 +272,31 @@ jobs:
           done
           test "$(recovery_digest)" = "$digest"
           echo 'PASS: actual current deployment artifact write-profile absent, existing durable-read survived, guard/recovery evidence unchanged'
+          # Third disposable installation is an actual pinned old app. Stop first emulator to free resources.
+          kill "$emu1" 2>/dev/null || true
+          emu1=""
+          timeout 60 "$AVD" create avd --force --name runtime-legacy --package "$image" --path "$ANDROID_AVD_HOME/runtime-legacy.avd" <<<no
+          "$ANDROID_HOME/emulator/emulator" -avd runtime-legacy -port 5558 -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect -feature -Vulkan -cores 2 -memory 2048 > "$RUNNER_TEMP/runtime-legacy.log" 2>&1 &
+          emu3=$!
+          export ANDROID_SERIAL=emulator-5558
+          timeout 120 adb wait-for-device || { echo 'BLOCKED: legacy emulator connection'; tail -40 "$RUNNER_TEMP/runtime-legacy.log"; exit 1; }
+          for i in {1..120}; do [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]] && break; sleep 2; done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 || { echo 'BLOCKED: legacy emulator boot'; tail -40 "$RUNNER_TEMP/runtime-legacy.log"; exit 1; }
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          adb shell input keyevent 82
+          oldapk="$RUNNER_TEMP/previous-client/androidApp/build/outputs/apk"
+          adb install -r "$oldapk/debug/androidApp-debug.apk"
+          adb install -r "$oldapk/androidTest/debug/androidApp-debug-androidTest.apk"
+          run_old(){
+            local method="$1"; local out
+            out="$(timeout 240 adb -s emulator-5558 shell am instrument -w -e isolated_fixture yes -e class "com.akenory.personalka.android.LegacyProtectedGuardInstrumentedTest#$method" com.akenory.personalka.test/androidx.test.runner.AndroidJUnitRunner)"
+            printf '%s\n' "$out" | grep -Eq '^OK \(1 test\)' || { printf '%s\n' "$out"; return 1; }
+            echo "PASS: actual 647-source APK $method"
+          }
+          run_old ordinaryOtherCoach
+          test "$(psql -Atc "SELECT count(*) FROM sync_row WHERE owner='0193a1b2-0000-7000-8000-00000000000b' AND entity='client' AND data::text LIKE '%Other coach%'")" = 1
+          test "$(recovery_digest)" = "$digest"
+
           kill -TERM -- "-$server_pid" 2>/dev/null || true
           for i in {1..30}; do if ! curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health >/dev/null; then break; fi; sleep 1; done
           if curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health >/dev/null; then echo 'BLOCKED: current disabled process still responds'; exit 1; fi
@@ -274,3 +323,30 @@ jobs:
           test "$(psql -Atc "SELECT count(*) FROM sync_row WHERE entity='training' AND data->>'plan'='Ordinary protected edit after guard'")" = 1
           test "$(psql -Atc "SELECT count(*) FROM sync_row WHERE entity='training' AND data->>'start'='$guard_target'")" = 1
           echo 'PASS: actual guard-only jar with assistant flags absent preserved unresolved receipt, reservation, registry and losing mobile edit; unrelated protected CAS accepted, no new commands'
+          # Remove ONLY disposable synthetic B account local data, then test fresh old A installation.
+          adb -s emulator-5558 shell pm clear com.akenory.personalka | grep -q Success
+          run_old ordinaryOwnerWithoutConflict
+          test "$(psql -Atc "SELECT count(*) FROM sync_row WHERE owner='0193a1b2-0000-7000-8000-00000000000a' AND entity='client' AND data::text LIKE '%Owner ordinary%'")" = 1
+          adb -s emulator-5558 shell cmd connectivity airplane-mode enable
+          adb -s emulator-5558 shell svc wifi disable
+          adb -s emulator-5558 shell svc data disable
+          run_old editOfflineBeforeCanonicalAdvance
+          run_test 5556 advanceCanonicalAfterLegacyOffline
+          adb -s emulator-5558 shell cmd connectivity airplane-mode disable
+          adb -s emulator-5558 shell svc wifi enable
+          adb -s emulator-5558 shell svc data enable
+          sleep 5
+          run_old syncStaleRejectedButUnrelatedAccepted
+          test "$(psql -Atc "SELECT count(*) FROM sync_row WHERE entity='training' AND data->>'plan'='Canonical newer plan'")" = 1
+          test "$(psql -Atc "SELECT count(*) FROM sync_row WHERE owner='0193a1b2-0000-7000-8000-00000000000a' AND entity='client' AND data::text LIKE '%Stale unrelated%'")" = 1
+          adb -s emulator-5558 shell am force-stop com.akenory.personalka
+          run_old verifyRestartRetainsPending
+          # Actual in-place APK upgrade: retain old phone database/outbox, no uninstall or pm clear.
+          adb -s emulator-5558 install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
+          adb -s emulator-5558 install -r androidApp/build/outputs/apk/androidTest/debug/androidApp-debug-androidTest.apk
+          run_test 5558 verifyLegacyUpgradeKeepsPending
+          run_test 5556 ownerChoosesLegacyPlanOnBoundDevice
+          run_test 5558 verifyLegacyMatchingRecovery
+          test "$(psql -Atc "SELECT count(*) FROM sync_row WHERE entity='training' AND data->>'plan'='Stale plan from old APK'")" = 1
+          test "$(recovery_digest)" = "$digest"
+          echo 'PASS: actual old APK normal colleague and owner sync, stale protected row not falsely ACKed, unrelated upload accepted, restart/in-place upgrade preserved pending, mismatch refused, explicit exact matching recovered without clearing database'
