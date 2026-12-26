@@ -39,13 +39,42 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
-      # В ветке jar — из main: проверяется установка, а сервер тот же.
-      - name: Сервер из «Последней сборки»
+      - name: Java 21 (server-only candidate)
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[server-only]')
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Gradle (server-only candidate)
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[server-only]')
+        uses: gradle/actions/setup-gradle@v6
+      - name: Exact candidate jar (isolated setup check)
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[server-only]')
         run: |
-          gh release download latest-build --pattern personalka-server.jar
+          ./gradlew :server:serverJar --console=plain
+          cp server/build/libs/personalka-server.jar .
           VERSION=$(unzip -p personalka-server.jar META-INF/MANIFEST.MF | tr -d '\r' | sed -n 's/^Implementation-Version: //p')
-          [[ "$VERSION" =~ ^0\.1\.[0-9]+$ ]] || { echo "::error title=Проверка установки::Нет номера версии в personalka-server.jar"; exit 1; }
+          [[ "$VERSION" =~ ^0\.1\.[0-9]+$ ]]
           echo "N=${VERSION#0.1.}" >> "$GITHUB_ENV"
+      - name: Сервер из отдельной сборки
+        if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[server-only]')
+        env:
+          WANT: ${{ github.event.workflow_run.head_sha }}
+          EXPECTED: ${{ github.event.workflow_run.run_number }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            bash .github/scripts/server-release.sh fetch "" "" allow-legacy
+          else
+            bash .github/scripts/server-release.sh fetch "$WANT" "$EXPECTED"
+          fi
+      - name: Verify exact deployment source
+        if: github.event_name != 'push'
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            git fetch --no-tags --depth=1 origin "$SERVER_TARGET"
+            git checkout --detach "$SERVER_TARGET"
+          fi
+          test "$(git rev-parse HEAD)" = "$SERVER_TARGET"
 
       - name: Установка рядом с Planovo, переключение, откат
         run: |
@@ -179,19 +208,19 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
-      - name: Сервер из «Последней сборки»
+      - name: Сервер из отдельной сборки
+        env:
+          WANT: ${{ github.event.workflow_run.head_sha }}
+          EXPECTED: ${{ github.event.workflow_run.run_number }}
         run: |
-          WANT="${{ github.event.workflow_run.head_sha }}"
-          TARGET=$(gh release view latest-build --json targetCommitish --jq .targetCommitish)
-          if [ -n "$WANT" ] && [ "$TARGET" != "$WANT" ]; then
-            echo "::notice title=Выкладка::В «Последней сборке» уже более новый коммит ${TARGET::7} — его выложит своя выкладка"
-            echo "SKIP=1" >> "$GITHUB_ENV"
-            exit 0
+          bash .github/scripts/server-release.sh fetch "$WANT" "$EXPECTED"
+      - name: Verify exact deployment source
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            git fetch --no-tags --depth=1 origin "$SERVER_TARGET"
+            git checkout --detach "$SERVER_TARGET"
           fi
-          gh release download latest-build --pattern personalka-server.jar
-          VERSION=$(unzip -p personalka-server.jar META-INF/MANIFEST.MF | tr -d '\r' | sed -n 's/^Implementation-Version: //p')
-          [[ "$VERSION" =~ ^0\.1\.[0-9]+$ ]] || { echo "::error title=Выкладка::Нет номера версии в personalka-server.jar"; exit 1; }
-          echo "N=${VERSION#0.1.}" >> "$GITHUB_ENV"
+          test "$(git rev-parse HEAD)" = "$SERVER_TARGET"
 
       - name: Установка и переключение версии
         if: env.SKIP != '1'

@@ -1,0 +1,21 @@
+name: Server-only release routing proof
+on:
+  push:
+    branches: ['release/server-only-v26-20261226']
+    paths:
+      - '.github/workflows/**'
+      - '.github/scripts/server-release.sh'
+      - '.github/scripts/test-server-release.py'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: git fetch --no-tags --depth=1 origin 556d674c92c5916c23c1a97270ffe7164378c280
+      - run: python3 .github/scripts/test-server-release.py
+      - name: Read-only pre-release public mobile fingerprint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/mobile-release-snapshot.py

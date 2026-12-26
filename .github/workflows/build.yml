@@ -105,7 +105,7 @@ jobs:
         run: python3 .github/scripts/annotate.py build-log.txt apk-info.txt
 
       - name: «Последняя сборка» в релизах
-        if: success() && github.ref == 'refs/heads/main' && github.event_name == 'push'
+        if: success() && github.ref == 'refs/heads/main' && github.event_name == 'push' && !contains(github.event.head_commit.message, '[server-only]')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -118,3 +118,10 @@ jobs:
             --target "$GITHUB_SHA" \
             --title "Последняя сборка" \
             --notes "Сборка ${GITHUB_RUN_NUMBER} (версия 0.1.${GITHUB_RUN_NUMBER}) из коммита ${GITHUB_SHA::7}. Ставится поверх прежней, данные сохраняются. personalka-watch.apk — приложение для часов Galaxy Watch, ставится на часы по Wi-Fi через adb. personalka-import.jar — утилита импорта таблиц для компьютера: java -jar personalka-import.jar <папка с xlsx>. personalka-server.jar — сервер, его берёт «Выкладка сервера»."
+
+      # Server release is independent of mobile update discovery. Main only, exact source + checksum.
+      - name: Отдельная серверная сборка
+        if: success() && github.ref == 'refs/heads/main' && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/server-release.sh publish

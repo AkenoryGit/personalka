@@ -29,6 +29,7 @@ permissions:
 
 jobs:
   testflight:
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[server-only]')
     name: Сборка iPhone и TestFlight
     runs-on: macos-latest
     timeout-minutes: 90
