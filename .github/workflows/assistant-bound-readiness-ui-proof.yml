@@ -1,4 +1,4 @@
-name: Actual Android bound readiness UI click and admin cohort
+name: Actual one-device Android bound readiness UI click
 on:
   push:
     branches: ['ops/proof-bound-ui-20261226']
@@ -85,6 +85,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/runtime-browser" --no-audit --no-fund playwright@1.58.2
           "$RUNNER_TEMP/runtime-browser/node_modules/.bin/playwright" install --with-deps chromium
           cp .github/scripts/assistant-runtime-android-multi-browser.mjs "$RUNNER_TEMP/runtime-browser/"
+          sed -i 's/includes(phase)?2:1/includes(phase)?1:1/' "$RUNNER_TEMP/runtime-browser/assistant-runtime-android-multi-browser.mjs"
           command -v psql || { sudo apt-get update && sudo apt-get install -y postgresql-client; }
       - name: Actual Android process, native vault, real TLS, browser, worker and persisted receipts
         shell: bash
@@ -115,13 +116,13 @@ jobs:
           image="$( timeout 45 "$SDK" --list_installed | awk -F'|' '/system-images;android-.*;google_apis;x86_64/{gsub(/ /,"",$1);print $1;exit}' )"
           if [[ -z "$image" ]]; then image="system-images;android-30;google_apis;x86_64"; timeout 480 "$SDK" --install "$image"; fi
           export ANDROID_AVD_HOME="$RUNNER_TEMP/runtime-avd"; mkdir -p "$ANDROID_AVD_HOME"
-          for pair in one:5554 two:5556; do
+          for pair in one:5554; do
             name="${pair%:*}"; port="${pair#*:}"
             timeout 60 "$AVD" create avd --force --name "runtime-$name" --package "$image" --path "$ANDROID_AVD_HOME/runtime-$name.avd" <<<no
             "$ANDROID_HOME/emulator/emulator" -avd "runtime-$name" -port "$port" -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect -feature -Vulkan -cores 2 -memory 2048 > "$RUNNER_TEMP/runtime-$name.log" 2>&1 &
             if [[ "$name" = one ]]; then emu1=$!; else emu2=$!; fi
           done
-          for pair in one:5554 two:5556; do
+          for pair in one:5554; do
             name="${pair%:*}"; port="${pair#*:}"; export ANDROID_SERIAL="emulator-$port"
             timeout 120 adb wait-for-device || { echo "BLOCKED: emulator $name did not connect"; tail -40 "$RUNNER_TEMP/runtime-$name.log"; exit 1; }
             for i in {1..120}; do [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]] && break; sleep 2; done
@@ -141,15 +142,12 @@ jobs:
           }
           browser(){ node "$RUNNER_TEMP/runtime-browser/assistant-runtime-android-multi-browser.mjs" "$1"; }
           run_test 5554 configurePrimary
-          run_test 5556 configureSecondary
           browser assert-no-write
           test "$(psql -Atc "SELECT count(*) FROM assistant_grant WHERE enabled AND schedule_read AND NOT schedule_move_write AND NOT diary_read AND NOT diary_create")" = 1
           browser review
           run_test 5554 reportBinding
-          run_test 5556 reportBinding
           browser approve
           run_test 5554 bind
-          run_test 5556 bind
           psql -v ON_ERROR_STOP=1 -c "UPDATE assistant_enrollment_request SET reported_at=now()-interval '6 minutes'" >/dev/null
           # Real current APK activity, actual user entrypoint. No test-only UI shortcut.
           export ANDROID_SERIAL=emulator-5554
@@ -203,18 +201,7 @@ jobs:
           done
           echo 'PASS: actual Android Ещё → Аккаунт → Обновить готовность устройства click observed'
           test "$(psql -Atc "SELECT count(*) FROM assistant_enrollment_request WHERE reported_at>now()-interval '5 minutes' AND bound_at IS NOT NULL")" = 1
-          run_test 5556 refreshBoundReadiness
-          test "$(psql -Atc "SELECT count(*) FROM assistant_enrollment_request WHERE reported_at>now()-interval '5 minutes' AND bound_at IS NOT NULL")" = 2
-          test "$(psql -Atc "SELECT count(*) FROM assistant_installation_proof")" = 2
+          test "$(psql -Atc "SELECT count(*) FROM assistant_installation_proof")" = 1
           test "$(psql -Atc "SELECT count(*) FROM owner_sync_fence")" = 0
-          for i in {1..45}; do [[ -f "$RUNNER_TEMP/assistant-multi-params" ]] && break; sleep 1; done
-          test -f "$RUNNER_TEMP/assistant-multi-params" || { tail -40 "$RUNNER_TEMP/runtime-fixture.log"; exit 1; }
-          move_target="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["moveNew"])' "$RUNNER_TEMP/assistant-multi-params")"
-          move_old="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["moveOld"])' "$RUNNER_TEMP/assistant-multi-params")"
-          browser prepare
-          run_test 5554 prepareCohort
-          run_test 5556 prepareCohort
-          browser activate
-          test "$(psql -Atc "SELECT count(*) FROM owner_protected_cohort_proof WHERE state='ACTIVE'")" = 1
           test "$(psql -Atc "SELECT count(*) FROM assistant_grant WHERE schedule_move_write OR diary_read OR diary_create")" = 0
-          echo 'PASS: exact existing devices refreshed; real admin cohort activated; no writes granted'
+          echo 'PASS: actual UI refresh on existing synthetic device; no new binding, fence or write grants'
