@@ -1,0 +1,67 @@
+name: Legacy participation canonical projection targeted proof
+on:
+  push:
+    branches: ['fix/assistant-legacy-participation-projection-20261226']
+    paths:
+      - 'server/**'
+      - 'shared/**'
+      - '.github/workflows/assistant-legacy-projection-targeted.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    if: github.ref == 'refs/heads/fix/assistant-legacy-participation-projection-20261226'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: trener_test
+          POSTGRES_PASSWORD: trener_test
+          POSTGRES_DB: trener_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U trener_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TRENER_TEST_DB_URL: jdbc:postgresql://127.0.0.1:5432/trener_test
+      TRENER_TEST_DB_USER: trener_test
+      TRENER_TEST_DB_PASSWORD: trener_test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Actual ordinary authenticated account request plus protected diary regression
+        run: ./gradlew :server:test --tests '*AssistantTypedMoveE2EProofTest' --tests '*AssistantDiaryAtomicCasProofTest' --tests '*AssistantDiaryBrowserProofTest' --tests '*AssistantServerClockMultideviceProofTest' --tests '*AssistantOwnerReviewProofTest' --tests '*AssistantInstallationBindingProofTest' --tests '*OwnerProtectedCasProofTest' --tests '*OwnerProtectedOrdinaryE2EProofTest' --tests '*OwnerProtectedCohortProofTest' --tests '*OwnerProtectedTypedCohortE2EProofTest' --tests '*ProtectedGuardMigrationProofTest' --tests '*DiaryPayloadKeysProofTest' --tests '*AssistantWriteRuntimeProofTest' --tests '*LegacyParticipationCanonicalTest' --console=plain
+      - name: Synthetic failure diagnostics (assertion and fixture frames only)
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          for p in pathlib.Path("server/build/test-results/test").glob("*ProofTest.xml"):
+              for case in ET.parse(p).getroot().findall("testcase"):
+                  failure=case.find("failure")
+                  if failure is not None:
+                      print(case.attrib.get("name"), failure.attrib.get("type"))
+                      print((failure.attrib.get("message") or "")[:300])
+                      for line in (failure.text or "").splitlines():
+                          if "ProofTest.kt:" in line: print(line[:200])
+          PY
+      - name: Count exact proof tests, fail closed if none
+        run: |
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          for name,n in [("AssistantTypedMoveE2EProofTest",7),("AssistantDiaryAtomicCasProofTest",11),("AssistantDiaryBrowserProofTest",2),("AssistantServerClockMultideviceProofTest",1),("AssistantOwnerReviewProofTest",1),("AssistantInstallationBindingProofTest",1),("OwnerProtectedCasProofTest",1),("OwnerProtectedOrdinaryE2EProofTest",1),("OwnerProtectedCohortProofTest",1),("OwnerProtectedTypedCohortE2EProofTest",1),("ProtectedGuardMigrationProofTest",1),("DiaryPayloadKeysProofTest",1),("AssistantWriteRuntimeProofTest",1),("LegacyParticipationCanonicalTest",1)]:
+              files=list(pathlib.Path("server/build/test-results/test").glob("*"+name+".xml"))
+              assert len(files)==1, "proof result absent"
+              s=ET.parse(files[0]).getroot()
+              assert int(s.attrib["tests"])==n and int(s.attrib["failures"])==0 and int(s.attrib["errors"])==0 and int(s.attrib["skipped"])==0
+              print("PASS:",n,name)
+          PY
