@@ -289,9 +289,17 @@ jobs:
           [[ -d "$scoped_copy" && ! -L "$scoped_copy" && "$(stat -c '%U:%G:%a' "$scoped_copy")" == root:root:700 && -f "$scoped_copy/trener.env" && ! -L "$scoped_copy/trener.env" && "$(stat -c '%U:%G:%a' "$scoped_copy/trener.env")" == root:root:600 ]] || fail 'exact prior enrollment env backup unavailable'
           cmp -s "$scoped_copy/trener.env" <(cat "$activation_copy/trener.env"; printf '%s\n' 'TRENER_ASSISTANT_WRITE_PROFILE="enrollment"') || fail 'prior enrollment config mismatch'
           keyfile=/etc/trener/assistant-keys/diary-keyring.json
+          scoped_backup=/var/backups/trener/pre-scoped-v26-763-20261226
+          [[ -d "$scoped_backup" && ! -L "$scoped_backup" && "$(stat -c '%U:%a' "$scoped_backup")" == root:700 ]] || fail 'pre-scoped backup unavailable'
+          IFS=$'\t' read -r stamp status detail < "$scoped_backup/status/backup-status" || fail 'pre-scoped backup status missing'
+          [[ "$status" == ok && "$detail" =~ (trener-[0-9]{8}-[0-9]{4}\.dump\.age),[[:space:]]+([0-9]+)[[:space:]]+байт ]] || fail 'pre-scoped backup status invalid'
+          filename=${BASH_REMATCH[1]}; bytes=${BASH_REMATCH[2]}
+          sealed="$scoped_backup/$filename"; fresh=$(date -d "$stamp" +%s) || fail 'pre-scoped backup time invalid'
+          [[ "$((now-fresh))" -ge 0 && "$((now-fresh))" -le 14400 && -f "$sealed" && ! -L "$sealed" && "$(stat -c '%U:%a:%s' "$sealed")" == "root:600:$bytes" ]] || fail 'pre-scoped backup stale or changed'
+          echo 'OK: fresh pre-scoped sealed database backup retained'
           keybackup=/var/backups/trener/pre-scoped-v26-763-20261226/diary-keyring.json.age
           [[ -f "$keyfile" && ! -L "$keyfile" && "$(stat -c '%U:%G:%a' "$keyfile")" == trener:trener:400 && -f "$keybackup" && ! -L "$keybackup" && "$(stat -c '%U:%a' "$keybackup")" == root:600 ]] || fail 'protected keyring or sealed backup unavailable'
-          [[ "$(sha256sum "$keybackup" | cut -d' ' -f1)" == __VERIFIED_OFFSITE_SHA256__ ]] || fail 'same sealed keyring not confirmed privately offsite'
+          [[ "$(sha256sum "$keybackup" | cut -d' ' -f1)" == cd4121abdc4ce1605b1439a7021b77951be6db5982d50ec2b6b5b399bfe37c14 ]] || fail 'same sealed keyring not confirmed privately offsite'
           echo 'PASS: exact owner scoped runtime active with offsite-protected keyring; read grant preserved; all write grants off and no commands.'
 
           REMOTE
