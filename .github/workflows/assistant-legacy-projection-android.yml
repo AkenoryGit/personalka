@@ -326,7 +326,7 @@ jobs:
           run_test 5556 verifyGuardAckRetained -e move_old "$move_target" -e guard_ack_supported yes
           test "$(recovery_digest)" = "$digest"
           test "$(psql -Atc "SELECT count(*) FROM owner_protected_ordinary_receipt_proof WHERE local_ack_at IS NULL")" = 0
-          test "$(psql -Atc "SELECT count(*) FROM owner_protected_ordinary_receipt_proof WHERE local_ack_at IS NOT NULL")" -gt 0
+          test "$(psql -Atc "SELECT count(*) FROM owner_protected_ordinary_receipt_proof r JOIN sync_row s ON s.owner=r.coach_id AND s.entity=r.entity AND s.id=r.row_id AND s.seq=r.canonical_seq WHERE s.data->>'plan'='Ordinary protected edit after guard' AND r.local_ack_at IS NOT NULL")" = 1
           echo 'PASS: exact 727 guard supports ordinary receipt ACK; verified local and server acknowledgement, recovery digest unchanged'
           test "$(psql -Atc "SELECT count(*) FROM sync_row WHERE entity='training' AND data->>'plan'='Ordinary protected edit after guard'")" = 1
           test "$(psql -Atc "SELECT count(*) FROM sync_row WHERE entity='training' AND data->>'start'='$guard_target'")" = 1
