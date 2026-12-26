@@ -99,6 +99,36 @@ jobs:
           sudo grep -qx 'TRENER_SMTP_HOST="smtp.mail.ru"' /etc/trener/trener.env
           sudo grep -qx 'TRENER_MAIL_FROM="Персоналка <box@mail.ru>"' /etc/trener/trener.env
           sudo grep -qx 'TRENER_ADMIN_EMAIL="admin@example.ru"' /etc/trener/trener.env
+          # Actual upgrade from an existing durable-read environment, synthetic identity only.
+          printf '\n%s\n' 'TRENER_ASSISTANT_ENABLED="true"' 'TRENER_ASSISTANT_MODE="durable_otp"' 'TRENER_ASSISTANT_COACH_ID="0193a1b2-0000-7000-8000-00000000000a"' | sudo tee -a /etc/trener/trener.env >/dev/null
+          orig_hash=$(sudo sha256sum /etc/trener/trener.env | cut -d' ' -f1)
+          sudo TRENER_TEST=1 TRENER_SECRETS=/root/secrets.env bash deploy/setup.sh
+          test "$(sudo sha256sum /etc/trener/trener.env | cut -d' ' -f1)" = "$orig_hash"
+          check_read_flags() {
+            test "$(sudo grep -c '^TRENER_ASSISTANT_' /etc/trener/trener.env)" = 3
+            sudo grep -qx 'TRENER_ASSISTANT_ENABLED="true"' /etc/trener/trener.env
+            sudo grep -qx 'TRENER_ASSISTANT_MODE="durable_otp"' /etc/trener/trener.env
+            sudo grep -qx 'TRENER_ASSISTANT_COACH_ID="0193a1b2-0000-7000-8000-00000000000a"' /etc/trener/trener.env
+            test "$(sudo stat -c '%U:%G:%a' /etc/trener/trener.env)" = root:trener:640
+          }
+          check_read_flags
+          rollback_dir=$(sudo find /etc/trener -maxdepth 1 -type d -name 'setup-env-before.*')
+          test "$(sudo stat -c '%U:%G:%a' "$rollback_dir")" = root:root:700
+          test "$(sudo stat -c '%U:%G:%a' "$rollback_dir/trener.env")" = root:root:600
+          test "$(sudo sha256sum "$rollback_dir/trener.env" | cut -d' ' -f1)" = "$orig_hash"
+          # An unknown write flag, a duplicate, and an invalid value must all fail before packages or rewrites.
+          for invalid in 'TRENER_ASSISTANT_WRITE_PROFILE="scoped"' 'TRENER_ASSISTANT_ENABLED="true"' 'TRENER_ASSISTANT_MODE="invalid"'; do
+            printf '%s\n' "$invalid" | sudo tee -a /etc/trener/trener.env >/dev/null
+            bad_hash=$(sudo sha256sum /etc/trener/trener.env | cut -d' ' -f1)
+            if sudo TRENER_TEST=1 TRENER_SECRETS=/root/secrets.env bash deploy/setup.sh > reject.log 2>&1; then
+              echo "Unsafe assistant configuration accepted" >&2; exit 1
+            fi
+            test "$(sudo sha256sum /etc/trener/trener.env | cut -d' ' -f1)" = "$bad_hash"
+            ! grep -q '^== Пакеты' reject.log
+            sudo install -m 640 -o root -g trener "$rollback_dir/trener.env" /etc/trener/trener.env
+          done
+          check_read_flags
+          echo "PASS: existing durable read flags unchanged; exact root-only rollback copy; unsafe configuration rejected"
           sudo install -d /opt/trener/releases/$N
           sudo install -m 644 personalka-server.jar /opt/trener/releases/$N/
           sudo /opt/trener/bin/server.sh switch $N
@@ -111,9 +141,16 @@ jobs:
           planovo() { test "$(curl -fsSk --resolve planovo.test:443:127.0.0.1 https://planovo.test)" = planovo; }
           health $N
           planovo
+          check_read_flags
+          body=$(curl -fsSk --resolve "$DOMAIN:443:127.0.0.1" "https://$DOMAIN/assistant")
+          [[ "$body" == *'30 дней'* ]]
+          for path in /assistant/move-write-proof /assistant/diary-proof; do
+            test "$(curl -sSk -o /dev/null -w '%{http_code}' --resolve "$DOMAIN:443:127.0.0.1" "https://$DOMAIN$path")" = 404
+          done
           # Повторная установка ничего не ломает: тот же пароль базы, одна строка import, сервер отвечает.
           PASS=$(sudo cat /etc/trener/db-password)
           sudo TRENER_TEST=1 bash deploy/setup.sh
+          check_read_flags
           test "$(sudo cat /etc/trener/db-password)" = "$PASS"
           test "$(grep -cxF 'import /etc/caddy/sites/*.caddy' /etc/caddy/Caddyfile)" = 1
           health $N

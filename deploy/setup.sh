@@ -19,6 +19,31 @@ cd /tmp
 
 step() { echo "== $*"; }
 
+# Existing durable read configuration is intentional and must survive setup. A future write profile
+# requires its own explicitly reviewed deployment path; refuse unknown/duplicate/invalid flags before side effects.
+OLD_ENV=/etc/trener/trener.env
+ASSISTANT_LINES=()
+ASSISTANT_OLD_ADMIN=""
+if [[ -e "$OLD_ENV" || -L "$OLD_ENV" ]]; then
+  [[ -f "$OLD_ENV" && ! -L "$OLD_ENV" && "$(stat -c '%U:%G:%a' "$OLD_ENV")" == root:trener:640 ]] || { echo "Existing service environment has unexpected permissions" >&2; exit 1; }
+  mapfile -t ASSISTANT_LINES < <(grep -E '(^|[[:space:]])TRENER_ASSISTANT_' "$OLD_ENV" || true)
+  if (("${#ASSISTANT_LINES[@]}" > 0)); then
+    [[ "${#ASSISTANT_LINES[@]}" == 3 ]] || { echo "Refuse unknown or duplicate assistant configuration" >&2; exit 1; }
+    enabled=0 mode=0 coach=0
+    for line in "${ASSISTANT_LINES[@]}"; do
+      if [[ "$line" == 'TRENER_ASSISTANT_ENABLED="true"' ]]; then enabled=$((enabled+1))
+      elif [[ "$line" == 'TRENER_ASSISTANT_MODE="durable_otp"' ]]; then mode=$((mode+1))
+      elif [[ "$line" =~ ^TRENER_ASSISTANT_COACH_ID=\"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\"$ ]]; then coach=$((coach+1))
+      else echo "Refuse unknown or invalid assistant configuration" >&2; exit 1
+      fi
+    done
+    [[ "$enabled:$mode:$coach" == 1:1:1 ]] || { echo "Refuse incomplete assistant configuration" >&2; exit 1; }
+    [[ "$(grep -c '^TRENER_ADMIN_EMAIL=' "$OLD_ENV")" == 1 ]] || { echo "Current admin selector ambiguous" >&2; exit 1; }
+    ASSISTANT_OLD_ADMIN=$(sed -n 's/^TRENER_ADMIN_EMAIL="\([^"]*\)"$/\1/p' "$OLD_ENV")
+    [[ -n "$ASSISTANT_OLD_ADMIN" ]] || { echo "Current admin selector invalid" >&2; exit 1; }
+  fi
+fi
+
 step "Пакеты"
 # Planovo их уже поставил — тогда apt не трогаем. Выкладка Planovo или автообновление могут держать apt — ждём.
 # age и python3 — ночные копии базы (backup.sh, ТЗ 7.5).
@@ -88,6 +113,16 @@ else
 fi
 
 step "Настройки сервера"
+if (("${#ASSISTANT_LINES[@]}" > 0)); then
+  [[ "$ADMIN_EMAIL" == "$ASSISTANT_OLD_ADMIN" ]] || { echo "Refuse to change configured durable read owner during setup" >&2; exit 1; }
+  rollback_env=$(mktemp -d /etc/trener/setup-env-before.XXXXXX)
+  chmod 700 "$rollback_env"
+  install -m 600 -o root -g root "$OLD_ENV" "$rollback_env/trener.env"
+  cmp -s "$OLD_ENV" "$rollback_env/trener.env" || { echo "Service environment rollback copy failed" >&2; exit 1; }
+  echo "Root-only original service environment retained: $rollback_env"
+fi
+env_tmp=$(mktemp /etc/trener/trener.env.new.XXXXXX)
+trap 'rm -f -- "$env_tmp"' EXIT
 # Строка для EnvironmentFile systemd: значение в кавычках, без кавычек, обратной косой черты и переводов строки внутри.
 env_line() {
   if [[ "$2" == *[\"\\]* || "$2" == *$'\n'* ]]; then echo "Недопустимый символ в $1" >&2; exit 1; fi
@@ -107,9 +142,19 @@ env_line() {
   env_line TRENER_SMTP_PASSWORD "$([ -n "$SMTP_HOST" ] && echo "$MAIL_PASSWORD")"
   env_line TRENER_MAIL_FROM "$([ -n "$SMTP_HOST" ] && echo "Персоналка <$MAIL_USER>")"
   env_line TRENER_ADMIN_EMAIL "$ADMIN_EMAIL"
-} > /etc/trener/trener.env.new
-install -m 640 -o root -g trener /etc/trener/trener.env.new /etc/trener/trener.env
-rm -f /etc/trener/trener.env.new
+  if (("${#ASSISTANT_LINES[@]}" > 0)); then
+    printf '\n'
+    printf '%s\n' "${ASSISTANT_LINES[@]}"
+  fi
+} > "$env_tmp"
+chown root:trener "$env_tmp"
+chmod 640 "$env_tmp"
+if [[ -f "$OLD_ENV" ]] && cmp -s "$env_tmp" "$OLD_ENV"; then
+  rm -f -- "$env_tmp"
+else
+  mv -T -- "$env_tmp" "$OLD_ENV"
+fi
+trap - EXIT
 
 step "Скрипт выкладки и службы"
 install -m 755 "$HERE/server.sh" "$HERE/backup.sh" /opt/trener/bin/
