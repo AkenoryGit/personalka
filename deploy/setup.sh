@@ -149,7 +149,7 @@ env_line() {
 } > "$env_tmp"
 chown root:trener "$env_tmp"
 chmod 640 "$env_tmp"
-if [[ -f "$OLD_ENV" ]] && cmp -s "$env_tmp" "$OLD_ENV"; then
+if [[ -f "$OLD_ENV" ]] && { cmp -s "$env_tmp" "$OLD_ENV" || { (("${#ASSISTANT_LINES[@]}" > 0)) && cmp -s <(sed '/^[[:space:]]*$/d' "$env_tmp") <(sed '/^[[:space:]]*$/d' "$OLD_ENV"); }; }; then
   rm -f -- "$env_tmp"
 else
   mv -T -- "$env_tmp" "$OLD_ENV"
