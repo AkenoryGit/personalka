@@ -1,0 +1,89 @@
+name: Personalka private Android baseline diagnostic candidate
+on:
+  push:
+    branches: ['ops/private-baseline-diagnostics-773-20261226']
+    paths: ['.github/workflows/personalka-owner-encrypted-diagnostics.yml']
+permissions:
+  contents: read
+jobs:
+  encrypted-pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 'fa5be3eb733bc75e92960cabe9786675e81116f1'
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Exact source and signed pilot APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 'fa5be3eb733bc75e92960cabe9786675e81116f1'
+          env GITHUB_RUN_NUMBER=773 ./gradlew :androidApp:assembleDebug --console=plain
+          test -z "$(git status --porcelain -- shared/data/schemas)"
+          mkdir -m 700 verify deliver
+          gh release download latest-build --repo AkenoryGit/personalka --pattern personalka.apk --dir verify
+          echo '44c7084cedb58b1cfd24e0de3db799cd328c535e79f7d50af5314e7a6b2adb56  verify/personalka.apk' | sha256sum -c
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          OLD=verify/personalka.apk
+          NEW=androidApp/build/outputs/apk/debug/androidApp-debug.apk
+          for p in "$OLD" "$NEW"; do
+            "$BT/apksigner" verify --print-certs "$p" > "$p.sign"
+            cert=$(sed -n 's/^.*certificate SHA-256 digest: //p' "$p.sign")
+            test "$cert" = 'd70cd55e1fad00c6c4f740a63a3a6b4f4eed05591be963a764b4f32cf73d2806'
+          done
+          "$BT/aapt2" dump badging "$OLD" > verify/old-badging.txt
+          "$BT/aapt2" dump badging "$NEW" > verify/new-badging.txt
+          grep -q "^package: name='com.akenory.personalka' versionCode='647' versionName='0.1.647'" verify/old-badging.txt
+          grep -q "^package: name='com.akenory.personalka' versionCode='773' versionName='0.1.773'" verify/new-badging.txt
+          cp "$NEW" deliver/Personalka-0.1.773.apk
+          cp "$BT/lib/apksigner.jar" "$BT/aapt2" deliver/
+          printf '%s\n' 'source=fa5be3eb733bc75e92960cabe9786675e81116f1' 'package=com.akenory.personalka' 'versionCode=773' 'versionName=0.1.773' 'officialPrevious=647' 'officialPreviousSHA256=44c7084cedb58b1cfd24e0de3db799cd328c535e79f7d50af5314e7a6b2adb56' 'sameExistingSigner=d70cd55e1fad00c6c4f740a63a3a6b4f4eed05591be963a764b4f32cf73d2806' > deliver/manifest.txt
+          (cd deliver && sha256sum Personalka-0.1.773.apk apksigner.jar aapt2 manifest.txt > checksums.sha256)
+          grep 'Personalka-0.1.773.apk' deliver/checksums.sha256
+          echo 'PASS: actual official 647 and candidate same verified certificate; package/version confirmed; no latest-build mutation'
+          cat > recipient.crt <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIEOTCCAqGgAwIBAgIUKVS5E4+hWb4EvG/QXPvr1ScHOPwwDQYJKoZIhvcNAQEL
+          BQAwLDEqMCgGA1UEAwwhUGVyc29uYWxrYSBkaWFnbm9zdGljIHByaXZhdGUgQVBL
+          MB4XDTI2MTIyNjE3MTAxMloXDTI2MTIyODE3MTAxMlowLDEqMCgGA1UEAwwhUGVy
+          c29uYWxrYSBkaWFnbm9zdGljIHByaXZhdGUgQVBLMIIBojANBgkqhkiG9w0BAQEF
+          AAOCAY8AMIIBigKCAYEAqs4YTNUFBx4UDNy+Gel9+/KyQDl23GTc4ZaeVisYKiSl
+          wrX6qy9tKASaA4B0RPZnRJpVrzB+QUxzCrf8Rabr3FG5jmtqjSUVIX/LNriKm79M
+          TdfcExJDt6friPOu23B5Tm2OmQnbCXHP+k0uC5LDftc6B5COruQ+Mncq42Zld8aW
+          Zp2foENijxttIVPlwCg7BE90BwkrbwJUXnqEThhv3iz+sLauvvmrTZqDFBeSSrD6
+          KyHtGXeytXRgDqhrqQRMhy/GTVgyXX4EjvuOGHR6JFxKAGBc4dA2/GIUjZfdQFlW
+          zt4KazNsb1fVzUScylv1JMgvG4CO3MKa80P+KjA8F+4mK459H5Ml4WgMrAvik/IP
+          eMCMiBH4JoVnSGOoUHGhiJEse7/2ug6bg81GGnjjxW5CJQ59NXqiBFVrXXNQBA+F
+          uHOWKkPwSgToLQddjcQg5MC3Wf3TvZsBvSmB3Mjtc7kR8lf2xJpdY5JPIzEPm6fU
+          FMHIpvQmJHfTDBGqln3xAgMBAAGjUzBRMB0GA1UdDgQWBBRrDpDTEPS00ugv0/d2
+          gQKWhbSabzAfBgNVHSMEGDAWgBRrDpDTEPS00ugv0/d2gQKWhbSabzAPBgNVHRMB
+          Af8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQAOw4w2c0sVASmhWzT7vIHWfQxS
+          VqU4cJxz2+dptcyiU/cGRjmIMclBcxi4K5ekh8iG2O00UrOVrvIHNC+Aq7w0fVdG
+          MLimniEBTkq2JrPWyyqz0OyR3knW9nU9OTLCG3wEQBHiMdPiETkJawX0weMdG0T3
+          Z2KIzcMCHk6Vjxp8zlpVDTPXdKbTl1isRtNA8TIHmhPGHzwBKuLXgwdZhqhkw2z/
+          uvkAxRjCGdDjDUSJEWKX5PyD6JlqR4q4A3X0Fr+rIC/wJTMc4v9HRCgLbqTT4oQ2
+          zQwzkQFCpiGl8+Yl3Yxo/X2eLYKxD7JLZzt172j1D7rb2YjFBoXUwUbBu3GQXpoG
+          DjJZhED3KV5PerfNZrUAgrvxIfeZR9VGpnETOLXdACxJq0xu1n/SKHsu81zOoY/z
+          HOPL+TbyqHMmT1KZtxyVivLHdWVvFifW4mq3fL5WROpW5VrRuWQnagq0W+G6p0wk
+          aafIQImli+kn/FpB/Uhl1E4t3RRRv0sLlh3QfnI=
+          -----END CERTIFICATE-----
+          CERT
+          tar -czf - -C deliver . | openssl cms -encrypt -binary -aes-256-gcm -outform DER -out owner-pilot-773.cms recipient.crt
+          test -s owner-pilot-773.cms
+          sha256sum owner-pilot-773.cms
+          rm -rf deliver verify
+      - name: Encrypted-only short-lived artifact (not release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: owner-pilot-encrypted-773
+          path: owner-pilot-773.cms
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
