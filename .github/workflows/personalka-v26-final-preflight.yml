@@ -229,3 +229,5 @@ jobs:
             grep -q 'HTTP 404' <<<"$result" || { echo 'FAIL: cannot verify namespace'; exit 1; }
           done
           echo 'PASS: new server-build release/tag namespace unused'
+
+# Recheck after exact workflow cancellation; read-only only.
