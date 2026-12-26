@@ -278,6 +278,8 @@ jobs:
             [[ "$line" =~ ^(SIZE_GATE,(true|false),(true|false),(true|false)|MISSING_SCHEMA,(client|training|participation),[A-Za-z_]+|EXTRA_SCHEMA,(client|training|participation),yes|CLUB_TARGET_ENTITY_PRESENT,(true|false))$ ]] || fail 'diagnostic shape invalid'
             echo "$line"
           done <<<"$diagnostics"
+          # Aggregate exact owner-only enrollment cohort HTTP route statuses; journal content never printed.
+          journalctl -u trener --since '30 minutes ago' --no-pager -o cat | python3 -I -c 'import sys,re,collections; s=collections.Counter(); pattern=re.compile(r"\b(\d{3})\s+[A-Za-z ]*:\s+POST\s+/api/v1/assistant-enrollment-proof/cohort/(status|report)\s*$"); pattern2=re.compile(r"\b(\d{3}):\s+POST\s+/api/v1/assistant-enrollment-proof/cohort/(status|report)\s*$"); [(s.update([(m.group(2),m.group(1))]) if m else None) for line in sys.stdin for m in [pattern.search(line) or pattern2.search(line)]]; print("COHORT_HTTP_AGGREGATE="+",".join(k[0]+":"+k[1]+":"+str(v) for k,v in sorted(s.items())))' || fail 'cohort status aggregate unavailable'
           enroll_backup=/var/backups/trener/pre-enrollment-v26-727-20261226
           [[ -d "$enroll_backup" && ! -L "$enroll_backup" && "$(stat -c '%U:%a' "$enroll_backup")" == root:700 ]] || fail 'pre-enrollment backup directory unavailable'
           IFS=$'\t' read -r stamp status detail < "$enroll_backup/status/backup-status" || fail 'pre-enrollment backup status missing'
