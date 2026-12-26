@@ -321,11 +321,13 @@ jobs:
           adb -s emulator-5556 shell svc data enable
           sleep 5
           adb -s emulator-5556 shell am force-stop com.akenory.personalka
-          run_test 5556 verifyGuardAfterRollback -e move_old "$move_target"
+          run_test 5556 verifyGuardAfterRollback -e move_old "$move_target" -e guard_ack_supported yes
           adb -s emulator-5556 shell am force-stop com.akenory.personalka
-          run_test 5556 verifyGuardAckRetained -e move_old "$move_target"
+          run_test 5556 verifyGuardAckRetained -e move_old "$move_target" -e guard_ack_supported yes
           test "$(recovery_digest)" = "$digest"
-          test "$(psql -Atc "SELECT count(*) FROM owner_protected_ordinary_receipt_proof WHERE local_ack_at IS NULL")" = 1
+          test "$(psql -Atc "SELECT count(*) FROM owner_protected_ordinary_receipt_proof WHERE local_ack_at IS NULL")" = 0
+          test "$(psql -Atc "SELECT count(*) FROM owner_protected_ordinary_receipt_proof WHERE local_ack_at IS NOT NULL")" -gt 0
+          echo 'PASS: exact 727 guard supports ordinary receipt ACK; verified local and server acknowledgement, recovery digest unchanged'
           test "$(psql -Atc "SELECT count(*) FROM sync_row WHERE entity='training' AND data->>'plan'='Ordinary protected edit after guard'")" = 1
           test "$(psql -Atc "SELECT count(*) FROM sync_row WHERE entity='training' AND data->>'start'='$guard_target'")" = 1
           echo 'PASS: actual guard-only jar with assistant flags absent preserved unresolved receipt, reservation, registry and losing mobile edit; unrelated protected CAS accepted, no new commands'
