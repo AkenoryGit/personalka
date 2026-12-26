@@ -300,7 +300,7 @@ jobs:
           sealed="$scoped_backup/$filename"; fresh=$(date -d "$stamp" +%s) || fail 'pre-scoped backup time invalid'
           [[ "$((now-fresh))" -ge 0 && "$((now-fresh))" -le 14400 && -f "$sealed" && ! -L "$sealed" && "$(stat -c '%U:%a:%s' "$sealed")" == "root:600:$bytes" ]] || fail 'pre-scoped backup stale or changed'
           [[ -f "$keyfile" && ! -L "$keyfile" && "$(stat -c '%U:%G:%a' "$keyfile")" == trener:trener:400 && -f "$keybackup" && ! -L "$keybackup" && "$(stat -c '%U:%a' "$keybackup")" == root:600 ]] || fail 'protected keyring or sealed backup unavailable'
-          [[ "$(sha256sum "$keybackup" | cut -d' ' -f1)" == __VERIFIED_OFFSITE_SHA256__ ]] || fail 'same sealed keyring not confirmed privately offsite'
+          [[ "$(sha256sum "$keybackup" | cut -d' ' -f1)" == cd4121abdc4ce1605b1439a7021b77951be6db5982d50ec2b6b5b399bfe37c14 ]] || fail 'same sealed keyring not confirmed privately offsite'
           runuser -u trener -- test -r "$keyfile" || fail 'service cannot read keyring'
           # Preserve exact enrollment-only configuration; no grant writes. Scope switches remain owner-only.
           scoped_copy=/etc/trener/assistant-scoped-rollback-763
