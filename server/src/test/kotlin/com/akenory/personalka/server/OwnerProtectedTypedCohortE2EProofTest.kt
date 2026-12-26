@@ -109,7 +109,24 @@ class OwnerProtectedTypedCohortE2EProofTest{
             now=clock1+1000;clock2=now
             assertTrue(sync1.connect());assertEquals(Attach.Done,sync2.attach())
             assertEquals(0,db1.syncDao().pending());assertEquals(0,db2.syncDao().pending())
+            // Reproduce historical real shape: old server rows lack only the two Room migration defaults.
+            // Both current Room installations already have the exact physical defaults, pending is zero.
+            val legacyDigest=database.tx{c->
+                c.update("UPDATE sync_row SET data=data-'confirmedStart'-'coach' WHERE owner=? AND entity='participation' AND deleted_at IS NULL",owner)
+                assertNotNull(c.queryOne("SELECT md5(string_agg(seq::text||':'||version||':'||updated_at||':'||data::text,',' ORDER BY id)) FROM sync_row WHERE owner=? AND entity='participation'",owner){it.getString(1)})
+            }
+            val foreign="0193a1b2-0000-7000-8000-00000000000b"
+            val foreignToken=database.tx{c->
+                c.update("INSERT INTO coach (id,email,display_name,password_hash,email_confirmed_at) VALUES (?,?,?,'fixture',now())",foreign,"b@example.test","Fixture B")
+                c.update("""INSERT INTO sync_row(owner,entity,id,version,updated_at,deleted_at,device_id,data,seq,coach_id)
+                    SELECT ?,entity,id,version,updated_at,deleted_at,'fixture-B',data||jsonb_build_object('coachId',?::text),nextval('sync_seq'),?
+                    FROM sync_row WHERE owner=? AND entity='participation' LIMIT 1""",foreign,foreign,foreign,owner)
+                auth.accounts.openSession(c,foreign,"Fixture legacy B")
+            }
             val rows=api.pull(tokens[0],SyncRules.SCHEMA_VERSION,0,500)["changes"]!!.jsonArray.map{it.jsonObject}
+            val rawBefore=rows.filter{it["entity"]!!.jsonPrimitive.content=="participation"}
+            assertTrue(rawBefore.isNotEmpty()&&rawBefore.all{val data=it["data"]!!.jsonObject;"coach" !in data&&"confirmedStart" !in data})
+
             val bases=rows.filter{it["entity"]!!.jsonPrimitive.content in setOf("training","participation","client")}.map{
                 DiaryCanonicalBase(DiaryRowRef(it["entity"]!!.jsonPrimitive.content,it["id"]!!.jsonPrimitive.content),it["seq"]!!.jsonPrimitive.long,it["data"]!!.jsonObject)
             }
@@ -123,6 +140,19 @@ class OwnerProtectedTypedCohortE2EProofTest{
                 assertEquals("bound",assertNotNull(accounts[i].bindAssistantInstallation(assertNotNull(syncs[i].assistantReadiness()))).state)
             }
             database.tx{c->assertTrue(cohort.prepare(c,requests[0],assertNotNull(binding.roster(c).snapshot)))}
+            // Current and previous wire read only: projection applies to exact own cohort, never foreign B.
+            for(schema in listOf(SyncRules.SCHEMA_VERSION,SyncRules.SCHEMA_VERSION-1)){
+                val own=api.pull(tokens[0],schema,0,500)["changes"]!!.jsonArray.map{it.jsonObject}.filter{it["entity"]!!.jsonPrimitive.content=="participation"}
+                assertEquals(rawBefore.size,own.size)
+                for(projected in own){
+                    val old=rawBefore.single{it["id"]==projected["id"]}
+                    assertEquals(old.filterKeys{it!="data"},projected.filterKeys{it!="data"})
+                    assertEquals(JsonObject(old["data"]!!.jsonObject+mapOf("coach" to JsonPrimitive("SELF"),"confirmedStart" to JsonNull)),projected["data"])
+                }
+                val b=api.pull(foreignToken,schema,0,500)["changes"]!!.jsonArray.map{it.jsonObject}.single{it["entity"]!!.jsonPrimitive.content=="participation"}["data"]!!.jsonObject
+                assertTrue("coach" !in b&&"confirmedStart" !in b)
+            }
+
             val epoch=assertNotNull(database.tx{cohort.status(it).epoch})
             for(i in 0..1){
                 val status=assertNotNull(accounts[i].assistantCohort(devices[i]));assertEquals("PREPARING",status.state)
@@ -131,7 +161,26 @@ class OwnerProtectedTypedCohortE2EProofTest{
                 assertEquals(i+1,assertNotNull(accounts[i].assistantCohort(devices[i],baseline)).ready)
                 if(i==0)assertNull(database.tx{cohort.status(it).snapshot})
             }
+
+            // Exact raw storage/revision/seq digest survives all pulls and both passive baselines.
+            assertEquals(legacyDigest,database.tx{c->c.queryOne("SELECT md5(string_agg(seq::text||':'||version||':'||updated_at||':'||data::text,',' ORDER BY id)) FROM sync_row WHERE owner=? AND entity='participation'",owner){it.getString(1)}})
             database.tx{c->assertTrue(cohort.activate(c,assertNotNull(cohort.status(c).snapshot)))}
+            // Synthetic ordinary CAS on an untouched historical participation, through real local outbox.
+            val oldParticipation=db1.trainingDao().participationsOf(id).single()
+            database.tx{c->
+                val seq=assertNotNull(c.queryOne("SELECT seq FROM sync_row WHERE owner=? AND entity='participation' AND id=?",owner,oldParticipation.id){it.getLong(1)})
+                assertTrue(registry.mark(c,"participation",oldParticipation.id,seq,epoch))
+            }
+            clock1+=1000
+            db1.trainingDao().upsertParticipation(oldParticipation.copy(behavior="Synthetic ordinary CAS",sync=oldParticipation.sync.touched(clock1)))
+            assertTrue(sync1.sync());assertEquals(0,db1.syncDao().pending())
+            database.tx{c->
+                val data=assertNotNull(c.queryOne("SELECT data::text FROM sync_row WHERE owner=? AND entity='participation' AND id=?",owner,oldParticipation.id){Json.parseToJsonElement(it.getString(1)).jsonObject})
+                assertEquals("Synthetic ordinary CAS",data["behavior"]!!.jsonPrimitive.content)
+                assertEquals(JsonPrimitive("SELF"),data["coach"]);assertEquals(JsonNull,data["confirmedStart"])
+            }
+            assertTrue(sync2.sync())
+
             assertTrue(assertNotNull(accounts[0].assistantWorkerPermit(devices[0])).multi)
             assertNull(accounts[1].assistantWorkerPermit(devices[1]))
             dynamicScenario(database,owner,auth,accounts[0],client,api,db1,db2,cal1,cal2,sync1,sync2,ledger2,registry,epoch,cookie,csrf,moveId,diaryId,diaryKid,nextId,{clock1},{now})
