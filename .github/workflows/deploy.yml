@@ -124,9 +124,17 @@ jobs:
               echo "Unsafe assistant configuration accepted" >&2; exit 1
             fi
             test "$(sudo sha256sum /etc/trener/trener.env | cut -d' ' -f1)" = "$bad_hash"
-            ! grep -q '^== Пакеты' reject.log
+            if grep -q '^== Пакеты' reject.log; then echo 'Rejected too late' >&2; exit 1; fi
             sudo install -m 640 -o root -g trener "$rollback_dir/trener.env" /etc/trener/trener.env
           done
+          sudo sed -i 's/^TRENER_ASSISTANT_MODE=.*/TRENER_ASSISTANT_MODE="invalid"/' /etc/trener/trener.env
+          bad_hash=$(sudo sha256sum /etc/trener/trener.env | cut -d' ' -f1)
+          if sudo TRENER_TEST=1 TRENER_SECRETS=/root/secrets.env bash deploy/setup.sh > reject.log 2>&1; then
+            echo "Invalid assistant mode accepted" >&2; exit 1
+          fi
+          test "$(sudo sha256sum /etc/trener/trener.env | cut -d' ' -f1)" = "$bad_hash"
+          if grep -q '^== Пакеты' reject.log; then echo 'Rejected invalid mode too late' >&2; exit 1; fi
+          sudo install -m 640 -o root -g trener "$rollback_dir/trener.env" /etc/trener/trener.env
           check_read_flags
           echo "PASS: existing durable read flags unchanged; exact root-only rollback copy; unsafe configuration rejected"
           sudo install -d /opt/trener/releases/$N
