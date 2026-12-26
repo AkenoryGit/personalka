@@ -4,6 +4,10 @@ on:
     branches: ['fix/assistant-baseline-ui-diagnostics-20261226']
     paths:
       - '.github/workflows/assistant-baseline-diagnostics-ui.yml'
+      - 'server/src/test/kotlin/com/akenory/personalka/server/OwnerProtectedOrdinaryE2EProofTest.kt'
+      - 'shared/data/src/commonMain/kotlin/com/akenory/personalka/data/sync/SyncRepository.kt'
+      - 'shared/data/src/commonMain/kotlin/com/akenory/personalka/data/sync/OwnerProtectedOrdinaryLedgerProof.kt'
+      - 'shared/ui/src/commonMain/kotlin/com/akenory/personalka/ui/settings/AssistantEnrollmentSection.kt'
       - '.github/scripts/assistant-runtime-*'
       - 'server/src/main/kotlin/com/akenory/personalka/server/AssistantTypedMoveProof.kt'
       - 'server/src/main/kotlin/com/akenory/personalka/server/AssistantDiaryWireProof.kt'
