@@ -231,3 +231,5 @@ jobs:
           echo 'PASS: new server-build release/tag namespace unused'
 
 # Recheck after exact workflow cancellation; read-only only.
+
+# Recheck after verified exact environment-preservation candidate setup rehearsal.
