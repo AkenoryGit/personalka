@@ -1,0 +1,57 @@
+name: Scoped profile protected keyring provision proof
+on:
+  push:
+    branches: ['ops/proof-keyring-727-20261226']
+    paths: ['.github/workflows/personalka-v26-keyring-proof.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: f7ccf073672858b46a0176199eaac939b5d4d9d9
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Actual key loader, rotation and retention tests
+        run: ./gradlew :server:test --tests '*DiaryPayloadKeysProofTest*' --console=plain
+      - name: Synthetic exact service-owned key provision, age backup, restore
+        run: |
+          set -euo pipefail
+          if ! command -v age >/dev/null; then timeout 120 sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y -qq age >/dev/null; fi
+          sudo bash -s <<'CHECK'
+          set -euo pipefail
+          umask 077
+          useradd --system --no-create-home --shell /usr/sbin/nologin pilot-key-proof
+          d=$(mktemp -d)
+          trap 'rm -rf -- "$d"' EXIT
+          chown root:pilot-key-proof "$d"
+          chmod 750 "$d"
+          install -d -m 700 -o root -g root "$d/backup"
+          tmp=$(mktemp "$d/keyring.new.XXXXXX")
+          python3 -I - "$tmp" <<'PY'
+          import base64,json,secrets,sys
+          with open(sys.argv[1],"w",encoding="utf-8") as f:
+              json.dump({"active":"diary-v1","keys":{"diary-v1":base64.b64encode(secrets.token_bytes(32)).decode("ascii")}},f,separators=(",",":"))
+              f.write("\n")
+          PY
+          chown pilot-key-proof:pilot-key-proof "$tmp"
+          chmod 400 "$tmp"
+          mv -T -- "$tmp" "$d/diary-keyring.json"
+          test "$(stat -c '%U:%a' "$d/diary-keyring.json")" = pilot-key-proof:400
+          runuser -u pilot-key-proof -- test -r "$d/diary-keyring.json"
+          runuser -u nobody -- test ! -r "$d/diary-keyring.json"
+          age-keygen -o "$d/backup/identity" >/dev/null 2>&1
+          age-keygen -y "$d/backup/identity" > "$d/backup/recipient"
+          age -R "$d/backup/recipient" -o "$d/backup/diary-keyring.json.age" "$d/diary-keyring.json"
+          chmod 600 "$d/backup/diary-keyring.json.age"
+          test "$(stat -c '%U:%a' "$d/backup/diary-keyring.json.age")" = root:600
+          age -d -i "$d/backup/identity" "$d/backup/diary-keyring.json.age" | cmp -s - "$d/diary-keyring.json"
+          runuser -u pilot-key-proof -- test ! -r "$d/backup/diary-keyring.json.age"
+          echo 'PASS: service-owned 0400 versioned keyring, root-only encrypted backup, synthetic exact restore; no key printed or retained'
+          CHECK
