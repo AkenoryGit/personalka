@@ -220,7 +220,7 @@ jobs:
           ) || fail 'cannot verify exact owner session inventory'
           [[ "$roster" =~ ^[0-9]+,[0-9]+,[0-9]+$ ]] || fail 'invalid owner session count'
           echo "OWNER_SESSION_COUNTS active,24h,7d=$roster"
-          for route in /assistant/move-write-proof /assistant/diary-proof /api/v1/assistant-enrollment-proof/status; do
+          for route in /assistant/move-write-proof /assistant/diary-proof /api/v1/assistant-enrollment-proof; do
             [[ "$(curl -sS --max-time 8 -o /dev/null -w '%{http_code}' "https://trener.planovo-app.ru$route" 2>/dev/null)" == 404 ]] || fail 'new route unexpectedly available'
           done
           [[ "$(sha256sum "$jar" | cut -d' ' -f1)" == c8b1e7c173e49ddde28d353835bf0f16013bcea4fe2590b7abb81da4911fec5b ]] || fail 'actual retained 647 jar differs from verified release artifact'
