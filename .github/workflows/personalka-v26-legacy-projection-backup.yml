@@ -375,6 +375,9 @@ jobs:
           [[ "$raw_digest" =~ ^[0-9a-f]{32}$ ]] || fail 'owner raw digest malformed'
           (umask 077; printf '%s\n' "$raw_digest" > "$backupdir/owner-raw-digest")
           [[ "$(stat -c '%U:%a' "$backupdir/owner-raw-digest")" == root:600 ]] || fail 'owner raw digest permissions invalid'
+          [[ "$1" =~ ^[0-9a-f]{64}$ ]] || fail 'guard checksum unavailable'
+          (umask 077; printf '%s\n' "$1" > "$backupdir/rollback-727-sha256")
+          [[ "$(stat -c '%U:%a' "$backupdir/rollback-727-sha256")" == root:600 ]] || fail 'guard checksum copy permissions invalid'
           echo 'OK: private exact owner raw row/seq/revision baseline retained for postflight'
           echo 'PASS: fresh protected V26 backup retained; no email/IMAP or ordinary retention; no source DB writes or service/config changes'
           REMOTE
