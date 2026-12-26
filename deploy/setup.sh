@@ -20,7 +20,8 @@ cd /tmp
 step() { echo "== $*"; }
 
 # Existing durable read configuration is intentional and must survive setup. A future write profile
-# requires its own explicitly reviewed deployment path; refuse unknown/duplicate/invalid flags before side effects.
+# requires its own explicitly reviewed deployment path. Preserve the already-approved enrollment-only profile,
+# never scoped/key flags; refuse unknown/duplicate/invalid flags before side effects.
 OLD_ENV=/etc/trener/trener.env
 ASSISTANT_LINES=()
 ASSISTANT_OLD_ADMIN=""
@@ -28,16 +29,17 @@ if [[ -e "$OLD_ENV" || -L "$OLD_ENV" ]]; then
   [[ -f "$OLD_ENV" && ! -L "$OLD_ENV" && "$(stat -c '%U:%G:%a' "$OLD_ENV")" == root:trener:640 ]] || { echo "Existing service environment has unexpected permissions" >&2; exit 1; }
   mapfile -t ASSISTANT_LINES < <(grep -E '(^|[[:space:]])TRENER_ASSISTANT_' "$OLD_ENV" || true)
   if (("${#ASSISTANT_LINES[@]}" > 0)); then
-    [[ "${#ASSISTANT_LINES[@]}" == 3 ]] || { echo "Refuse unknown or duplicate assistant configuration" >&2; exit 1; }
-    enabled=0 mode=0 coach=0
+    [[ "${#ASSISTANT_LINES[@]}" == 3 || "${#ASSISTANT_LINES[@]}" == 4 ]] || { echo "Refuse unknown or duplicate assistant configuration" >&2; exit 1; }
+    enabled=0 mode=0 coach=0 enrollment=0
     for line in "${ASSISTANT_LINES[@]}"; do
       if [[ "$line" == 'TRENER_ASSISTANT_ENABLED="true"' ]]; then enabled=$((enabled+1))
       elif [[ "$line" == 'TRENER_ASSISTANT_MODE="durable_otp"' ]]; then mode=$((mode+1))
       elif [[ "$line" =~ ^TRENER_ASSISTANT_COACH_ID=\"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\"$ ]]; then coach=$((coach+1))
+      elif [[ "$line" == 'TRENER_ASSISTANT_WRITE_PROFILE="enrollment"' ]]; then enrollment=$((enrollment+1))
       else echo "Refuse unknown or invalid assistant configuration" >&2; exit 1
       fi
     done
-    [[ "$enabled:$mode:$coach" == 1:1:1 ]] || { echo "Refuse incomplete assistant configuration" >&2; exit 1; }
+    [[ "$enabled:$mode:$coach" == 1:1:1 && "$enrollment" -le 1 && "${#ASSISTANT_LINES[@]}" -eq "$((3+enrollment))" ]] || { echo "Refuse incomplete assistant configuration" >&2; exit 1; }
     [[ "$(grep -c '^TRENER_ADMIN_EMAIL=' "$OLD_ENV")" == 1 ]] || { echo "Current admin selector ambiguous" >&2; exit 1; }
     ASSISTANT_OLD_ADMIN=$(sed -n 's/^TRENER_ADMIN_EMAIL="\([^"]*\)"$/\1/p' "$OLD_ENV")
     [[ -n "$ASSISTANT_OLD_ADMIN" ]] || { echo "Current admin selector invalid" >&2; exit 1; }

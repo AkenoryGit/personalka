@@ -137,6 +137,35 @@ jobs:
           sudo install -m 640 -o root -g trener "$rollback_dir/trener.env" /etc/trener/trener.env
           check_read_flags
           echo "PASS: existing durable read flags unchanged; exact root-only rollback copy; unsafe configuration rejected"
+          # Production compatibility fix: preserve the already-approved enrollment-only profile too.
+          # Never accept scoped/key flags, or synthesize new runtime permissions during setup.
+          printf '%s\n' 'TRENER_ASSISTANT_WRITE_PROFILE="enrollment"' | sudo tee -a /etc/trener/trener.env >/dev/null
+          enroll_hash=$(sudo sha256sum /etc/trener/trener.env | cut -d' ' -f1)
+          sudo TRENER_TEST=1 TRENER_SECRETS=/root/secrets.env bash deploy/setup.sh
+          test "$(sudo sha256sum /etc/trener/trener.env | cut -d' ' -f1)" = "$enroll_hash"
+          test "$(sudo grep -c '^TRENER_ASSISTANT_' /etc/trener/trener.env)" = 4
+          sudo grep -qx 'TRENER_ASSISTANT_WRITE_PROFILE="enrollment"' /etc/trener/trener.env
+          enrollment_copy=""
+          for d in $(sudo find /etc/trener -maxdepth 1 -type d -name 'setup-env-before.*'); do
+            if [[ "$(sudo sha256sum "$d/trener.env" | cut -d' ' -f1)" == "$enroll_hash" ]]; then enrollment_copy="$d"; fi
+          done
+          test -n "$enrollment_copy"
+          test "$(sudo stat -c '%U:%G:%a' "$enrollment_copy")" = root:root:700
+          test "$(sudo stat -c '%U:%G:%a' "$enrollment_copy/trener.env")" = root:root:600
+          for forbidden in 'TRENER_ASSISTANT_DIARY_KEY_FILE="/tmp/synthetic"' 'TRENER_ASSISTANT_WRITE_PROFILE="scoped"'; do
+            printf '%s\n' "$forbidden" | sudo tee -a /etc/trener/trener.env >/dev/null
+            bad_hash=$(sudo sha256sum /etc/trener/trener.env | cut -d' ' -f1)
+            if sudo TRENER_TEST=1 TRENER_SECRETS=/root/secrets.env bash deploy/setup.sh > reject.log 2>&1; then
+              echo 'Unsafe scoped/key configuration accepted' >&2; exit 1
+            fi
+            test "$(sudo sha256sum /etc/trener/trener.env | cut -d' ' -f1)" = "$bad_hash"
+            if grep -q '^== Пакеты' reject.log; then echo 'Rejected too late' >&2; exit 1; fi
+            sudo install -m 640 -o root -g trener "$enrollment_copy/trener.env" /etc/trener/trener.env
+          done
+          sudo install -m 640 -o root -g trener "$rollback_dir/trener.env" /etc/trener/trener.env
+          check_read_flags
+          echo 'PASS: existing enrollment-only env unchanged byte-for-byte; scoped/key flags refused'
+
           sudo install -d /opt/trener/releases/$N
           sudo install -m 644 personalka-server.jar /opt/trener/releases/$N/
           sudo /opt/trener/bin/server.sh switch $N
