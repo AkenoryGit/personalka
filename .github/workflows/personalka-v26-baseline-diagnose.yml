@@ -275,7 +275,7 @@ jobs:
           SQL
           ) || fail 'baseline diagnostic query failed'
           while IFS= read -r line; do
-            [[ "$line" =~ ^(SIZE_GATE,(true|false),(true|false),(true|false)|MISSING_SCHEMA,(client|training|participation),[A-Za-z_]+|EXTRA_SCHEMA,(client|training|participation),yes|CLUB_TARGET_ENTITY_PRESENT,(true|false))$ ]] || fail 'diagnostic shape invalid'
+            [[ "$line" =~ ^(SIZE_GATE,(true|false|t|f),(true|false|t|f),(true|false|t|f)|MISSING_SCHEMA,(client|training|participation),[A-Za-z0-9_]+|EXTRA_SCHEMA,(client|training|participation),yes|CLUB_TARGET_ENTITY_PRESENT,(true|false|t|f))$ ]] || fail 'diagnostic shape invalid'
             echo "$line"
           done <<<"$diagnostics"
           # Aggregate exact owner-only enrollment cohort HTTP route statuses; journal content never printed.
