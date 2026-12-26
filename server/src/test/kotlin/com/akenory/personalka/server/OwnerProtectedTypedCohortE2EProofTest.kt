@@ -154,6 +154,12 @@ class OwnerProtectedTypedCohortE2EProofTest{
             }
 
             val epoch=assertNotNull(database.tx{cohort.status(it).epoch})
+            // An unrecognized historical shape must not be silently normalized or activate local protection.
+            val malformed=db1.trainingDao().participationsOf(id).single()
+            database.tx{c->assertEquals(1,c.update("UPDATE sync_row SET data=data-'status' WHERE owner=? AND entity='participation' AND id=?",owner,malformed.id))}
+            assertNull(sync1.prepareProtectedBaseline(epoch))
+            assertNull(ledger1.activeEpoch())
+            database.tx{c->assertEquals(1,c.update("UPDATE sync_row SET data=data||jsonb_build_object('status',?::text) WHERE owner=? AND entity='participation' AND id=?",malformed.status.name,owner,malformed.id))}
             for(i in 0..1){
                 val status=assertNotNull(accounts[i].assistantCohort(devices[i]));assertEquals("PREPARING",status.state)
                 val baseline=assertNotNull(syncs[i].prepareProtectedBaseline(epoch),"actual full passive baseline")
