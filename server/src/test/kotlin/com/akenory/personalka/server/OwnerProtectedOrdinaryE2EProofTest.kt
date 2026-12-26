@@ -103,6 +103,19 @@ class OwnerProtectedOrdinaryE2EProofTest{
             }
             database.tx{c->assertTrue(cohort.prepare(c,requests[0],assertNotNull(binding.roster(c).snapshot)))}
             val epoch=assertNotNull(database.tx{cohort.status(it).epoch})
+            // Disposable fixture: a cached older payload at the exact same server sequence/revision.
+            // Diagnosis must fail closed, leave both local and server rows untouched, and not produce a report.
+            val originalLocal=assertNotNull(db1.trainingDao().training(id))
+            val oldSeq=base.seq
+            database.tx{c->assertEquals(1,c.update("UPDATE sync_row SET data=jsonb_set(data,'{plan}',to_jsonb(?::text)) WHERE owner=? AND entity='training' AND id=?","Different cached payload",owner,id))}
+            assertEquals(AssistantBaselinePreparation.Blocked(AssistantBaselineFailure.LOCAL_VALUES),sync1.prepareProtectedBaselineDetailed(epoch))
+            assertNull(ledger1.activeEpoch());assertEquals(originalLocal,db1.trainingDao().training(id));assertEquals(0,db1.syncDao().pending())
+            assertEquals(0,database.tx{cohort.status(it).ready})
+            database.tx{c->assertEquals(1,c.update("UPDATE sync_row SET data=data-'plan' WHERE owner=? AND entity='training' AND id=?",owner,id))}
+            assertEquals(AssistantBaselinePreparation.Blocked(AssistantBaselineFailure.LOCAL_SHAPE),sync1.prepareProtectedBaselineDetailed(epoch))
+            assertNull(ledger1.activeEpoch());assertEquals(originalLocal,db1.trainingDao().training(id));assertEquals(0,db1.syncDao().pending())
+            assertEquals(oldSeq,database.tx{c->c.queryOne("SELECT seq FROM sync_row WHERE owner=? AND entity='training' AND id=?",owner,id){it.getLong(1)}})
+            database.tx{c->assertEquals(1,c.update("UPDATE sync_row SET data=?::jsonb WHERE owner=? AND entity='training' AND id=?",base.row.toString(),owner,id))}
             for(i in 0..1){
                 val status=assertNotNull(accounts[i].assistantCohort(devices[i]));assertEquals("PREPARING",status.state)
                 val baseline=assertNotNull(syncs[i].prepareProtectedBaseline(epoch),"actual full passive baseline")
