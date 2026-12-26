@@ -177,6 +177,14 @@ class AccountRepository(
             val record=store.current(origin,session,request)?:return@withLock null
             // Binding itself cannot fence or edit; server checks current roster cursor. Require current local sync snapshot too.
             if(snapshot.cursor<0||tokens.read()!=token||status.installationId!=record.installation)return@withLock null
+            // A bound device's readiness expires after five minutes. Re-report the exact current
+            // synced snapshot using the same installation, without creating or approving any binding.
+            // New/unbound installations still require the existing explicit roster approval.
+            if(status.state=="bound"){
+                val hash=store.fingerprint(record)?:return@withLock null
+                val refreshed=enrollmentStatus(api.reportInstallation(token,record,hash,snapshot.deviceId,snapshot.cursor))?:return@withLock null
+                if(tokens.read()!=token||refreshed.state!="bound"||refreshed.requestId!=record.requestId||refreshed.installationId!=record.installation)return@withLock null
+            }
             val response=enrollmentStatus(api.bindInstallation(token,record))?:return@withLock null
             if(tokens.read()!=token||response.state!="bound"||response.requestId!=record.requestId||response.installationId!=record.installation)return@withLock null
             if(store.markBound(record)==null)return@withLock null

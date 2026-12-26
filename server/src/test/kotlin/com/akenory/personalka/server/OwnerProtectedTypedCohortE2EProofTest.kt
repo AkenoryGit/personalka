@@ -122,6 +122,24 @@ class OwnerProtectedTypedCohortE2EProofTest{
                 database.tx{c->assertTrue(binding.approve(c,requests[i],assertNotNull(binding.roster(c).snapshot)))}
                 assertEquals("bound",assertNotNull(accounts[i].bindAssistantInstallation(assertNotNull(syncs[i].assistantReadiness()))).state)
             }
+            // The real approved installations already exist, but their short-lived readiness has expired.
+            // The same action used by the bound-device UI must refresh the existing report, not re-enroll.
+            database.tx{c->
+                c.update("UPDATE assistant_enrollment_request SET reported_at=now()-interval '6 minutes' WHERE coach_id=?",owner)
+                assertNull(binding.roster(c).snapshot)
+                assertEquals(0,binding.roster(c).ready)
+            }
+            val exact=assertNotNull(sync1.assistantReadiness())
+            assertNull(accounts[0].bindAssistantInstallation(exact.copy(cursor=exact.cursor+1)),"stale/newer cursor is rejected")
+            assertEquals(0,database.tx{binding.roster(it).ready})
+            assertEquals("bound",assertNotNull(accounts[0].bindAssistantInstallation(exact)).state)
+            database.tx{c->assertEquals(1,binding.roster(c).ready);assertNull(binding.roster(c).snapshot)}
+            assertEquals("bound",assertNotNull(accounts[1].bindAssistantInstallation(assertNotNull(sync2.assistantReadiness()))).state)
+            database.tx{c->
+                assertEquals(2,binding.roster(c).ready);assertNotNull(binding.roster(c).snapshot)
+                assertEquals(2,c.queryOne("SELECT count(*) FROM assistant_installation_proof WHERE coach_id=?",owner){it.getInt(1)})
+                assertEquals(0,c.queryOne("SELECT count(*) FROM owner_sync_fence WHERE coach_id=?",owner){it.getInt(1)})
+            }
             database.tx{c->assertTrue(cohort.prepare(c,requests[0],assertNotNull(binding.roster(c).snapshot)))}
             val epoch=assertNotNull(database.tx{cohort.status(it).epoch})
             for(i in 0..1){

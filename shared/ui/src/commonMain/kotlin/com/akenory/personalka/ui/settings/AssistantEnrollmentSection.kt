@@ -51,7 +51,7 @@ internal fun AssistantEnrollmentSection(account: AccountRepository, sync: SyncRe
         "reviewed"->"Проверить готовность устройства"
         "reported"->"Повторить проверку"
         "approved"->"Завершить привязку"
-        "bound"->"Проверить локальную привязку"
+        "bound"->"Обновить готовность устройства"
         else->null
     }
     if(bindAction!=null) OutlineButton(bindAction,{
