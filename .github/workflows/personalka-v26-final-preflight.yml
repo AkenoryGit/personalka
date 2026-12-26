@@ -215,3 +215,17 @@ jobs:
             echo "FAIL: final preflight failed; do not release"
             exit 1
           fi
+      - name: Verify new server release namespace is unused
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/"$GITHUB_REPOSITORY"/releases/tags/latest-build >/dev/null
+          for endpoint in releases/tags/server-build git/ref/tags/server-build; do
+            if result=$(gh api repos/"$GITHUB_REPOSITORY"/"$endpoint" 2>&1); then
+              echo 'FAIL: server-build release or tag already exists; inspect before publication'
+              exit 1
+            fi
+            grep -q 'HTTP 404' <<<"$result" || { echo 'FAIL: cannot verify namespace'; exit 1; }
+          done
+          echo 'PASS: new server-build release/tag namespace unused'
