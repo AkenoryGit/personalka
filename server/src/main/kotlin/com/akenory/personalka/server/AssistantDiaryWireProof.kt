@@ -136,7 +136,7 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
     @Synchronized private fun selection(token:String)=selections[token]?.takeIf{it.expires>now()}
     private data class Raw(val ref:DiaryRowRef,val seq:Long,val revision:DiaryRevision,val data:JsonObject)
     private fun raw(c:Connection,ref:DiaryRowRef):Raw?=c.queryOne("SELECT seq,version,updated_at,data::text FROM sync_row WHERE owner=? AND entity=? AND id=? AND deleted_at IS NULL",
-        access.coachId,ref.entity,ref.id){Raw(ref,it.getLong(1),DiaryRevision(it.getInt(2),it.getLong(3)),Json.parseToJsonElement(it.getString(4)).jsonObject)}
+        access.coachId,ref.entity,ref.id){Raw(ref,it.getLong(1),DiaryRevision(it.getInt(2),it.getLong(3)),LegacyParticipationCanonical.project(ref.entity,Json.parseToJsonElement(it.getString(4)).jsonObject))}
     fun previewBrowser(c:Connection,key:String,csrf:String?,selectionToken:String,chosen:String,fact:String,behavior:String,plan:String):Pair<DiaryBrowserPreview,String>?{
         val rev=browserRevision(c,key,csrf)?:return null
         val selected=selection(selectionToken)?:return null
@@ -208,7 +208,7 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
         for(ref in r.refs()){
             val expected=r.revision(ref)
             val row=c.queryOne("SELECT seq,version,updated_at,data::text FROM sync_row WHERE owner=? AND entity=? AND id=? AND deleted_at IS NULL",
-                access.coachId,ref.entity,ref.id){listOf(it.getLong(1),it.getLong(2),it.getLong(3)) to Json.parseToJsonElement(it.getString(4)).jsonObject}?:return null
+                access.coachId,ref.entity,ref.id){listOf(it.getLong(1),it.getLong(2),it.getLong(3)) to LegacyParticipationCanonical.project(ref.entity,Json.parseToJsonElement(it.getString(4)).jsonObject)}?:return null
             val (stamp,data)=row
             if(stamp[0]!=seqs[ref]||stamp[1]!=expected.version.toLong()||stamp[2]!=expected.updatedAt||data.dText("id")!=ref.id||
                 data.dText("coachId")!=r.localCoachId||data.dLong("version")!=stamp[1]||data.dLong("updatedAt")!=stamp[2]||
@@ -225,8 +225,11 @@ internal class DiaryWireStore(val access:AssistantAccess,val auth:Auth,val stage
             is DiaryNextTarget.Training->{
                 if(next==null||!own(next)||next.dText("status")!="PLANNED"||next.dText("start")!=target.start.toString()||
                     !next.dText("plan").isNullOrBlank()||next["planCarriedFromId"] !in listOf(null,JsonNull)||next["planCarriedText"] !in listOf(null,JsonNull))return null
-                val nextPeople=c.query("SELECT data->>'clientId',data->>'status',data->>'coach' FROM sync_row WHERE owner=? AND entity='participation' AND deleted_at IS NULL AND data->>'trainingId'=?",
-                    access.coachId,target.id){listOf(it.getString(1),it.getString(2),it.getString(3))}
+                val nextPeople=c.query("SELECT data::text FROM sync_row WHERE owner=? AND entity='participation' AND deleted_at IS NULL AND data->>'trainingId'=?",
+                    access.coachId,target.id){rs->
+                    val p=LegacyParticipationCanonical.project("participation",Json.parseToJsonElement(rs.getString(1)).jsonObject)
+                    listOf(p.dText("clientId"),p.dText("status"),p.dText("coach"))
+                }
                 if(nextPeople.singleOrNull()!=listOf(r.clientId,"EXPECTED","SELF"))return null
             }
             is DiaryNextTarget.Client->if(next==null||target.id!=r.clientId||next.dText("status")!="ACTIVE"||!next.dText("pendingPlan").isNullOrBlank())return null

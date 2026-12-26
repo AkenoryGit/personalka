@@ -87,7 +87,7 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
     private data class Receipt(val installation:String,val session:Long,val device:String,val hash:ByteArray,val seq:Long,val version:Long,val updated:Long)
     private fun current(c:Connection,entity:String,rowId:String):Current?=c.queryOne(
         "SELECT seq,version,updated_at,data::text FROM sync_row WHERE owner=? AND entity=? AND id=? AND deleted_at IS NULL",owner,entity,rowId){
-        Current(it.getLong(1),it.getLong(2),it.getLong(3),Json.parseToJsonElement(it.getString(4)).jsonObject)
+        Current(it.getLong(1),it.getLong(2),it.getLong(3),LegacyParticipationCanonical.project(entity,Json.parseToJsonElement(it.getString(4)).jsonObject))
     }
     private fun conflict(row:Current?)=buildJsonObject{put("status","protected_conflict");row?.let{put("seq",it.seq);put("data",it.data)}}
     private fun accepted(op:String,seq:Long,version:Long,updated:Long)=buildJsonObject{

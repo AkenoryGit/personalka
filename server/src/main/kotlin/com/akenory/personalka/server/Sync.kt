@@ -122,7 +122,14 @@ class Sync(val now: () -> Long = System::currentTimeMillis) {
                 owner = rs.getString(9),
             )
         }
-        return Page(rows, purged)
+        // Only a coach with an existing reviewed cohort/registry receives the legacy compatibility
+        // representation, and only for own live participation rows. Ordinary other coaches and
+        // club records retain byte-equivalent JSON. Keep raw storage unchanged on reads.
+        val projected=if(rows.any{it.owner==coachId&&it.deletedAt==null&&LegacyParticipationCanonical.project(it.entity,it.data)!=it.data}&&
+            c.queryOne("SELECT 1 FROM owner_protected_cohort_proof WHERE coach_id=? UNION ALL SELECT 1 FROM owner_protected_row_proof WHERE coach_id=? LIMIT 1",coachId,coachId){true}==true)
+            rows.map{if(it.owner==coachId&&it.deletedAt==null)it.copy(data=LegacyParticipationCanonical.project(it.entity,it.data))else it}
+            else rows
+        return Page(projected, purged)
     }
 
     /**
