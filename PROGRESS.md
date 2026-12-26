@@ -2,6 +2,16 @@
 
 ## Где остановились
 
+## 26.12.2026 · Выложен сервер 0.1.727, schema26; запись выключена
+
+Фактический код `f7ccf073672858b46a0176199eaac939b5d4d9d9`. Согласованный server-only выпуск, без публикации Android/Watch/import или iOS TestFlight. Полный RC CI #51886028651/job160416396264 SUCCESS, actual setup #51886028695/job160416296136 SUCCESS: существующий durable read env сохранён побайтно (включая blank lines), root-only copy, unknown/duplicate/invalid flags rejected before packages; повтор/Planovo/rollback/backup probe. Split server-build проверен #51884105088 и #51885694615; прежний mobile latest-build pipeline при обычной сборке сохраняется. Main build #51887101006/job160419711297 SUCCESS, public mobile publication SKIPPED, separate server-build artifact published source f7ccf073 version727 + checksum. Initial #51885157594 (720) canceled before deployment when discovered unsafe setup env rewrite; correction proved. Initial iPhone #51885157559 SKIPPED, correction did not touch iOS/shared paths.
+
+- Изолированная свежая зашифрованная копия schema10: #51883785949 SUCCESS (pg_dump, pg_restore-list, age, isolated root-only outbox no email/IMAP/retention). Финальный preflight #51886408585 SUCCESS; backup/rollback available. Actual deploy #51888523442 first setup job160424229143 timed out on apt Caddy before any VPS changes, deploy skipped. Independent live 647 recheck #51890268363 SUCCESS. One targeted retry setup160430140088 and deploy160430711009 both SUCCESS; no production parallel switch.
+- Независимый live disabled postflight #51890698492/job160431212268 SUCCESS at 03:30 UTC: actual current jar SHA matches server-build, internal/external health 0.1.727/schema26, PostgreSQL and Planovo healthy, existing owner exact read grant and prior three env flags unmodified, original env root-only backup exact bytes, all 14 new protection/intent/lease/cohort/receipt tables empty and all write scopes off, real enrollment/typed endpoints absent; latest-build build647 metadata/tag/assets fingerprint `5db286e64d5de8dabbd3e9ca05b51e652f1d6846260b19af0b1c46bbe6faffca` unchanged. Existing owner browser independently reloaded read-only schedule without new OTP; no private rows exported.
+- Retained 647 jar manifest and SHA match original published artifact; **647 binary rollback is allowed only while all new protection/enrollment/intent evidence remains zero**. No DB restore/downmigration. After enrollment/protection use retained guard-capable 727 and reversible profile changes.
+- No write profile/key configured, no new grants/enrollment/owner requests/cohort. Next: private signed 727 Android APK in-place only, owner confirms all currently active installations and pending sync; enrollment-only then scope separately. No raw APK public distribution/colleague update. No claim of unattended execution.
+
+
 ## Актуальный итог: готовый к отдельному согласованию disabled-кандидат (изолированная ветка)
 
 **Продакшен не менялся:** 647/schema10, действующий доступ владельца только на чтение; main 556d674c. Изолированная ветка `feature/assistant-write-consolidated-proof`. Код V26 1dc4dae3, verification checkpoint f9065a05: итоговый full #51856457352/job160321150132 SUCCESS, 1657 тестов, 0 failures/0 skipped, APK 55212 КБ, schema26. Все прежние записи «pending» ниже исторические, этот итог их заменяет.
