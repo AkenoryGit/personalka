@@ -11,6 +11,9 @@ import com.akenory.personalka.data.account.AccountRepository
 import com.akenory.personalka.data.account.AssistantEnrollmentStatus
 import com.akenory.personalka.data.account.AssistantCohortStatus
 import com.akenory.personalka.data.sync.SyncRepository
+import com.akenory.personalka.data.sync.AssistantBaselineFailure
+import com.akenory.personalka.data.sync.AssistantBaselinePreparation
+import kotlinx.coroutines.CancellationException
 import com.akenory.personalka.ui.components.OutlineButton
 import com.akenory.personalka.ui.components.SectionLabel
 import com.akenory.personalka.ui.theme.Dimens
@@ -28,6 +31,8 @@ internal fun AssistantEnrollmentSection(account: AccountRepository, sync: SyncRe
     var cohort by remember(profile?.email){mutableStateOf<AssistantCohortStatus?>(null)}
     var busy by remember(profile?.email) { mutableStateOf(false) }
     var error by remember(profile?.email) { mutableStateOf(false) }
+    var cohortFeedback by remember(profile?.email) { mutableStateOf<String?>(null) }
+    var cohortFeedbackError by remember(profile?.email) { mutableStateOf(false) }
     LaunchedEffect(profile?.email) { status=account.assistantEnrollment() }
     val shown=status ?: return
     LaunchedEffect(shown.state,shown.requestId){cohort=if(shown.state=="bound")account.assistantCohort(sync.device)else null}
@@ -47,6 +52,7 @@ internal fun AssistantEnrollmentSection(account: AccountRepository, sync: SyncRe
         color=PersonalkaTheme.colors.textMuted,style=MaterialTheme.typography.bodySmall)
     shown.readySessions?.let { Text("Проверено входов: $it/${shown.activeSessions}.",color=PersonalkaTheme.colors.textMuted) }
     if(error) Text("Нет подтверждения от сервера. Откройте раздел снова.",color=PersonalkaTheme.colors.error)
+    if(busy) Text("Выполняется проверка. Не закрывайте раздел.",color=PersonalkaTheme.colors.textMuted)
     val bindAction=if(shown.requestId==null)null else when(shown.state){
         "reviewed"->"Проверить готовность устройства"
         "reported"->"Повторить проверку"
@@ -83,17 +89,34 @@ internal fun AssistantEnrollmentSection(account: AccountRepository, sync: SyncRe
     cohort?.let{c->
         if(c.state!="OFF"){
             Text("Защищённая совместная работа: подготовлено ${c.ready} из ${c.active} устройств.",color=PersonalkaTheme.colors.textMuted)
+            cohortFeedback?.let{Text(it,color=if(cohortFeedbackError)PersonalkaTheme.colors.error else PersonalkaTheme.colors.text,modifier=Modifier.testTag("assistant-cohort-feedback"))}
             if(c.state=="ACTIVE")Text("Для ожидающей команды откройте приложение на выбранном устройстве. После изменения прав может потребоваться снова открыть приложение.",color=PersonalkaTheme.colors.textMuted)
             val epoch=c.epoch
             if(c.state=="PREPARING"&&epoch!=null)OutlineButton("Подготовить базу этого устройства",{
                 if(!busy){
-                    busy=true;error=false
+                    busy=true;error=false;cohortFeedbackError=false
+                    cohortFeedback="Сверяем локальную базу. Дождитесь подтверждения сервера."
                     scope.launch{
                         try{
-                            val baseline=sync.prepareProtectedBaseline(epoch)
-                            val result=baseline?.let{account.assistantCohort(sync.device,it)}
-                            if(result==null)error=true else cohort=result
-                        }finally{busy=false}
+                            when(val baseline=sync.prepareProtectedBaselineDetailed(epoch)){
+                                is AssistantBaselinePreparation.Blocked->{
+                                    cohortFeedbackError=true;cohortFeedback=baselineFailureMessage(baseline.failure)
+                                }
+                                is AssistantBaselinePreparation.Ready->{
+                                    cohortFeedback="Локальная база сверена. Отправляем подтверждение серверу."
+                                    val result=account.assistantCohort(sync.device,baseline.snapshot)
+                                    if(result==null){
+                                        cohortFeedbackError=true;cohortFeedback="База сверена, но сервер не подтвердил отчёт (REPORT). Не перепривязывайте устройство."
+                                    }else{
+                                        cohort=result
+                                        cohortFeedbackError=result.ready==0
+                                        cohortFeedback=if(result.ready>0) "Сервер подтвердил базу. Обновите страницу администратора в течение 5 минут." else "Сервер ответил, но пока не подтвердил базу (STATUS)."
+                                    }
+                                }
+                            }
+                        }catch(e:CancellationException){throw e}
+                        catch(_:Exception){cohortFeedbackError=true;cohortFeedback="Не удалось завершить подготовку (INTERNAL). Данные не очищались."}
+                        finally{busy=false}
                     }
                 }
             },Modifier.fillMaxWidth().padding(top=Dimens.space2).testTag("assistant-cohort-prepare"))
@@ -107,4 +130,22 @@ internal fun AssistantEnrollmentSection(account: AccountRepository, sync: SyncRe
     }
     if(canRequest && (pendingRows!=0 || state.running || state.lastSync==null))
         Text("Сначала завершите синхронизацию.",color=PersonalkaTheme.colors.textMuted)
+}
+
+private fun baselineFailureMessage(failure:AssistantBaselineFailure):String{
+    val detail=when(failure){
+        AssistantBaselineFailure.LOCAL_MODE,AssistantBaselineFailure.LOCAL_SHADOW->"Контрольная версия локальной базы не совпала."
+        AssistantBaselineFailure.CONNECTION->"Нет подключения к своему аккаунту."
+        AssistantBaselineFailure.CREDENTIAL->"Не подтверждена текущая привязка устройства."
+        AssistantBaselineFailure.PENDING->"Есть ещё несинхронизированные изменения."
+        AssistantBaselineFailure.SYNC->"Не завершился обмен с сервером."
+        AssistantBaselineFailure.WIRE_SHAPE->"Сервер вернул неподдерживаемый формат."
+        AssistantBaselineFailure.LIMIT->"Объём базы превысил допустимый предел проверки."
+        AssistantBaselineFailure.CURSOR->"Версия базы изменилась во время проверки."
+        AssistantBaselineFailure.LOCAL_MISSING->"В локальной базе отсутствует ожидаемая запись."
+        AssistantBaselineFailure.LOCAL_SHAPE->"Структура локальной записи отличается от сервера."
+        AssistantBaselineFailure.LOCAL_VALUES->"Содержимое или версия локальной записи отличается от сервера."
+        AssistantBaselineFailure.INTERNAL->"Проверка прервана внутренней ошибкой."
+    }
+    return "База не подтверждена: $detail (${failure.name}) Не очищайте данные и не перепривязывайте устройство."
 }

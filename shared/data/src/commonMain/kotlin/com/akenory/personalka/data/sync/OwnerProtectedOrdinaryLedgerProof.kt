@@ -53,13 +53,22 @@ class OwnerProtectedOrdinaryLedgerProof(
         Pending(ref,it.getText(0),if(it.getColumnType(1)==androidx.sqlite.SQLITE_DATA_NULL)null else it.getLong(1),str(2)?.let(::parse),str(3),str(4)?.let(::parse),it.getText(5))
     }
     /** Explicit clean full baseline from actual ordinary pull. Existing pending/unknown bases are never adopted or wiped. */
-    suspend fun activate(epoch:String,bases:List<DiaryCanonicalBase>):Boolean=db.useWriterConnection{connection->connection.immediateTransaction{
+    suspend fun activate(epoch:String,bases:List<DiaryCanonicalBase>):Boolean=activateDetailed(epoch,bases)==null
+
+    /** Redacted failure category only; the transaction admits exactly the same rows as before. */
+    internal suspend fun activateDetailed(epoch:String,bases:List<DiaryCanonicalBase>):AssistantBaselineFailure?=db.useWriterConnection{connection->connection.immediateTransaction{
         val existing=one("SELECT epoch FROM sync_cas_mode WHERE id='owner'"){it.getText(0)}
-        if(!epoch.startsWith("multi_")||bases.map{it.ref}.toSet().size!=bases.size||(existing!=null&&existing!=epoch)||
-            one("SELECT count(*) FROM sync_outbox"){it.getLong(0)}!=0L||
-            one("SELECT count(*) FROM sync_cas_pending"){it.getLong(0)}!=0L||
-            bases.any{it.seq<=0||!eligible(it.ref,it.row)||SyncOutbox.read(this,it.ref.entity,it.ref.id)!=it.row})return@immediateTransaction false
-        for(b in bases){val old=shadow(b.ref);if(old!=null&&(old.epoch!=epoch||old.seq>b.seq||(old.seq==b.seq&&old.row!=b.row)))return@immediateTransaction false}
+        if(!epoch.startsWith("multi_")||bases.map{it.ref}.toSet().size!=bases.size||(existing!=null&&existing!=epoch))
+            return@immediateTransaction AssistantBaselineFailure.LOCAL_MODE
+        if(one("SELECT count(*) FROM sync_outbox"){it.getLong(0)}!=0L||one("SELECT count(*) FROM sync_cas_pending"){it.getLong(0)}!=0L)
+            return@immediateTransaction AssistantBaselineFailure.PENDING
+        for(b in bases){
+            if(b.seq<=0||!eligible(b.ref,b.row))return@immediateTransaction AssistantBaselineFailure.WIRE_SHAPE
+            val local=SyncOutbox.read(this,b.ref.entity,b.ref.id)?:return@immediateTransaction AssistantBaselineFailure.LOCAL_MISSING
+            if(local.keys!=b.row.keys)return@immediateTransaction AssistantBaselineFailure.LOCAL_SHAPE
+            if(local!=b.row)return@immediateTransaction AssistantBaselineFailure.LOCAL_VALUES
+        }
+        for(b in bases){val old=shadow(b.ref);if(old!=null&&(old.epoch!=epoch||old.seq>b.seq||(old.seq==b.seq&&old.row!=b.row)))return@immediateTransaction AssistantBaselineFailure.LOCAL_SHADOW}
         if(existing==null)run("INSERT INTO sync_cas_mode(id,epoch) VALUES('owner',?)",epoch)
         for(b in bases)updateShadow(b.ref,epoch,b.seq,b.row)
         for(entity in entities)for((event,key) in listOf("INSERT" to "NEW.id","UPDATE" to "NEW.id","DELETE" to "OLD.id")){
@@ -70,7 +79,7 @@ class OwnerProtectedOrdinaryLedgerProof(
                 WHERE m.id='owner' AND NOT EXISTS(SELECT 1 FROM sync_cas_pending WHERE entity='$entity' AND rowId=$key);
                 END""")
         }
-        true
+        null
     }}
     private suspend fun PooledConnection.updateShadow(ref:DiaryRowRef,epoch:String,seq:Long,row:JsonObject){
         run("""INSERT INTO sync_cas_shadow(entity,rowId,epoch,seq,canonicalJson) VALUES(?,?,?,?,?)
