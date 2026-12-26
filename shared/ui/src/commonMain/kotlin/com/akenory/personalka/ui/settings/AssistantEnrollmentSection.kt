@@ -16,6 +16,7 @@ import com.akenory.personalka.data.sync.AssistantBaselinePreparation
 import com.akenory.personalka.data.sync.AssistantBaselineUiStage
 import com.akenory.personalka.data.sync.AssistantBaselineUiFeedback
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import com.akenory.personalka.ui.components.OutlineButton
 import com.akenory.personalka.ui.components.SectionLabel
 import com.akenory.personalka.ui.theme.Dimens
@@ -100,7 +101,7 @@ internal fun AssistantEnrollmentSection(account: AccountRepository, sync: SyncRe
                 if(!busy&&!baselineBusy){
                     if(sync.beginBaselineFeedback(epoch)){
                         busy=true;error=false
-                        scope.launch{
+                        scope.launch(start=CoroutineStart.UNDISPATCHED){
                             try{
                                 when(val baseline=sync.prepareProtectedBaselineDetailed(epoch)){
                                     is AssistantBaselinePreparation.Blocked->sync.updateBaselineFeedback(epoch,AssistantBaselineUiStage.BLOCKED,baseline.failure)

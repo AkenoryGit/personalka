@@ -208,6 +208,18 @@ jobs:
             sleep 1
           done
           test "$found" = 1 || { echo 'FAIL: explicit local values diagnosis not visible'; exit 1; }
+          # Reopen actual screen after navigation: feedback survives, no speculative second click.
+          adb shell input keyevent 4
+          tap_label 'Аккаунт' yes
+          found=0
+          for i in {1..15}; do
+            if dump_ui && grep -q 'LOCAL_VALUES' "$RUNNER_TEMP/assistant-ui.xml"; then found=1; break; fi
+            read -r width height < <(adb shell wm size | tail -1 | sed -E 's/.* ([0-9]+)x([0-9]+).*/\1 \2/' | tr -d '\r')
+            adb shell input swipe $((width/2)) $((height*75/100)) $((width/2)) $((height*25/100)) 350
+            sleep 1
+          done
+          test "$found" = 1 || { echo 'FAIL: baseline feedback lost after reopening'; exit 1; }
+          echo 'PASS: actual mismatch diagnosis retained across Account reopen'
           test "$(psql -Atc 'SELECT count(*) FROM owner_protected_device_ready_proof')" = 0
           test "$(psql -Atc 'SELECT count(*) FROM owner_sync_fence')" = 0
           psql -v ON_ERROR_STOP=1 -c "UPDATE sync_row s SET data=r.data FROM synthetic_restore_training r WHERE s.owner='0193a1b2-0000-7000-8000-00000000000a' AND s.entity='training' AND s.id=r.id; DROP TABLE synthetic_restore_training" >/dev/null
