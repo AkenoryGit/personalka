@@ -81,7 +81,7 @@ jobs:
       - name: Build prior verified guard binary for actual forward-schema rollback
         run: |
           set -euo pipefail
-          previous=0732728cb104fa5f7c4a4ace4944bc9678bbfaff
+          previous=f7ccf073672858b46a0176199eaac939b5d4d9d9
           git fetch --no-tags --depth=1 origin "$previous"
           git worktree add --detach "$RUNNER_TEMP/previous-guard" "$previous"
           test "$(git -C "$RUNNER_TEMP/previous-guard" rev-parse HEAD)" = "$previous"
