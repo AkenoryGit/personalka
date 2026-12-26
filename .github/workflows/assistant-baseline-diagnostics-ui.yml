@@ -1,0 +1,237 @@
+name: Actual detailed cohort UI failure and recovery on historical cache
+on:
+  push:
+    branches: ['fix/assistant-baseline-ui-diagnostics-20261226']
+    paths:
+      - '.github/workflows/assistant-baseline-diagnostics-ui.yml'
+      - '.github/scripts/assistant-runtime-*'
+      - 'server/src/main/kotlin/com/akenory/personalka/server/AssistantTypedMoveProof.kt'
+      - 'server/src/main/kotlin/com/akenory/personalka/server/AssistantDiaryWireProof.kt'
+      - 'server/src/main/kotlin/com/akenory/personalka/server/OwnerProtectedCohortProof.kt'
+      - 'shared/data/src/commonMain/kotlin/com/akenory/personalka/data/assistant/AssistantWorkerLifecycle.kt'
+      - 'server/src/test/kotlin/com/akenory/personalka/server/AssistantRuntimeAndroidMultiFixture.kt'
+      - 'androidApp/src/androidTest/java/com/akenory/personalka/android/AssistantRuntimeAndroidMultiInstrumentedTest.kt'
+permissions:
+  contents: read
+jobs:
+  online:
+    if: github.ref == 'refs/heads/fix/assistant-baseline-ui-diagnostics-20261226'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: assistant_fixture
+          POSTGRES_PASSWORD: assistant_fixture
+          POSTGRES_DB: assistant_multi_android_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U assistant_fixture -d assistant_multi_android_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TRENER_DB_URL: jdbc:postgresql://127.0.0.1:5432/assistant_multi_android_test
+      TRENER_DB_USER: assistant_fixture
+      TRENER_DB_PASSWORD: assistant_fixture
+      TRENER_DOMAIN: assistant.example.test
+      TRENER_HOST: 127.0.0.1
+      TRENER_PORT: 8090
+      TRENER_ASSISTANT_ENABLED: true
+      TRENER_ASSISTANT_COACH_ID: 0193a1b2-0000-7000-8000-00000000000a
+      TRENER_ASSISTANT_MODE: durable_otp
+      PGHOST: 127.0.0.1
+      PGUSER: assistant_fixture
+      PGPASSWORD: assistant_fixture
+      PGDATABASE: assistant_multi_android_test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Disposable fixture-only TLS trust anchor, no production CA changes
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+          openssl req -x509 -newkey rsa:2048 -nodes -days 3 -subj '/CN=assistant.example.test' \
+            -addext 'subjectAltName=DNS:assistant.example.test,IP:10.0.2.2' \
+            -addext 'basicConstraints=critical,CA:TRUE' \
+            -keyout "$RUNNER_TEMP/assistant-runtime.key" -out "$RUNNER_TEMP/assistant-runtime.crt" >/dev/null 2>&1
+          mkdir -p androidApp/src/debug/res/raw androidApp/src/debug/res/xml
+          cp "$RUNNER_TEMP/assistant-runtime.crt" androidApp/src/debug/res/raw/assistant_runtime_fixture_ca.pem
+          cat > androidApp/src/debug/res/xml/assistant_runtime_network_security.xml <<'XML'
+          <network-security-config>
+            <base-config cleartextTrafficPermitted="false"><trust-anchors><certificates src="@raw/assistant_runtime_fixture_ca"/></trust-anchors></base-config>
+          </network-security-config>
+          XML
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("androidApp/src/debug/AndroidManifest.xml")
+          s=p.read_text()
+          assert "networkSecurityConfig" not in s
+          p.write_text(s.replace("</manifest>",'<application android:networkSecurityConfig="@xml/assistant_runtime_network_security" /></manifest>'))
+          PY
+      - name: Build exact app code with temporary fixture CA only
+        run: ./gradlew :server:testClasses :server:serverJar :androidApp:assembleDebug :androidApp:assembleDebugAndroidTest --console=plain
+      - name: Install Chromium and fixture SDK
+        run: |
+          npm install --prefix "$RUNNER_TEMP/runtime-browser" --no-audit --no-fund playwright@1.58.2
+          "$RUNNER_TEMP/runtime-browser/node_modules/.bin/playwright" install --with-deps chromium
+          cp .github/scripts/assistant-runtime-android-multi-browser.mjs "$RUNNER_TEMP/runtime-browser/"
+          command -v psql || { sudo apt-get update && sudo apt-get install -y postgresql-client; }
+      - name: Actual Android process, native vault, real TLS, browser, worker and persisted receipts
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset TRENER_ASSISTANT_KEY_SHA256
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          server_pid=""; proxy_pid=""; emu1=""; emu2=""; emu3=""
+          cleanup() {
+            for emu in "$emu1" "$emu2" "$emu3"; do if [[ -n "$emu" ]]; then kill "$emu" 2>/dev/null || true; fi; done
+            if [[ -n "$proxy_pid" ]]; then sudo kill "$proxy_pid" 2>/dev/null || true; fi
+            if [[ -n "$server_pid" ]]; then kill -TERM -- "-$server_pid" 2>/dev/null || true; fi
+            rm -f "$RUNNER_TEMP"/assistant-runtime-{key,crt} "$RUNNER_TEMP"/assistant-multi-{admin-code,browser-code,admin-state,browser-state,ready,params} "$RUNNER_TEMP"/assistant-multi-key-*.json
+          }
+          trap cleanup EXIT
+          setsid ./gradlew --no-daemon :server:assistantRuntimeAndroidMultiFixture --console=plain > "$RUNNER_TEMP/runtime-fixture.log" 2>&1 &
+          server_pid=$!
+          for i in {1..120}; do [[ -f "$RUNNER_TEMP/assistant-multi-ready" ]] && break; sleep 1; done
+          test -f "$RUNNER_TEMP/assistant-multi-ready" || { tail -40 "$RUNNER_TEMP/runtime-fixture.log"; exit 1; }
+          printf '127.0.0.1 assistant.example.test\n' | sudo tee -a /etc/hosts >/dev/null
+          sudo -n python3 .github/scripts/assistant-runtime-fixture-proxy.py "$RUNNER_TEMP/assistant-runtime.crt" "$RUNNER_TEMP/assistant-runtime.key" > "$RUNNER_TEMP/runtime-proxy.log" 2>&1 &
+          proxy_pid=$!
+          for i in {1..20}; do curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health >/dev/null && break; sleep 1; done
+          curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health | grep -qx 'схема 26'
+          SDK="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          AVD="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          image="$( timeout 45 "$SDK" --list_installed | awk -F'|' '/system-images;android-.*;google_apis;x86_64/{gsub(/ /,"",$1);print $1;exit}' )"
+          if [[ -z "$image" ]]; then image="system-images;android-30;google_apis;x86_64"; timeout 480 "$SDK" --install "$image"; fi
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/runtime-avd"; mkdir -p "$ANDROID_AVD_HOME"
+          for pair in one:5554 two:5556; do
+            name="${pair%:*}"; port="${pair#*:}"
+            timeout 60 "$AVD" create avd --force --name "runtime-$name" --package "$image" --path "$ANDROID_AVD_HOME/runtime-$name.avd" <<<no
+            "$ANDROID_HOME/emulator/emulator" -avd "runtime-$name" -port "$port" -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect -feature -Vulkan -cores 2 -memory 2048 > "$RUNNER_TEMP/runtime-$name.log" 2>&1 &
+            if [[ "$name" = one ]]; then emu1=$!; else emu2=$!; fi
+          done
+          for pair in one:5554 two:5556; do
+            name="${pair%:*}"; port="${pair#*:}"; export ANDROID_SERIAL="emulator-$port"
+            timeout 120 adb wait-for-device || { echo "BLOCKED: emulator $name did not connect"; tail -40 "$RUNNER_TEMP/runtime-$name.log"; exit 1; }
+            for i in {1..120}; do [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]] && break; sleep 2; done
+            test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 || { echo "BLOCKED: emulator $name boot timeout"; tail -40 "$RUNNER_TEMP/runtime-$name.log"; exit 1; }
+            test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+            adb shell input keyevent 82
+            adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
+            adb install -r androidApp/build/outputs/apk/androidTest/debug/androidApp-debug-androidTest.apk
+          done
+          run_test(){
+            export ANDROID_SERIAL="emulator-$1"; shift
+            local method="$1"; shift
+            local out
+            out="$(timeout 240 adb shell am instrument -w -e isolated_fixture yes -e class "com.akenory.personalka.android.AssistantRuntimeAndroidMultiInstrumentedTest#$method" "$@" com.akenory.personalka.test/androidx.test.runner.AndroidJUnitRunner)"
+            printf '%s\n' "$out" | grep -Eq '^OK \(1 test\)' || { printf '%s\n' "$out"; return 1; }
+            echo "PASS: actual online Android $ANDROID_SERIAL $method"
+          }
+          browser(){ node "$RUNNER_TEMP/runtime-browser/assistant-runtime-android-multi-browser.mjs" "$1"; }
+          run_test 5554 configurePrimary
+          run_test 5556 configureSecondary
+          # Synthetic legacy participation rows with exact old shape, no device edits/seq/version changes.
+          psql -v ON_ERROR_STOP=1 -c "UPDATE sync_row SET data=data-'confirmedStart'-'coach' WHERE owner='0193a1b2-0000-7000-8000-00000000000a' AND entity='participation' AND deleted_at IS NULL" >/dev/null
+          legacy_shape_digest(){ psql -Atc "SELECT md5(string_agg(seq::text||':'||version||':'||updated_at||':'||data::text,',' ORDER BY id)) FROM sync_row WHERE owner='0193a1b2-0000-7000-8000-00000000000a' AND entity='participation'"; }
+          legacy_digest="$(legacy_shape_digest)"; [[ "$legacy_digest" =~ ^[0-9a-f]{32}$ ]]
+          browser assert-no-write
+          test "$(psql -Atc "SELECT count(*) FROM assistant_grant WHERE enabled AND schedule_read AND NOT schedule_move_write AND NOT diary_read AND NOT diary_create")" = 1
+          browser review
+          run_test 5554 reportBinding
+          run_test 5556 reportBinding
+          browser approve
+          run_test 5554 bind
+          run_test 5556 bind
+          for i in {1..45}; do [[ -f "$RUNNER_TEMP/assistant-multi-params" ]] && break; sleep 1; done
+          test -f "$RUNNER_TEMP/assistant-multi-params" || { tail -40 "$RUNNER_TEMP/runtime-fixture.log"; exit 1; }
+          move_target="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["moveNew"])' "$RUNNER_TEMP/assistant-multi-params")"
+          move_old="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["moveOld"])' "$RUNNER_TEMP/assistant-multi-params")"
+          browser prepare
+          # Real owner had a previously bound session and long delay since binding readiness.
+          psql -v ON_ERROR_STOP=1 -c "UPDATE assistant_enrollment_request SET reported_at=now()-interval '30 minutes' WHERE bound_at IS NOT NULL" >/dev/null
+          export ANDROID_SERIAL=emulator-5554
+          adb shell am start -n com.akenory.personalka/com.akenory.personalka.android.MainActivity
+          cat > "$RUNNER_TEMP/tap-label.py" <<'PY'
+          import sys,re,xml.etree.ElementTree as ET
+          root=ET.parse(sys.argv[1]).getroot();label=sys.argv[2]
+          for node in root.iter('node'):
+              if any(label==part.strip() for raw in (node.get('text',''),node.get('content-desc','')) for part in re.split(r'[\n,;]+',raw)) or any(raw.startswith(label+' ') for raw in (node.get('text',''),node.get('content-desc',''))):
+                  numbers=list(map(int,re.findall(r'\d+',node.get('bounds',''))))
+                  if len(numbers)==4 and numbers[2]>numbers[0] and numbers[3]>numbers[1]:
+                      print((numbers[0]+numbers[2])//2,(numbers[1]+numbers[3])//2);sys.exit(0)
+          sys.exit(1)
+          PY
+          dump_ui(){
+            rm -f "$RUNNER_TEMP/assistant-ui.xml"
+            adb shell rm -f /sdcard/assistant-ui.xml
+            adb shell uiautomator dump /sdcard/assistant-ui.xml >/dev/null 2>&1 || return 1
+            adb pull /sdcard/assistant-ui.xml "$RUNNER_TEMP/assistant-ui.xml" >/dev/null 2>&1
+          }
+          tap_label(){
+            local label="$1" scroll="$2" coords
+            for i in {1..15}; do
+              dump_ui || { sleep 1; continue; }
+              if coords=$(python3 "$RUNNER_TEMP/tap-label.py" "$RUNNER_TEMP/assistant-ui.xml" "$label" 2>/dev/null); then
+                adb shell input tap $coords
+                return 0
+              fi
+              if [[ "$scroll" == yes ]]; then
+                read -r width height < <(adb shell wm size | tail -1 | sed -E 's/.* ([0-9]+)x([0-9]+).*/\1 \2/' | tr -d '\r')
+                adb shell input swipe $((width/2)) $((height*75/100)) $((width/2)) $((height*25/100)) 350
+              fi
+              sleep 1
+            done
+            echo "BLOCKED: actual UI label not found: $label"; return 1
+          }
+          tap_label 'Ещё' no
+          tap_label 'Аккаунт' yes
+          # Disposable fixture only: identical row revision/seq, conflicting payload in one server row.
+          psql -v ON_ERROR_STOP=1 -c "CREATE TABLE synthetic_restore_training AS SELECT id,data FROM sync_row WHERE owner='0193a1b2-0000-7000-8000-00000000000a' AND entity='training' LIMIT 1; UPDATE sync_row s SET data=jsonb_set(s.data,'{plan}',to_jsonb('Synthetic mismatch'::text)) FROM synthetic_restore_training r WHERE s.owner='0193a1b2-0000-7000-8000-00000000000a' AND s.entity='training' AND s.id=r.id" >/dev/null
+          tap_label 'Подготовить базу этого устройства' yes
+          found=0
+          for i in {1..30}; do
+            if dump_ui && grep -q 'LOCAL_VALUES' "$RUNNER_TEMP/assistant-ui.xml"; then found=1; break; fi
+            sleep 1
+          done
+          test "$found" = 1 || { echo 'FAIL: explicit local values diagnosis not visible'; exit 1; }
+          test "$(psql -Atc 'SELECT count(*) FROM owner_protected_device_ready_proof')" = 0
+          test "$(psql -Atc 'SELECT count(*) FROM owner_sync_fence')" = 0
+          psql -v ON_ERROR_STOP=1 -c "UPDATE sync_row s SET data=r.data FROM synthetic_restore_training r WHERE s.owner='0193a1b2-0000-7000-8000-00000000000a' AND s.entity='training' AND s.id=r.id; DROP TABLE synthetic_restore_training" >/dev/null
+          echo 'PASS: actual UI clearly reported LOCAL_VALUES; no report or fence; fixture restored'
+          tap_label 'Подготовить базу этого устройства' yes
+          for i in {1..90}; do
+            [[ "$(psql -Atc "SELECT count(*) FROM owner_protected_device_ready_proof")" == 1 ]] && break
+            sleep 1
+          done
+          if [[ "$(psql -Atc "SELECT count(*) FROM owner_protected_device_ready_proof")" != 1 ]]; then
+            dump_ui || true
+            if [[ -f "$RUNNER_TEMP/assistant-ui.xml" ]]; then
+              python3 - "$RUNNER_TEMP/assistant-ui.xml" <<'PY'
+          import sys,xml.etree.ElementTree as ET
+          for n in ET.parse(sys.argv[1]).getroot().iter('node'):
+              t=n.get('text') or n.get('content-desc')
+              if t: print("FIXTURE_UI_LABEL:",t[:100])
+          PY
+            fi
+            echo 'FAIL: diagnostic UI did not send baseline report; testing direct path to isolate UI'
+            run_test 5554 prepareCohort || true
+            exit 1
+          fi
+          echo 'PASS: actual diagnostic UI click with stale binding readiness and cached historical data produced first server baseline report'
+          run_test 5556 prepareCohort
+          test "$(legacy_shape_digest)" = "$legacy_digest"
+          test "$(psql -Atc 'SELECT count(*) FROM owner_protected_device_ready_proof')" = 2
+          browser activate
+          test "$(psql -Atc "SELECT count(*) FROM owner_protected_cohort_proof WHERE state='ACTIVE'")" = 1
+          test "$(psql -Atc "SELECT count(*) FROM assistant_grant WHERE schedule_move_write OR diary_read OR diary_create")" = 0
+          echo 'PASS: owner admin exact confirmation appears and synthetic cohort activates only after both reports; all write scopes off; raw legacy digest unchanged'
