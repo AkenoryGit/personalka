@@ -101,6 +101,11 @@ data class AssistantBaselineSnapshot(val deviceId:String,val epoch:String,val cu
 
 /** No record identifiers, values, secrets or exception strings are exposed by this diagnostic. */
 enum class AssistantBaselineFailure { LOCAL_MODE, CONNECTION, PENDING, CREDENTIAL, SYNC, WIRE_SHAPE, LIMIT, CURSOR, LOCAL_MISSING, LOCAL_SHAPE, LOCAL_VALUES, LOCAL_SHADOW, INTERNAL }
+enum class AssistantBaselineUiStage { PREPARING, REPORTING, CONFIRMED, BLOCKED, REPORT_FAILED, STATUS_UNCONFIRMED, INTERRUPTED, INTERNAL }
+/** Retained in the current repository across screen reopen/recomposition, no record content or secrets. */
+data class AssistantBaselineUiFeedback(val epoch:String,val stage:AssistantBaselineUiStage,val failure:AssistantBaselineFailure?=null){
+    val running:Boolean get()=stage==AssistantBaselineUiStage.PREPARING||stage==AssistantBaselineUiStage.REPORTING
+}
 sealed interface AssistantBaselinePreparation {
     data class Ready(val snapshot:AssistantBaselineSnapshot):AssistantBaselinePreparation
     data class Blocked(val failure:AssistantBaselineFailure):AssistantBaselinePreparation
@@ -140,6 +145,23 @@ class SyncRepository(
     suspend fun pendingNow(): Int = db.syncDao().pending()
 
     private val busy = Mutex()
+    private val _baselineFeedback=MutableStateFlow<AssistantBaselineUiFeedback?>(null)
+    val baselineFeedback:StateFlow<AssistantBaselineUiFeedback?> = _baselineFeedback.asStateFlow()
+    /** Single screen operation across navigation. Epoch-specific messages are never rendered for another cohort. */
+    fun beginBaselineFeedback(epoch:String):Boolean{
+        while(true){
+            val old=_baselineFeedback.value
+            if(old?.running==true)return false
+            if(_baselineFeedback.compareAndSet(old,AssistantBaselineUiFeedback(epoch,AssistantBaselineUiStage.PREPARING)))return true
+        }
+    }
+    fun updateBaselineFeedback(epoch:String,stage:AssistantBaselineUiStage,failure:AssistantBaselineFailure?=null){
+        while(true){
+            val old=_baselineFeedback.value
+            if(old?.epoch!=epoch)return
+            if(_baselineFeedback.compareAndSet(old,AssistantBaselineUiFeedback(epoch,stage,failure)))return
+        }
+    }
 
     /** Readiness evidence only, not a fence: actual activation must recheck pending and all other installations. */
     suspend fun assistantReadiness():AssistantSyncSnapshot?=busy.withLock{
