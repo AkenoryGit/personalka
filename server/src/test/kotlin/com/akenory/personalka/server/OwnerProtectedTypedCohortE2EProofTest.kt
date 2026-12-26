@@ -118,6 +118,7 @@ class OwnerProtectedTypedCohortE2EProofTest{
             val foreign="0193a1b2-0000-7000-8000-00000000000b"
             val foreignToken=database.tx{c->
                 c.update("INSERT INTO coach (id,email,display_name,password_hash,email_confirmed_at) VALUES (?,?,?,'fixture',now())",foreign,"b@example.test","Fixture B")
+                c.update("INSERT INTO coach_feature (coach_id,feature) VALUES (?,'server_copy') ON CONFLICT DO NOTHING",foreign)
                 c.update("""INSERT INTO sync_row(owner,entity,id,version,updated_at,deleted_at,device_id,data,seq,coach_id)
                     SELECT ?,entity,id,version,updated_at,deleted_at,'fixture-B',data||jsonb_build_object('coachId',?::text),nextval('sync_seq'),?
                     FROM sync_row WHERE owner=? AND entity='participation' LIMIT 1""",foreign,foreign,foreign,owner)
