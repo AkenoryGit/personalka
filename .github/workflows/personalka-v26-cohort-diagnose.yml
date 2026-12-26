@@ -1,0 +1,305 @@
+# One-time read-only enabled owner pilot check; must remain off main and release branches.
+name: Персоналка — V26 owner cohort readiness diagnosis
+on:
+  push:
+    branches: ['ops/diagnose-owner-cohort-763-20261226']
+    paths: ['.github/workflows/personalka-v26-cohort-diagnose.yml']
+permissions:
+  contents: read
+
+jobs:
+  status:
+    if: github.ref == 'refs/heads/ops/diagnose-owner-cohort-763-20261226'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - name: Независимая проверка без запроса кода
+        env:
+          HOST: ${{ secrets.PERSONALKA_SERVER }}
+          SSH_KEY: ${{ secrets.PERSONALKA_SSH_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$HOST" || -z "$SSH_KEY" ]]; then echo "FAIL: deployment access unavailable"; exit 1; fi
+          HOST=$(printf '%s' "$HOST" | tr -d '[:space:]')
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          [[ "$(gh release view server-build --json targetCommitish --jq .targetCommitish)" == 98b77319b45225c05db8cc2c0f6bd87a3e7fa51f ]] || { echo 'FAIL: server release target mismatch'; exit 1; }
+          gh release download server-build --pattern personalka-server.jar.sha256 --dir "$tmp"
+          grep -Eq '^[0-9a-f]{64}  personalka-server\.jar$' "$tmp/personalka-server.jar.sha256" || { echo 'FAIL: invalid server checksum'; exit 1; }
+          expected_jar=$(cut -d' ' -f1 "$tmp/personalka-server.jar.sha256")
+          (umask 077; printf '%s\n' "$SSH_KEY" | tr -d '\r' > "$tmp/deploy")
+          cat > "$tmp/postflight.sh" <<'REMOTE'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          fail() { printf 'FAIL: %s\n' "$1"; exit 1; }
+          current=$(readlink -f /opt/trener/current) || fail 'cannot resolve current release'
+          [[ "$current" == /opt/trener/releases/763 ]] || fail 'current release is not expected 763'
+          new_jar=/opt/trener/releases/763/personalka-server.jar
+          [[ -f "$new_jar" && -r "$new_jar" && -s "$new_jar" && ! -L "$new_jar" && ! -e /opt/trener/releases/763/failed ]] || fail 'new jar 763 missing or failed'
+          python3 -I - "$new_jar" <<'PYNEW' || fail 'new jar manifest mismatch'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              lines = z.read("META-INF/MANIFEST.MF").decode("utf-8").splitlines()
+          if "Implementation-Version: 0.1.763" not in lines:
+              sys.exit(1)
+          PYNEW
+          [[ "$1" =~ ^[0-9a-f]{64}$ && "$(sha256sum "$new_jar" | cut -d' ' -f1)" == "$1" ]] || fail 'actual deployed jar checksum differs from server release'
+          echo 'OK: current release 763; new manifest and server-build checksum match'
+          jar=/opt/trener/releases/727/personalka-server.jar
+          [[ -f "$jar" && -r "$jar" && -s "$jar" && ! -L "$jar" && ! -e /opt/trener/releases/727/failed ]] || fail 'expected rollback jar 727 missing or failed'
+          python3 -I - "$jar" <<'PY' || fail 'rollback jar manifest mismatch'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              lines = z.read("META-INF/MANIFEST.MF").decode("utf-8").splitlines()
+          if "Implementation-Version: 0.1.727" not in lines:
+              sys.exit(1)
+          PY
+          [[ -x /opt/trener/bin/server.sh ]] || fail 'rollback script unavailable'
+          printf 'OK: retained rollback jar 727 manifest matches; size=%s bytes\n' "$(stat -c '%s' "$jar")"
+          systemctl is-active --quiet postgresql || fail 'PostgreSQL service inactive'
+          systemctl is-active --quiet trener || fail 'Personalka service inactive'
+          health=$(curl -fsS --max-time 8 http://127.0.0.1:8090/health 2>/dev/null) || fail 'internal health failed'
+          grep -qx 'ok' <<<"$health" && grep -qx 'версия 0.1.763' <<<"$health" && grep -qx 'схема 26' <<<"$health" || fail 'internal health version/schema mismatch'
+          echo 'OK: PostgreSQL active, Personalka active, health 0.1.763 schema 26'
+          planovo=$(curl -fsS --max-time 8 -o /dev/null -w '%{http_code}' https://planovo-app.ru/health 2>/dev/null) || fail 'Planovo external health failed'
+          [[ "$planovo" == 200 ]] || fail 'Planovo external health is not 200'
+          echo 'OK: Planovo external health 200'
+          external=$(curl -fsS --max-time 8 https://trener.planovo-app.ru/health 2>/dev/null) || fail 'Personalka external health failed'
+          grep -qx 'ok' <<<"$external" && grep -qx 'версия 0.1.763' <<<"$external" && grep -qx 'схема 26' <<<"$external" || fail 'Personalka external health version/schema mismatch'
+          echo 'OK: Personalka external health 0.1.763 schema 26'
+          rollback_target=$(ls -1 /opt/trener/releases | sort -n | awk -v now=763 '$1 < now' | while read -r n; do
+            [ -f "/opt/trener/releases/$n/failed" ] || echo "$n"
+          done | tail -1)
+          [[ "$rollback_target" == 727 ]] || fail 'nearest eligible rollback is not 727; use exact rollback target'
+          echo 'OK: manual rollback workflow would select 727'
+          systemctl is-active --quiet trener-backup.timer || fail 'backup timer inactive'
+          systemctl is-enabled --quiet trener-backup.timer || fail 'backup timer disabled'
+          status_file=/var/lib/trener/backup-status
+          [[ -f "$status_file" && -r "$status_file" && -s "$status_file" ]] || fail 'backup status missing'
+          IFS=$'\t' read -r stamp status detail < "$status_file" || fail 'backup status malformed'
+          [[ "$status" == ok ]] || fail 'latest backup status not ok'
+          finished=$(date -d "$stamp" +%s 2>/dev/null) || fail 'backup status timestamp invalid'
+          now=$(date +%s)
+          delta=$((now-finished))
+          [[ "$delta" -ge -300 && "$delta" -le 129600 ]] || fail 'backup timestamp stale or in future'
+          if [[ "$detail" =~ (trener-[0-9]{8}-[0-9]{4}\.dump\.age),[[:space:]]+([0-9]+)[[:space:]]+байт ]]; then
+            sealed_name=${BASH_REMATCH[1]}
+            recorded_size=${BASH_REMATCH[2]}
+          else
+            fail 'backup artifact metadata missing from status'
+          fi
+          sealed="/var/backups/trener/$sealed_name"
+          [[ -f "$sealed" && -s "$sealed" && ! -L "$sealed" ]] || fail 'encrypted backup artifact missing'
+          actual_size=$(stat -c '%s' "$sealed")
+          modified=$(stat -c '%Y' "$sealed")
+          [[ "$actual_size" == "$recorded_size" && "$actual_size" -gt 0 ]] || fail 'encrypted backup size mismatch'
+          [[ "$modified" -le "$((finished+300))" && "$((now-modified))" -le 129600 && "$((now-modified))" -ge -300 ]] || fail 'encrypted backup timestamp stale or inconsistent'
+          printf 'OK: latest encrypted backup %s; status ok; file %s; %s bytes; modified %s; timer active\n' "$(date -u -d "@$finished" -Iseconds)" "$sealed_name" "$actual_size" "$(date -u -d "@$modified" -Iseconds)"
+          
+          # Independently verify the running process and exact owner, with no schedule access.
+          envfile=/etc/trener/trener.env
+          backupdir=/etc/trener/assistant-rollback-647
+          [[ ! -L "$envfile" && "$(stat -c '%U:%G:%a' "$envfile")" == root:trener:640 ]] || fail 'unexpected service environment mode'
+          [[ -d "$backupdir" && ! -L "$backupdir" && "$(stat -c '%U:%G:%a' "$backupdir")" == root:root:700 ]] || fail 'rollback directory unavailable'
+          [[ -f "$backupdir/trener.env" && ! -L "$backupdir/trener.env" && "$(stat -c '%U:%G:%a' "$backupdir/trener.env")" == root:root:600 ]] || fail 'rollback file unavailable'
+          pid=$(systemctl show trener -p MainPID --value) || fail 'cannot inspect process'
+          [[ "$pid" =~ ^[1-9][0-9]*$ && -r "/proc/$pid/environ" ]] || fail 'process unavailable'
+          binding='c4ee2247084a8ab65107c49ba473ccda075d3bcaa02132d289aa3c971ba0e576'
+          coach_id=$(python3 -I - "$pid" "$binding" <<'PYOWNER'
+          import hashlib, hmac, json, os, re, subprocess, sys, uuid
+          try:
+              with open("/proc/" + sys.argv[1] + "/environ", "rb") as stream:
+                  entries = stream.read().split(b"\0")
+              values = [entry.split(b"=", 1)[1] for entry in entries if entry.startswith(b"TRENER_ADMIN_EMAIL=")]
+              if len(values) != 1:
+                  raise RuntimeError("configuration unavailable")
+              tokens = [s.strip().lower() for s in re.split(r"[, ]", values[0].decode("utf-8").strip()) if s.strip()]
+              if len(tokens) != 1 or len(tokens[0]) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", tokens[0]):
+                  raise RuntimeError("owner selector is ambiguous")
+              email = tokens[0]
+              sql = r"""
+          \getenv owner_email OWNER_EMAIL
+          BEGIN READ ONLY;
+          SELECT json_build_object(
+            'email', c.email, 'id', c.id,
+            'confirmed', c.email_confirmed_at IS NOT NULL,
+            'active', c.status = 'ACTIVE',
+            'copy', (c.features_set IS DISTINCT FROM TRUE) OR EXISTS (
+                SELECT 1 FROM coach_feature f
+                 WHERE f.coach_id = c.id AND f.feature IN ('server_copy','cabinets')
+                   AND (f.until IS NULL OR f.until >= (now() AT TIME ZONE 'Asia/Yekaterinburg')::date)
+            )
+          ) FROM coach c WHERE c.email = :'owner_email';
+          ROLLBACK;
+          """
+              env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8", "OWNER_EMAIL": email}
+              result = subprocess.run(
+                  ["runuser", "-u", "postgres", "--preserve-environment", "--", "psql", "-X", "-qAt",
+                   "-v", "ON_ERROR_STOP=1", "-d", "trener"],
+                  input=sql, encoding="utf-8", env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                  check=True, timeout=15,
+              )
+              rows = [line for line in result.stdout.splitlines() if line.strip()]
+              if len(rows) == 1:
+                  record = json.loads(rows[0])
+                  if record.get("email") != email or any(type(record.get(k)) is not bool for k in ("confirmed", "active", "copy")):
+                      raise RuntimeError("invalid result")
+                  # Encrypt even the comparison digest so it cannot be tested against likely email addresses publicly.
+                  coach_id = str(uuid.UUID(record["id"]))
+                  with open("/etc/trener/db-password", "rb") as key_file:
+                      key = key_file.read().strip()
+                  if len(key) < 32:
+                      raise RuntimeError("identity binding unavailable")
+                  binding = hmac.new(key, ("assistant-otp-owner-v1\0" + email + "\0" + coach_id).encode(), hashlib.sha256).hexdigest()
+                  if not (record["confirmed"] and record["active"] and record["copy"] and hmac.compare_digest(binding, sys.argv[2])):
+                      raise RuntimeError("owner identity or eligibility changed")
+                  env_values = dict(entry.split(b"=", 1) for entry in entries if b"=" in entry)
+                  if any(not env_values.get(x) for x in (b"TRENER_SMTP_HOST",b"TRENER_SMTP_USER",b"TRENER_SMTP_PASSWORD",b"TRENER_MAIL_FROM")):
+                      raise RuntimeError("mail unavailable")
+              else:
+                  raise RuntimeError("owner result not unique")
+              print(coach_id, end="")
+          except Exception:
+              print("Owner verification unavailable or not unique", file=sys.stderr)
+              sys.exit(1)
+          PYOWNER
+          ) || fail 'owner binding, eligibility or SMTP configuration unavailable'
+          [[ "$coach_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail 'invalid owner identity'
+          python3 -I - "$pid" "$coach_id" "$envfile" "$backupdir/trener.env" <<'PYFLAGS' || fail 'process or environment config mismatch'
+          import sys
+          entries = open("/proc/"+sys.argv[1]+"/environ","rb").read().split(b"\0")
+          flags = [x for x in entries if x.startswith(b"TRENER_ASSISTANT_")]
+          expected = [b"TRENER_ASSISTANT_ENABLED=true", b"TRENER_ASSISTANT_MODE=durable_otp", b"TRENER_ASSISTANT_COACH_ID="+sys.argv[2].encode(), b"TRENER_ASSISTANT_WRITE_PROFILE=enrollment"]
+          assert sorted(flags) == sorted(expected)
+          original = open(sys.argv[4],"rb").read()
+          assert b"TRENER_ASSISTANT_" not in original
+          new = open(sys.argv[3],"rb").read()
+          suffix = b'\nTRENER_ASSISTANT_ENABLED="true"\nTRENER_ASSISTANT_MODE="durable_otp"\nTRENER_ASSISTANT_COACH_ID="'+sys.argv[2].encode()+b'"\n'
+          assert new == original + suffix + b'TRENER_ASSISTANT_WRITE_PROFILE="enrollment"\n'
+          PYFLAGS
+          activation_copy=/etc/trener/assistant-enrollment-rollback-727
+          [[ -d "$activation_copy" && ! -L "$activation_copy" && "$(stat -c '%U:%G:%a' "$activation_copy")" == root:root:700 ]] || fail 'activation rollback directory unavailable'
+          [[ -f "$activation_copy/trener.env" && ! -L "$activation_copy/trener.env" && "$(stat -c '%U:%G:%a' "$activation_copy/trener.env")" == root:root:600 ]] || fail 'activation rollback file unavailable'
+          python3 -I - "$envfile" "$activation_copy/trener.env" <<'PYROLLBACK' || fail 'environment changed beyond authorized one flag'
+          import sys
+          assert open(sys.argv[1],"rb").read()==open(sys.argv[2],"rb").read()+b'TRENER_ASSISTANT_WRITE_PROFILE="enrollment"\n'
+          PYROLLBACK
+          exact_env_copy=0
+          while IFS= read -r -d '' d; do
+            [[ ! -L "$d" && "$(stat -c '%U:%G:%a' "$d")" == root:root:700 ]] || fail 'unsafe setup rollback directory'
+            [[ -f "$d/trener.env" && ! -L "$d/trener.env" && "$(stat -c '%U:%G:%a' "$d/trener.env")" == root:root:600 ]] || fail 'unsafe setup rollback file'
+            if cmp -s "$d/trener.env" "$activation_copy/trener.env"; then exact_env_copy=$((exact_env_copy+1)); fi
+          done < <(find /etc/trener -mindepth 1 -maxdepth 1 -type d -name 'setup-env-before.*' -print0)
+          [[ "$exact_env_copy" -ge 1 ]] || fail 'exact original durable-read environment rollback copy absent'
+          echo 'OK: exact original environment preserved; root-only setup rollback copy verified'
+          unit=$(systemctl cat trener) || fail 'cannot inspect service unit'
+          [[ "$unit" != *TRENER_ASSISTANT_* ]] || fail 'unexpected assistant variable in unit'
+          files=$(systemctl show trener -p EnvironmentFiles --value) || fail 'cannot inspect environment file list'
+          case "$files" in '/etc/trener/trener.env'|'/etc/trener/trener.env (ignore_errors=no)') ;; *) fail 'unexpected environment file list';; esac
+          body=$(curl -fsS --max-time 8 http://127.0.0.1:8090/assistant 2>/dev/null) || fail 'internal OTP login page unavailable'
+          [[ "$body" == *'/assistant/otp/send'* && "$body" != *'/assistant/login'* ]] || fail 'internal page not OTP login'
+          body=$(curl -fsS --max-time 8 https://trener.planovo-app.ru/assistant 2>/dev/null) || fail 'external OTP login page unavailable'
+          [[ "$body" == *'/assistant/otp/send'* && "$body" != *'/assistant/login'* ]] || fail 'external page not OTP login'
+          headers=$(curl -fsS --max-time 8 -D - -o /dev/null https://trener.planovo-app.ru/assistant 2>/dev/null) || fail 'OTP headers unavailable'
+          cookie=$(grep -i '^set-cookie: assistant_preauth=' <<<"$headers") || fail 'OTP cookie unavailable'
+          [[ "$cookie" == *Secure* && "$cookie" == *HttpOnly* && "$cookie" == *SameSite=Strict* ]] || fail 'OTP cookie protections missing'
+          [[ "$body" == *'30 дней'* ]] || fail 'durable browser login explanation unavailable'
+          admin_page=$(curl -fsS --max-time 8 https://trener.planovo-app.ru/admin 2>/dev/null) || fail 'anonymous admin login unavailable'
+          [[ "$admin_page" == *'/admin/login'* && "$admin_page" != *'Доступ ассистента'* ]] || fail 'unexpected anonymous admin state'
+          echo 'OK: durable login and existing protected admin login available; no admin credentials used'
+          # Exact owner grant booleans only; no schedule or private records.
+          grant_check=$(runuser -u postgres -- psql -X -qAt -v ON_ERROR_STOP=1 -d trener -v owner_id="$coach_id" <<'SQL' 2>/dev/null
+          BEGIN READ ONLY;
+          SELECT CASE WHEN count(*)=1 AND bool_and(enabled AND schedule_read) THEN 'ok' ELSE 'bad' END FROM assistant_grant WHERE coach_id=:'owner_id';
+          ROLLBACK;
+          SQL
+          ) || fail 'cannot verify current read grant'
+          [[ "$grant_check" == ok ]] || fail 'existing owner read grant not enabled'
+          echo 'OK: exact owner durable read grant enabled; enrollment-only profile; key and scopes absent'
+          roster=$(runuser -u postgres -- psql -X -qAt -v ON_ERROR_STOP=1 -d trener -v owner_id="$coach_id" <<'SQL' 2>/dev/null
+          BEGIN READ ONLY;
+          SELECT concat_ws(',',count(*) FILTER(WHERE expires_at>now()),count(*) FILTER(WHERE expires_at>now() AND last_used_at>now()-interval '24 hours'),count(*) FILTER(WHERE expires_at>now() AND last_used_at>now()-interval '7 days')) FROM coach_session WHERE coach_id=:'owner_id';
+          ROLLBACK;
+          SQL
+          ) || fail 'cannot verify exact owner session inventory'
+          [[ "$roster" =~ ^[0-9]+,[0-9]+,[0-9]+$ ]] || fail 'invalid owner session count'
+          echo "OWNER_SESSION_COUNTS active,24h,7d=$roster"
+          for route in /assistant/move-write-proof /assistant/diary-proof; do
+            [[ "$(curl -sS --max-time 8 -o /dev/null -w '%{http_code}' "https://trener.planovo-app.ru$route" 2>/dev/null)" == 404 ]] || fail 'new route unexpectedly available'
+          done
+          [[ "$(curl -sS --max-time 8 -o /dev/null -w '%{http_code}' https://trener.planovo-app.ru/api/v1/assistant-enrollment-proof)" == 401 ]] || fail 'anonymous enrollment is not rejected'
+          [[ "$(curl -sS --max-time 8 -X POST -o /dev/null -w '%{http_code}' https://trener.planovo-app.ru/api/v1/assistant-enrollment-proof/worker)" == 404 ]] || fail 'worker route exposed'
+          echo 'OK: enrollment route authentication required; typed routes and worker absent'
+          projection_backup=/var/backups/trener/pre-legacy-projection-727-20261226
+          [[ -d "$projection_backup" && ! -L "$projection_backup" && "$(stat -c '%U:%a' "$projection_backup")" == root:700 ]] || fail 'pre-projection backup unavailable'
+          [[ -f "$projection_backup/rollback-727-sha256" && "$(stat -c '%U:%a' "$projection_backup/rollback-727-sha256")" == root:600 ]] || fail 'prior guard checksum unavailable'
+          old_sha=$(cat "$projection_backup/rollback-727-sha256")
+          [[ "$old_sha" =~ ^[0-9a-f]{64}$ && "$(sha256sum "$jar" | cut -d' ' -f1)" == "$old_sha" ]] || fail 'actual retained 727 guard checksum mismatch'
+          echo 'OK: exact prior 727 guard retained; scoped profile rollback restores environment on same 763 binary'
+          artifact=/var/backups/trener/pre-release-v26-647-20261226/trener-20261226-0726.dump.age
+          [[ -f "$artifact" && ! -L "$artifact" && "$(stat -c '%U:%a:%s' "$artifact")" == root:600:775059 ]] || fail 'fresh backup artifact changed'
+          IFS=$'\t' read -r extra_stamp extra_status extra_detail < /var/backups/trener/pre-release-v26-647-20261226/status/backup-status || fail 'isolated status missing'
+          [[ "$extra_status" == ok && "$extra_detail" == *trener-20261226-0726.dump.age* && "$extra_detail" == *775059* ]] || fail 'isolated backup status mismatch'
+          extra_finished=$(date -d "$extra_stamp" +%s 2>/dev/null) || fail 'backup timestamp invalid'
+          [[ "$((now-extra_finished))" -ge 0 ]] || fail 'isolated backup no longer fresh'
+          counts=$(runuser -u postgres -- psql -X -qAt -v ON_ERROR_STOP=1 -d trener <<'SQL' 2>/dev/null
+          BEGIN READ ONLY;
+          SELECT concat_ws(',', (SELECT count(*) FROM assistant_move_intent),(SELECT count(*) FROM owner_sync_fence),(SELECT count(*) FROM owner_sync_cas_receipt),(SELECT count(*) FROM owner_sync_reserved_row),(SELECT count(*) FROM assistant_move_write_intent),(SELECT count(*) FROM assistant_diary_wire_proof_intent),(SELECT count(*) FROM assistant_enrollment_request),(SELECT count(*) FROM assistant_installation_proof),(SELECT count(*) FROM assistant_execution_epoch_proof),(SELECT count(*) FROM assistant_execution_lease_proof),(SELECT count(*) FROM owner_protected_row_proof),(SELECT count(*) FROM owner_protected_ordinary_receipt_proof),(SELECT count(*) FROM owner_protected_cohort_proof),(SELECT count(*) FROM owner_protected_device_ready_proof),(SELECT count(*) FROM assistant_grant WHERE schedule_move_write OR diary_read OR diary_create));
+          ROLLBACK;
+          SQL
+          ) || fail 'cannot verify all new protection tables and scopes'
+          [[ "$counts" =~ ^0,[01],0,0,0,0,1,1,1,0,0,0,1,[01],0$ ]] || fail 'unexpected protected evidence or write scope; DO NOT rollback to 647'
+          echo "PROTECTION_COUNTS=$counts"
+          # Owner-only exact binding proof and readiness. No identifiers, credential hashes or records in logs.
+          bound=$(runuser -u postgres -- psql -X -qAt -v ON_ERROR_STOP=1 -d trener -v owner_id="$coach_id" <<'SQL' 2>/dev/null
+          BEGIN READ ONLY;
+          SELECT concat_ws(',',count(*),count(*) FILTER(WHERE r.reviewed_at IS NOT NULL AND r.bound_at IS NOT NULL AND i.capability='protected_v1' AND NOT i.revoked AND i.device_id=r.device_id AND i.secret_hash=r.credential_hash),count(*) FILTER(WHERE r.reported_at>now()-interval '5 minutes' AND r.reported_cursor=GREATEST((SELECT COALESCE(max(seq),0) FROM sync_row WHERE owner IN (:'owner_id','')),(SELECT COALESCE((SELECT value FROM server_info WHERE key='sync_purged_seq'),'0')::bigint)))) FROM assistant_enrollment_request r JOIN coach_session s ON s.id=r.session_id AND s.coach_id=r.coach_id JOIN assistant_installation_proof i ON i.coach_id=r.coach_id AND i.session_id=r.session_id AND i.installation_id=r.installation_id AND i.request_id=r.request_id WHERE r.coach_id=:'owner_id' AND s.expires_at>now();
+          ROLLBACK;
+          SQL
+          ) || fail 'owner binding query failed'
+          [[ "$bound" =~ ^1,1,[01]$ ]] || fail 'expected exactly one matching, reviewed, approved, bound current own installation'
+          echo "OWNER_BINDING_COUNTS matched,bound,fresh=$bound"
+          state=$(runuser -u postgres -- psql -X -qAt -v ON_ERROR_STOP=1 -d trener -v owner_id="$coach_id" <<'SQL' 2>/dev/null
+          BEGIN READ ONLY;
+          SELECT concat_ws(',',c.state,(SELECT count(*) FROM coach_session WHERE coach_id=c.coach_id AND expires_at>now()),(SELECT count(*) FROM assistant_installation_proof WHERE coach_id=c.coach_id AND NOT revoked),(SELECT count(*) FROM owner_protected_device_ready_proof WHERE coach_id=c.coach_id AND epoch=c.epoch),(SELECT count(*) FROM owner_sync_fence WHERE coach_id=c.coach_id AND epoch=c.epoch)) FROM owner_protected_cohort_proof c WHERE c.coach_id=:'owner_id';
+          ROLLBACK;
+          SQL
+          ) || fail 'owner state query failed'
+          [[ "$state" =~ ^(PREPARING|ACTIVE|PAUSED),1,1,[01],[01]$ ]] || fail 'unexpected owner roster state'
+          echo "OWNER_COHORT_STATE=$state"
+          metadata=$(runuser -u postgres -- psql -X -qAt -v ON_ERROR_STOP=1 -d trener -v owner_id="$coach_id" <<'SQL' 2>/dev/null
+          BEGIN READ ONLY;
+          SELECT concat_ws(',', 'READY_COLUMNS',column_name,data_type) FROM information_schema.columns WHERE table_name='owner_protected_device_ready_proof' ORDER BY ordinal_position;
+          ROLLBACK;
+          SQL
+          ) || fail 'metadata query failed'
+          while IFS= read -r line; do [[ "$line" =~ ^READY_COLUMNS,[a-z_]+,[a-zA-Z0-9\ \(\)]+$ ]] || fail 'metadata format'; echo "$line"; done <<<"$metadata"
+          journalctl -u trener --since '30 minutes ago' --no-pager -o cat | python3 -I -c 'import sys,re,collections; s=collections.Counter(); pattern=re.compile(r"\b(\d{3})\s+[A-Za-z ]*:\s+POST\s+/api/v1/assistant-enrollment-proof/cohort/(status|report)\s*$"); pattern2=re.compile(r"\b(\d{3}):\s+POST\s+/api/v1/assistant-enrollment-proof/cohort/(status|report)\s*$"); [(s.update([(m.group(2),m.group(1))]) if m else None) for line in sys.stdin for m in [pattern.search(line) or pattern2.search(line)]]; print("COHORT_HTTP_AGGREGATE="+",".join(k[0]+":"+k[1]+":"+str(v) for k,v in sorted(s.items())))' || fail 'cohort status aggregate unavailable'
+          enroll_backup=/var/backups/trener/pre-enrollment-v26-727-20261226
+          [[ -d "$enroll_backup" && ! -L "$enroll_backup" && "$(stat -c '%U:%a' "$enroll_backup")" == root:700 ]] || fail 'pre-enrollment backup directory unavailable'
+          IFS=$'\t' read -r stamp status detail < "$enroll_backup/status/backup-status" || fail 'pre-enrollment backup status missing'
+          [[ "$status" == ok && "$detail" =~ (trener-[0-9]{8}-[0-9]{4}\.dump\.age),[[:space:]]+([0-9]+)[[:space:]]+байт ]] || fail 'pre-enrollment backup status invalid'
+          filename=${BASH_REMATCH[1]}
+          bytes=${BASH_REMATCH[2]}
+          sealed="$enroll_backup/$filename"
+          fresh=$(date -d "$stamp" +%s) || fail 'pre-enrollment backup time invalid'
+          [[ "$((now-fresh))" -ge 0 && -f "$sealed" && ! -L "$sealed" && "$(stat -c '%U:%a:%s' "$sealed")" == "root:600:$bytes" ]] || fail 'pre-enrollment backup stale or changed'
+          echo 'PASS: read-only readiness diagnosis; prior durable read on, all write scopes off; no worker.'
+          REMOTE
+          bash -n "$tmp/postflight.sh"
+          chmod 600 "$tmp/deploy"
+          if ! ssh -i "$tmp/deploy" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$tmp/known_hosts" -o ConnectTimeout=20 -o LogLevel=ERROR "root@$HOST" "bash -s -- $expected_jar" < "$tmp/postflight.sh" 2>/dev/null; then
+            echo "FAIL: final preflight failed; do not release"
+            exit 1
+          fi
+      - name: Verify unchanged public mobile release, metadata and assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          output=$(python3 .github/scripts/mobile-release-snapshot.py)
+          printf '%s\n' "$output"
+          grep -qx 'MOBILE_RELEASE_FINGERPRINT=5db286e64d5de8dabbd3e9ca05b51e652f1d6846260b19af0b1c46bbe6faffca' <<<"$output"
+          grep -qx 'MOBILE_BUILD=647' <<<"$output"
