@@ -26,7 +26,7 @@ jobs:
           HOST=$(printf '%s' "$HOST" | tr -d '[:space:]')
           tmp=$(mktemp -d)
           trap 'rm -rf "$tmp"' EXIT
-          [[ "$(gh release view server-build --json targetCommitish --jq .targetCommitish)" == __NEW_HEAD__ ]] || { echo 'FAIL: server release target mismatch'; exit 1; }
+          [[ "$(gh release view server-build --json targetCommitish --jq .targetCommitish)" == 98b77319b45225c05db8cc2c0f6bd87a3e7fa51f ]] || { echo 'FAIL: server release target mismatch'; exit 1; }
           gh release download server-build --pattern personalka-server.jar.sha256 --dir "$tmp"
           grep -Eq '^[0-9a-f]{64}  personalka-server\.jar$' "$tmp/personalka-server.jar.sha256" || { echo 'FAIL: invalid server checksum'; exit 1; }
           expected_jar=$(cut -d' ' -f1 "$tmp/personalka-server.jar.sha256")
@@ -36,18 +36,18 @@ jobs:
           set -euo pipefail
           fail() { printf 'FAIL: %s\n' "$1"; exit 1; }
           current=$(readlink -f /opt/trener/current) || fail 'cannot resolve current release'
-          [[ "$current" == /opt/trener/releases/__NEW_VERSION__ ]] || fail 'current release is not expected __NEW_VERSION__'
-          new_jar=/opt/trener/releases/__NEW_VERSION__/personalka-server.jar
-          [[ -f "$new_jar" && -r "$new_jar" && -s "$new_jar" && ! -L "$new_jar" && ! -e /opt/trener/releases/__NEW_VERSION__/failed ]] || fail 'new jar __NEW_VERSION__ missing or failed'
+          [[ "$current" == /opt/trener/releases/763 ]] || fail 'current release is not expected 763'
+          new_jar=/opt/trener/releases/763/personalka-server.jar
+          [[ -f "$new_jar" && -r "$new_jar" && -s "$new_jar" && ! -L "$new_jar" && ! -e /opt/trener/releases/763/failed ]] || fail 'new jar 763 missing or failed'
           python3 -I - "$new_jar" <<'PYNEW' || fail 'new jar manifest mismatch'
           import sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as z:
               lines = z.read("META-INF/MANIFEST.MF").decode("utf-8").splitlines()
-          if "Implementation-Version: 0.1.__NEW_VERSION__" not in lines:
+          if "Implementation-Version: 0.1.763" not in lines:
               sys.exit(1)
           PYNEW
           [[ "$1" =~ ^[0-9a-f]{64}$ && "$(sha256sum "$new_jar" | cut -d' ' -f1)" == "$1" ]] || fail 'actual deployed jar checksum differs from server release'
-          echo 'OK: current release __NEW_VERSION__; new manifest and server-build checksum match'
+          echo 'OK: current release 763; new manifest and server-build checksum match'
           jar=/opt/trener/releases/727/personalka-server.jar
           [[ -f "$jar" && -r "$jar" && -s "$jar" && ! -L "$jar" && ! -e /opt/trener/releases/727/failed ]] || fail 'expected rollback jar 727 missing or failed'
           python3 -I - "$jar" <<'PY' || fail 'rollback jar manifest mismatch'
@@ -62,15 +62,15 @@ jobs:
           systemctl is-active --quiet postgresql || fail 'PostgreSQL service inactive'
           systemctl is-active --quiet trener || fail 'Personalka service inactive'
           health=$(curl -fsS --max-time 8 http://127.0.0.1:8090/health 2>/dev/null) || fail 'internal health failed'
-          grep -qx 'ok' <<<"$health" && grep -qx 'версия 0.1.__NEW_VERSION__' <<<"$health" && grep -qx 'схема 26' <<<"$health" || fail 'internal health version/schema mismatch'
-          echo 'OK: PostgreSQL active, Personalka active, health 0.1.__NEW_VERSION__ schema 26'
+          grep -qx 'ok' <<<"$health" && grep -qx 'версия 0.1.763' <<<"$health" && grep -qx 'схема 26' <<<"$health" || fail 'internal health version/schema mismatch'
+          echo 'OK: PostgreSQL active, Personalka active, health 0.1.763 schema 26'
           planovo=$(curl -fsS --max-time 8 -o /dev/null -w '%{http_code}' https://planovo-app.ru/health 2>/dev/null) || fail 'Planovo external health failed'
           [[ "$planovo" == 200 ]] || fail 'Planovo external health is not 200'
           echo 'OK: Planovo external health 200'
           external=$(curl -fsS --max-time 8 https://trener.planovo-app.ru/health 2>/dev/null) || fail 'Personalka external health failed'
-          grep -qx 'ok' <<<"$external" && grep -qx 'версия 0.1.__NEW_VERSION__' <<<"$external" && grep -qx 'схема 26' <<<"$external" || fail 'Personalka external health version/schema mismatch'
-          echo 'OK: Personalka external health 0.1.__NEW_VERSION__ schema 26'
-          rollback_target=$(ls -1 /opt/trener/releases | sort -n | awk -v now=__NEW_VERSION__ '$1 < now' | while read -r n; do
+          grep -qx 'ok' <<<"$external" && grep -qx 'версия 0.1.763' <<<"$external" && grep -qx 'схема 26' <<<"$external" || fail 'Personalka external health version/schema mismatch'
+          echo 'OK: Personalka external health 0.1.763 schema 26'
+          rollback_target=$(ls -1 /opt/trener/releases | sort -n | awk -v now=763 '$1 < now' | while read -r n; do
             [ -f "/opt/trener/releases/$n/failed" ] || echo "$n"
           done | tail -1)
           [[ "$rollback_target" == 727 ]] || fail 'nearest eligible rollback is not 727; use exact rollback target'
