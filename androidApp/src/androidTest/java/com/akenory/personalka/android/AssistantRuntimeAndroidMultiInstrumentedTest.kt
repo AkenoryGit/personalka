@@ -83,6 +83,14 @@ class AssistantRuntimeAndroidMultiInstrumentedTest{
         assertEquals("bound",assertNotNull(app.account.bindAssistantInstallation(assertNotNull(app.sync.assistantReadiness()))).state)
         assertEquals(0,app.database.syncDao().pending())
     }
+    @Test fun refreshBoundReadiness():Unit=runBlocking{
+        fixture();status("bound")
+        assertTrue(app.sync.sync())
+        val snapshot=assertNotNull(app.sync.assistantReadiness())
+        assertNull(app.account.bindAssistantInstallation(snapshot.copy(cursor=snapshot.cursor+1)))
+        assertEquals("bound",assertNotNull(app.account.bindAssistantInstallation(snapshot)).state)
+        assertEquals(0,app.database.syncDao().pending())
+    }
     @Test fun prepareCohort():Unit=runBlocking{
         fixture()
         val readiness=assertNotNull(app.sync.assistantReadiness())
