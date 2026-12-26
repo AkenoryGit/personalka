@@ -365,6 +365,17 @@ jobs:
           trap - EXIT
           [[ ! -e "$work" ]] || fail 'local-only outbox cleanup failed'
           printf 'OK: fresh isolated encrypted backup %s; status ok; file %s; %s bytes; modified %s; root-only mode 600\n' "$(date -u -d "@$fresh" -Iseconds)" "$artifact" "$size" "$(date -u -d "@$mtime" -Iseconds)"
+          # Root-only comparison of exact owner canonical raw rows/seq/revisions; no record data or hash exported.
+          raw_digest=$(runuser -u postgres -- psql -X -qAt -v ON_ERROR_STOP=1 -d trener -v owner_id="$coach_id" <<'SQL' 2>/dev/null
+          BEGIN READ ONLY;
+          SELECT md5(coalesce(string_agg(entity||':'||id||':'||seq||':'||version||':'||updated_at||':'||data::text,',' ORDER BY entity,id),'')) FROM sync_row WHERE owner=:'owner_id' AND entity IN ('client','training','participation');
+          ROLLBACK;
+          SQL
+          ) || fail 'owner raw digest unavailable'
+          [[ "$raw_digest" =~ ^[0-9a-f]{32}$ ]] || fail 'owner raw digest malformed'
+          (umask 077; printf '%s\n' "$raw_digest" > "$backupdir/owner-raw-digest")
+          [[ "$(stat -c '%U:%a' "$backupdir/owner-raw-digest")" == root:600 ]] || fail 'owner raw digest permissions invalid'
+          echo 'OK: private exact owner raw row/seq/revision baseline retained for postflight'
           echo 'PASS: fresh protected V26 backup retained; no email/IMAP or ordinary retention; no source DB writes or service/config changes'
           REMOTE
           bash -n "$tmp/postflight.sh"
