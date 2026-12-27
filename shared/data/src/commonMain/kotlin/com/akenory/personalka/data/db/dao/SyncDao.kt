@@ -24,7 +24,7 @@ interface SyncDao {
     suspend fun next(limit: Int): List<SyncOutboxEntity>
 
     /** Synthetic upgraded sync: never send a reserved row through legacy LWW. Local-only ledger must be active. */
-    @Query("SELECT * FROM sync_outbox o WHERE NOT EXISTS (SELECT 1 FROM sync_cas_shadow s WHERE s.entity=o.entity AND s.rowId=o.rowId) ORDER BY updatedAt, entity, rowId LIMIT :limit")
+    @Query("SELECT * FROM sync_outbox o WHERE NOT EXISTS (SELECT 1 FROM sync_cas_shadow s WHERE s.entity=o.entity AND s.rowId=o.rowId) AND NOT EXISTS (SELECT 1 FROM sync_cas_pending p WHERE p.entity=o.entity AND p.rowId=o.rowId) ORDER BY updatedAt, entity, rowId LIMIT :limit")
     suspend fun nextUnreserved(limit:Int):List<SyncOutboxEntity>
 
     @Query("SELECT (SELECT COUNT(*) FROM sync_outbox o WHERE EXISTS (SELECT 1 FROM sync_cas_shadow s WHERE s.entity=o.entity AND s.rowId=o.rowId)) + (SELECT COUNT(*) FROM sync_cas_pending)")

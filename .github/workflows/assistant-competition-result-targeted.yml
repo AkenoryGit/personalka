@@ -39,7 +39,11 @@ jobs:
           java-version: 21
       - uses: gradle/actions/setup-gradle@v6
       - name: Exact Ktor browser mobile result command, guard and migration
-        run: ./gradlew :server:test --tests '*AssistantCompetitionResultCreatePlanningTest' --tests '*AssistantCompetitionResultCreateWireTest' --tests '*AssistantCompetitionResultBrowserProofTest' --tests '*OwnerResultReservationGuardTest' --tests '*ProtectedGuardMigrationProofTest' --console=plain
+        run: |
+          cat > "$RUNNER_TEMP/result-test-logging.init.gradle" <<'GROOVY'
+          allprojects { tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { testLogging { events 'failed'; exceptionFormat = 'full' } } }
+          GROOVY
+          ./gradlew -I "$RUNNER_TEMP/result-test-logging.init.gradle" :server:test --tests '*AssistantCompetitionResultCreatePlanningTest' --tests '*AssistantCompetitionResultCreateWireTest' --tests '*AssistantCompetitionResultBrowserProofTest' --tests '*OwnerResultReservationGuardTest' --tests '*ProtectedGuardMigrationProofTest' --console=plain
       - name: Count exact proof tests, fail closed if any missing
         run: |
           python3 - <<'PY'

@@ -25,7 +25,7 @@ class OwnerProtectedOrdinaryLedgerProof(
     private val db:PersonalkaDatabase,private val api:SyncApi,private val secure:HttpClient,private val url:suspend ()->String,
     private val credential:suspend (String,String)->AssistantMobileCredential?,private val clock:()->Long,
 ){
-    private val entities=setOf("training","participation","client")
+    private val entities=setOf("training","participation","client","result")
     private data class Shadow(val epoch:String,val seq:Long,val row:JsonObject)
     private data class Pending(val ref:DiaryRowRef,val epoch:String,val seq:Long?,val base:JsonObject?,val op:String?,val request:JsonObject?,val state:String)
     private data class Intent(val pending:Pending,val op:String,val snapshot:JsonObject)
@@ -40,7 +40,12 @@ class OwnerProtectedOrdinaryLedgerProof(
     private fun JsonObject.n(k:String)=(this[k]as? JsonPrimitive)?.takeUnless{it.isString}?.longOrNull
     private fun JsonObject.text(k:String)=(this[k]as? JsonPrimitive)?.takeIf{it.isString}?.contentOrNull
     private fun parse(s:String)=Json.parseToJsonElement(s).jsonObject
-    private fun eligible(ref:DiaryRowRef,row:JsonObject)=ref.entity in entities&&row.text("id")==ref.id&&row.text("scope")!="CLUB"&&row["deletedAt"] in listOf(null,JsonNull)
+    private fun eligible(ref:DiaryRowRef,row:JsonObject)=ref.entity in entities&&row.text("id")==ref.id&&row.text("scope")!="CLUB"&&row["deletedAt"] in listOf(null,JsonNull)&&
+        (ref.entity!="result"||(row.text("kind")=="COMPETITION"&&row.n("timeCs")?.let{it in 1L..599999L}==true))
+    private fun onlyResultTime(base:JsonObject,snapshot:JsonObject)=
+        base.keys==snapshot.keys&&snapshot.n("timeCs")?.let{it in 1L..599999L}==true&&base.n("timeCs")!=snapshot.n("timeCs")&&
+            base.n("version")?.let{snapshot.n("version")==it+1}==true&&snapshot.n("updatedAt")?.let{it>0}==true&&
+            base.filterKeys{it !in setOf("timeCs","version","updatedAt")}==snapshot.filterKeys{it !in setOf("timeCs","version","updatedAt")}
     private suspend fun PooledConnection.mode()=one("SELECT epoch FROM sync_cas_mode WHERE id='owner'"){it.getText(0)}?.takeIf{it.startsWith("multi_")}
     suspend fun activeEpoch():String?=db.useWriterConnection{connection->connection.immediateTransaction{mode()}}
     suspend fun authorized(token:String):Boolean{
@@ -72,6 +77,43 @@ class OwnerProtectedOrdinaryLedgerProof(
         }
         true
     }}
+    /** Separate result-registry gate. Only exact clean local readbacks can prime missing result shadows.
+     * Does not rewrite result data, replace existing bases or alter the original cohort baseline digest. */
+    internal suspend fun primeProtectedResults(epoch:String,bases:List<DiaryCanonicalBase>):Boolean=
+        db.useWriterConnection{connection->connection.immediateTransaction{
+            if(mode()!=epoch||bases.size>20000||bases.map{it.ref}.toSet().size!=bases.size||
+                one("SELECT count(*) FROM sync_outbox"){it.getLong(0)}!=0L||
+                one("SELECT count(*) FROM sync_cas_pending"){it.getLong(0)}!=0L||
+                bases.any{it.ref.entity!="result"||it.seq<=0||!eligible(it.ref,it.row)||SyncOutbox.read(this,it.ref.entity,it.ref.id)!=it.row})
+                return@immediateTransaction false
+            val known=usePrepared("SELECT rowId FROM sync_cas_shadow WHERE entity='result'"){s->buildSet{while(s.step())add(s.getText(0))}}
+            if(!bases.map{it.ref.id}.toSet().containsAll(known))return@immediateTransaction false
+            for(b in bases){
+                val old=shadow(b.ref)
+                if(old!=null&&(old.epoch!=epoch||old.seq!=b.seq||old.row!=b.row))return@immediateTransaction false
+            }
+            installResultProtection(this)
+            for(b in bases)if(shadow(b.ref)==null)updateShadow(b.ref,epoch,b.seq,b.row)
+            true
+        }}
+
+    /** Re-check cached readiness using only exact durable shadows/local rows, no network or new writes. */
+    internal suspend fun matchesProtectedResultStamp(epoch:String,cursor:Long,count:Int,stamp:String):Boolean=
+        db.useWriterConnection{connection->connection.immediateTransaction{
+            if(mode()!=epoch||one("SELECT count(*) FROM sync_outbox"){it.getLong(0)}!=0L||
+                one("SELECT count(*) FROM sync_cas_pending"){it.getLong(0)}!=0L)return@immediateTransaction false
+            val rows=usePrepared("SELECT rowId,epoch,seq,canonicalJson FROM sync_cas_shadow WHERE entity='result' ORDER BY rowId LIMIT 20001"){s->
+                buildList{while(s.step())add(DiaryRowRef("result",s.getText(0)) to Shadow(s.getText(1),s.getLong(2),parse(s.getText(3))))}
+            }
+            if(rows.size!=count)return@immediateTransaction false
+            for((ref,shadow) in rows){
+                if(shadow.epoch!=epoch||shadow.seq<=0||!eligible(ref,shadow.row)||SyncOutbox.read(this,ref.entity,ref.id)!=shadow.row)
+                    return@immediateTransaction false
+            }
+            val actual=cursor.toString()+"|"+rows.joinToString("|"){"${it.first.id}:${it.second.seq}"}
+            actual==stamp
+        }}
+
     private suspend fun PooledConnection.updateShadow(ref:DiaryRowRef,epoch:String,seq:Long,row:JsonObject){
         run("""INSERT INTO sync_cas_shadow(entity,rowId,epoch,seq,canonicalJson) VALUES(?,?,?,?,?)
             ON CONFLICT(entity,rowId) DO UPDATE SET epoch=excluded.epoch,seq=excluded.seq,canonicalJson=excluded.canonicalJson""",
@@ -89,6 +131,9 @@ class OwnerProtectedOrdinaryLedgerProof(
         if(p.state=="PREPARED"){
             val op=p.op?:error("ordinary receipt identity unavailable")
             val snapshot=p.request?:error("ordinary immutable request unavailable")
+            if(ref.entity=="result"&&!onlyResultTime(requireNotNull(p.base),snapshot)){
+                mark(ref,"CONFLICT");return@immediateTransaction Prepared.Skipped
+            }
             return@immediateTransaction Prepared.Ready(Intent(p,op,snapshot))
         }
         val snapshot=if(row==null){
@@ -99,6 +144,9 @@ class OwnerProtectedOrdinaryLedgerProof(
         }else{
             if(row.text("id")!=ref.id){mark(ref,"CONFLICT");return@immediateTransaction Prepared.Skipped}
             row
+        }
+        if(ref.entity=="result"&&!onlyResultTime(requireNotNull(p.base),snapshot)){
+            mark(ref,"CONFLICT");return@immediateTransaction Prepared.Skipped
         }
         val op="ord_"+Ids.newId(clock())
         run("UPDATE sync_cas_pending SET operationId=?,requestJson=?,state='PREPARED' WHERE entity=? AND rowId=?",op,snapshot.toString(),ref.entity,ref.id)
@@ -112,7 +160,7 @@ class OwnerProtectedOrdinaryLedgerProof(
         val origin=assistantOrigin(url())?:error("protected ordinary origin unavailable")
         val key=credential(token,origin)?:error("protected ordinary installation unavailable")
         val body=buildJsonObject{
-            put("schema_version",SyncRules.SCHEMA_VERSION);put("device_id",device);put("capability","protected_ordinary_cas_v1")
+            put("schema_version",SyncRules.SCHEMA_VERSION);put("device_id",device);put("capability",if(i.pending.ref.entity=="result")"protected_ordinary_cas_result_v1" else "protected_ordinary_cas_v1")
             put("epoch",i.pending.epoch);put("operation_id",i.op);put("entity",i.pending.ref.entity);put("id",i.pending.ref.id)
             put("base_seq",requireNotNull(i.pending.seq));put("version",requireNotNull(i.snapshot.n("version")));put("updated_at",requireNotNull(i.snapshot.n("updatedAt")));put("data",i.snapshot)
         }
@@ -144,7 +192,7 @@ class OwnerProtectedOrdinaryLedgerProof(
             val origin=assistantOrigin(url())?:return
             val key=credential(token,origin)?:return
             val body=buildJsonObject{
-                put("schema_version",SyncRules.SCHEMA_VERSION);put("device_id",device);put("capability","protected_ordinary_cas_v1");put("epoch",a.epoch)
+                put("schema_version",SyncRules.SCHEMA_VERSION);put("device_id",device);put("capability",if(a.ref.entity=="result")"protected_ordinary_cas_result_v1" else "protected_ordinary_cas_v1");put("epoch",a.epoch)
                 put("operation_id",a.op);put("entity",a.ref.entity);put("id",a.ref.id);put("seq",a.seq);put("version",a.version);put("updated_at",a.updated)
             }
             val result=try{serverCall{secure.post(origin+"/api/v1/sync/protected-cas-proof/ack"){
@@ -169,6 +217,25 @@ class OwnerProtectedOrdinaryLedgerProof(
                 Prepared.Skipped->Unit
                 is Prepared.Ready->{
                     val i=work.intent
+                    if(i.pending.ref.entity=="result"){
+                        // Protected result corrections never go through generic push.
+                        val response=cas(token,device,i)
+                        when(response.text("status")){
+                            "accepted"->{
+                                if(response.text("operation_id")!=i.op)error("result CAS receipt mismatch")
+                                val seq=response.n("seq")?:error("result CAS sequence")
+                                val version=response.n("version")?:error("result CAS version")
+                                val updated=response.n("updated_at")?:error("result CAS time")
+                                if(seq<=requireNotNull(i.pending.seq)||version!=(i.pending.base?.n("version")?:error("result base version"))+1||
+                                    updated<=(i.pending.base?.n("updatedAt")?:error("result base time")))error("result CAS receipt invalid")
+                                ack(i,seq,JsonObject(i.snapshot+mapOf("version" to JsonPrimitive(version),"updatedAt" to JsonPrimitive(updated))),true)
+                                sendReceiptAcks(token,device)
+                            }
+                            "protected_conflict"->conflict(i,response)
+                            else->error("result CAS status")
+                        }
+                        return@repeat
+                    }
                     val result=(api.push(token,SyncRules.SCHEMA_VERSION,device,listOf(change(i)))["results"]as? JsonArray)?.singleOrNull()as? JsonObject
                         ?:error("ordinary protected response unavailable")
                     if(result.text("entity")!=i.pending.ref.entity||result.text("id")!=i.pending.ref.id||result.n("version")!=i.snapshot.n("version"))error("ordinary protected response mismatch")
@@ -252,6 +319,10 @@ class OwnerProtectedOrdinaryLedgerProof(
         val old=shadow(ref);val protected=change.text("protected_epoch")
         val p=pending(ref);val queued=SyncOutbox.pending(this,ref.entity,ref.id)
         if(protected==null){
+            if(entity=="result"){
+                if(old!=null||p!=null)error("protected result became unprotected")
+                return@with false
+            }
             if(old==null)return@with (p!=null)
             // Unprotected rows retain the existing LWW pull behavior, including tombstones. Only keep a first
             // base if a local pending edit is still in flight; otherwise ordinary apply/rememberClean re-primes it.
@@ -262,6 +333,11 @@ class OwnerProtectedOrdinaryLedgerProof(
         }
         if(!eligible(ref,raw)||seq<=0||raw.n("version")!=change.n("version")||
             (protected!=null&&(protected!=epoch||raw.n("updatedAt")!=change.n("updated_at"))))error("protected incoming revision")
+        if(entity=="result"){
+            installResultProtection(this)
+            // Canonical receipt may be newer than a replayed ordinary page; never regress it.
+            if(old!=null&&seq<old.seq)return@with true
+        }
         if(old!=null&&(seq<old.seq||(seq==old.seq&&old.row!=raw)))error("protected incoming sequence")
         if(p!=null||queued){
             if(p==null)unknownConflict(this,ref.entity,ref.id)
@@ -283,7 +359,7 @@ class OwnerProtectedOrdinaryLedgerProof(
     }
     internal suspend fun rememberClean(connection:PooledConnection,change:JsonObject)=with(connection){
         val epoch=mode()?:return@with
-        val entity=change.text("entity")?.takeIf{it in entities}?:return@with
+        val entity=change.text("entity")?.takeIf{it in entities&&it!="result"}?:return@with
         val ref=DiaryRowRef(entity,change.text("id")?:return@with)
         val row=change["data"]as? JsonObject?:return@with
         val seq=change.n("seq")?:return@with

@@ -97,6 +97,9 @@ data class SyncState(
  * @param clock миллисекунды UTC; тесты подставляют свои часы.
  */
 data class AssistantSyncSnapshot(val deviceId:String,val cursor:Long)
+internal class AssistantResultRegistrySnapshot(val deviceId:String,val cursor:Long,val count:Int,val stamp:String){
+    override fun toString()="AssistantResultRegistrySnapshot(redacted)"
+}
 data class AssistantBaselineSnapshot(val deviceId:String,val epoch:String,val cursor:Long,val rows:Int,val stamp:String)
 
 
@@ -133,6 +136,10 @@ class SyncRepository(
     suspend fun pendingNow(): Int = db.syncDao().pending()
 
     private val busy = Mutex()
+    // In-memory only; the key is a SHA-256 session fingerprint, never a token or credential.
+    private class ResultRegistryCache(val sessionKey:String,val epoch:String,val ownerId:String,
+        val snapshot:AssistantResultRegistrySnapshot,val at:kotlin.time.TimeMark)
+    private var resultRegistryCache:ResultRegistryCache?=null
 
     /** Readiness evidence only, not a fence: actual activation must recheck pending and all other installations. */
     suspend fun assistantReadiness():AssistantSyncSnapshot?=busy.withLock{
@@ -140,6 +147,93 @@ class SyncRepository(
         if(!current.connected||current.running||current.lastSync==null||current.problem!=null||db.syncDao().pending()!=0||protectedProof?.active()==true)return@withLock null
         val cursor=prefs.string(SINCE)?.toLongOrNull()?.takeIf{it>=0}?:return@withLock null
         AssistantSyncSnapshot(device,cursor)
+    }
+
+    /** Post-upgrade result readiness, only for the already admitted owner cohort and clean cursor. */
+    internal suspend fun assistantResultReadiness(epoch:String,token:String):AssistantSyncSnapshot?=busy.withLock{
+        val current=state.value
+        val ordinary=protectedOrdinary?:return@withLock null
+        if(!current.connected||current.running||current.lastSync==null||current.problem!=null||otherAccount()||
+            tokens.read()!=token||ordinary.activeEpoch()!=epoch||!ordinary.authorized(token)||
+            db.syncDao().pending()!=0||db.syncDao().protectedPending()!=0||ordinary.pendingReceiptAcknowledgements()!=0)return@withLock null
+        val cursor=prefs.string(SINCE)?.toLongOrNull()?.takeIf{it>=0}?:return@withLock null
+        AssistantSyncSnapshot(device,cursor)
+    }
+
+    /** Separate passive result registry gate. Full pull does not advance cursor or rewrite data.
+     * Current owner, epoch, complete canonical registry and exact local rows must agree before readiness. */
+    internal suspend fun assistantResultRegistry(epoch:String,token:String,sessionKey:String):AssistantResultRegistrySnapshot?=busy.withLock{
+        val cached=resultRegistryCache
+        resultRegistryCache=null
+        if(!sessionKey.matches(Regex("[0-9a-f]{64}")))return@withLock null
+        val ordinary=protectedOrdinary?:return@withLock null
+        val current=state.value
+        if(!current.connected||current.running||current.lastSync==null||current.problem!=null||otherAccount()||
+            tokens.read()!=token||ordinary.activeEpoch()!=epoch||!ordinary.authorized(token)||
+            db.syncDao().pending()!=0||db.syncDao().protectedPending()!=0||ordinary.pendingReceiptAcknowledgements()!=0)return@withLock null
+        val ownerId=db.coachDao().currentCoach()?.id?:return@withLock null
+        val cursor=prefs.string(SINCE)?.toLongOrNull()?.takeIf{it>=0}?:return@withLock null
+        try{
+            if(cached!=null&&cached.sessionKey==sessionKey&&cached.epoch==epoch&&cached.ownerId==ownerId&&
+                cached.snapshot.cursor==cursor&&cached.snapshot.deviceId==device&&cached.at.elapsedNow().inWholeMilliseconds in 0L..240_000L&&
+                ordinary.matchesProtectedResultStamp(epoch,cursor,cached.snapshot.count,cached.snapshot.stamp)){
+                resultRegistryCache=cached
+                return@withLock cached.snapshot
+            }
+            var since=0L;var purge:Long?=null;var scanned=0;var chars=0L
+            val bases=mutableListOf<DiaryCanonicalBase>()
+            while(true){
+                val page=api.pull(token,SyncRules.SCHEMA_VERSION,since,SyncRules.PULL_MAX,purge)
+                if(since==0L)purge=(page["purged_seq"]as?JsonPrimitive)?.longOrNull
+                val next=(page["last_seq"]as?JsonPrimitive)?.longOrNull?:return@withLock null
+                val more=(page["has_more"]as?JsonPrimitive)?.booleanOrNull?:return@withLock null
+                val rows=page["changes"]as?JsonArray?:return@withLock null
+                if(next<since||(more&&next==since))return@withLock null
+                scanned+=rows.size;chars+=page.toString().length
+                if(scanned>20000||chars>32_000_000L)return@withLock null
+                for(item in rows){
+                    val row=item as?JsonObject?:return@withLock null
+                    val entity=row.string("entity")?:return@withLock null
+                    if(entity!="result")continue
+                    val protected=row.string("protected_epoch")
+                    if(protected==null){
+                        if(row["protected_epoch"] !in listOf(null,JsonNull))return@withLock null
+                        continue
+                    }
+                    if(protected!=epoch||row["deleted_at"]!=JsonNull)return@withLock null
+                    val data=row["data"]as?JsonObject?:return@withLock null
+                    val id=row.string("id")?:return@withLock null
+                    val seq=row.legacyLong("seq")?:return@withLock null
+                    val version=row.legacyLong("version")?:return@withLock null
+                    val updated=row.legacyLong("updated_at")?:return@withLock null
+                    if(seq<=0||seq>cursor||version<=0||updated<=0||!id.matches(Regex("[A-Za-z0-9_-]{1,64}"))||data.string("id")!=id||
+                        data.string("coachId")!=ownerId||data.string("kind")!="COMPETITION"||data["deletedAt"]!=JsonNull||
+                        data.legacyLong("version")!=version||data.legacyLong("updatedAt")!=updated)
+                        return@withLock null
+                    bases+=DiaryCanonicalBase(DiaryRowRef("result",id),seq,data)
+                }
+                since=next;if(!more)break
+            }
+            if(since!=cursor||prefs.string(SINCE)?.toLongOrNull()!=cursor||tokens.read()!=token||otherAccount()||
+                db.coachDao().currentCoach()?.id!=ownerId||!ordinary.authorized(token)||db.syncDao().pending()!=0||
+                ordinary.pendingReceiptAcknowledgements()!=0)return@withLock null
+            if(!ordinary.primeProtectedResults(epoch,bases))return@withLock null
+            val stamp=cursor.toString()+"|"+bases.sortedBy{it.ref.id}.joinToString("|"){"${it.ref.id}:${it.seq}"}
+            AssistantResultRegistrySnapshot(device,cursor,bases.size,stamp).also{
+                resultRegistryCache=ResultRegistryCache(sessionKey,epoch,ownerId,it,kotlin.time.TimeSource.Monotonic.markNow())
+            }
+        }catch(e:CancellationException){throw e}catch(_:Exception){null}
+    }
+
+    internal suspend fun invalidateAssistantResultRegistry()=busy.withLock { resultRegistryCache=null }
+
+    /** Existing exchange mutex also fences typed result reservation/commit/read-back. */
+    internal suspend fun <T> exclusiveProtectedResult(token:String,epoch:String,block:suspend ()->T):T=busy.withLock{
+        val ordinary=checkNotNull(protectedOrdinary)
+        check(tokens.read()==token&&!otherAccount()&&ordinary.activeEpoch()==epoch&&ordinary.authorized(token)){
+            "Protected result installation unavailable"
+        }
+        block()
     }
 
     internal fun assistantLedger():ProtectedPlanLedgerProof?=protectedProof
@@ -495,7 +589,7 @@ class SyncRepository(
             _state.update { it.copy(running = false) }
         }
         if(protectedOrdinary?.activeEpoch()!=null){val conflicts=protectedOrdinary.conflictCount();_state.update{it.copy(protectedConflicts=conflicts)}}
-        else if(protectedProof!=null&&db.syncDao().protectedPending()>0)return fail(SyncProblem.FAILED,"PROTECTED_PENDING")
+        else if(db.syncDao().protectedPending()>0)return fail(SyncProblem.FAILED,"PROTECTED_PENDING")
         return done()
     }
 
@@ -504,7 +598,8 @@ class SyncRepository(
         val multi=protectedOrdinary?.takeIf{it.activeEpoch()!=null}
         multi?.flush(token,device)
         while (true) {
-            val batch = if(protectedProof==null&&multi==null)db.syncDao().next(SyncRules.PUSH_MAX) else db.syncDao().nextUnreserved(SyncRules.PUSH_MAX)
+            // A durable reservation may predate process/credential recovery. Never leak any shadowed row via legacy push.
+            val batch = db.syncDao().nextUnreserved(SyncRules.PUSH_MAX)
             if (batch.isEmpty()) return
             val changes = db.useReaderConnection { connection ->
                 connection.deferredTransaction { batch.map { change(this, it) } }
@@ -620,6 +715,7 @@ class SyncRepository(
             if (entity !in SyncRules.ENTITIES) continue
             if(protectedOrdinary?.observe(connection,change)==true)continue
             if(protectedProof?.observeOrdinary(connection,change)==true)continue
+            if(entity=="result"&&hasResultShadow(connection,id))throw serverError()
             val updatedAt = (change["updated_at"] as? JsonPrimitive)?.longOrNull ?: throw serverError()
             val stamp = SyncStamp(updatedAt, change.string("device_id").orEmpty())
             val pending = SyncOutbox.pending(connection, entity, id)
@@ -643,6 +739,7 @@ class SyncRepository(
     private fun serverError() = AccountException(AccountException.SERVER, AccountFormat.SERVER_ERROR, diagnostic = "PROTOCOL")
 
     private fun setConnected(on: Boolean) {
+        if(!on)resultRegistryCache=null
         prefs.putBoolean(CONNECTED, on)
         _state.update { it.copy(connected = on) }
     }
@@ -678,6 +775,7 @@ class SyncRepository(
     }
 
     private fun fail(problem: SyncProblem, error: String? = null): Boolean {
+        resultRegistryCache=null
         _state.update {
             it.copy(problem = problem, error = error, failures = if (problem in RETRIED) it.failures + 1 else it.failures, progress = null)
         }

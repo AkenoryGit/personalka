@@ -1,5 +1,6 @@
 package com.akenory.personalka.android
 
+import androidx.room3.useReaderConnection
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.akenory.personalka.data.assistant.AssistantWorkerLifecycle
@@ -11,6 +12,8 @@ import io.ktor.client.engine.android.Android
 import com.akenory.personalka.data.training.SaveResult
 import com.akenory.personalka.domain.ClubTime
 import com.akenory.personalka.domain.client.ClientDraft
+import com.akenory.personalka.domain.model.ResultKind
+import com.akenory.personalka.domain.model.SwimStyle
 import com.akenory.personalka.domain.reference.CoachName
 import com.akenory.personalka.domain.reference.ReferenceRules
 import com.akenory.personalka.domain.training.TrainingDraft
@@ -18,6 +21,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.LocalDate
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Test
 import org.junit.runner.RunWith
 import kotlin.test.*
@@ -92,6 +99,73 @@ class AssistantRuntimeAndroidMultiInstrumentedTest{
         val snapshot=assertNotNull(app.sync.prepareProtectedBaseline(assertNotNull(status.epoch)))
         assertNotNull(app.account.assistantCohort(device,snapshot))
     }
+    /** Actual foreground worker makes its separate result readiness report, even before result grant. */
+    @Test fun reportResultCapability():Unit=runBlocking{
+        fixture()
+        app.account.refresh()
+        assertTrue(app.sync.sync())
+        assertEquals(0,app.database.syncDao().pending())
+        val cohort=assertNotNull(app.account.assistantCohort(app.sync.device))
+        assertEquals("ACTIVE",cohort.state)
+        assertEquals(AssistantWorkerLifecycle.State.IDLE,app.assistantWorker.runOnce())
+        assertEquals(0,app.database.syncDao().pending())
+        assertTrue(app.clients.results.results(resultFixtureClient()).first().isEmpty())
+    }
+
+    private suspend fun resultFixtureClient():String=app.database.clientDao().allClients().single{
+        it.lastName=="Runtime"&&it.firstName=="Diary"
+    }.id
+
+    /** This uses the exact ResultRepository flow rendered by the ordinary client-card Results tab. */
+    private suspend fun verifyStandaloneResult(expectedId:String?=null,expectedSeq:Long?=null){
+        val client=resultFixtureClient()
+        val item=app.clients.results.results(client).first().single()
+        if(expectedId!=null)assertEquals(expectedId,item.id)
+        assertEquals(LocalDate(2025,9,10),item.date)
+        assertEquals(SwimStyle.BACKSTROKE,item.event.style)
+        assertEquals(50,item.event.distanceM)
+        assertEquals(25,item.event.poolM)
+        assertEquals(3721,item.timeCs)
+        assertEquals(ResultKind.COMPETITION,item.kind)
+        assertEquals("Fixture online result",item.eventName)
+        val raw=assertNotNull(app.database.trainingDao().result(item.id))
+        assertEquals(client,raw.clientId)
+        assertNull(raw.note)
+        assertNull(raw.sync.deletedAt)
+        assertEquals(1,raw.sync.version)
+        assertEquals(raw.id,item.id)
+        app.database.useReaderConnection{connection->
+            connection.usePrepared("SELECT seq,canonicalJson FROM sync_cas_shadow WHERE entity='result' AND rowId=?"){s->
+                s.bindText(1,item.id)
+                assertTrue(s.step(),"authoritative protected result shadow")
+                val seq=s.getLong(0)
+                assertTrue(seq>0)
+                if(expectedSeq!=null)assertEquals(expectedSeq,seq)
+                val canonical=Json.parseToJsonElement(s.getText(1)).jsonObject
+                assertEquals(item.id,canonical["id"]?.jsonPrimitive?.content)
+                assertEquals(client,canonical["clientId"]?.jsonPrimitive?.content)
+                assertEquals("3721",canonical["timeCs"]?.jsonPrimitive?.content)
+                assertFalse(s.step())
+            }
+        }
+        assertEquals(0,app.database.syncDao().pending())
+    }
+
+    @Test fun runStandaloneResult():Unit=runBlocking{
+        fixture();app.account.refresh()
+        assertEquals(AssistantWorkerLifecycle.State.ACKNOWLEDGED,app.assistantWorker.runOnce())
+        verifyStandaloneResult()
+    }
+    @Test fun pullStandaloneResult():Unit=runBlocking{
+        fixture();app.account.refresh()
+        assertTrue(app.sync.sync())
+        verifyStandaloneResult(argument("result_id"),argument("result_seq").toLong())
+    }
+    @Test fun verifyStandaloneResultAfterRestart():Unit=runBlocking{
+        fixture()
+        verifyStandaloneResult(argument("result_id"),argument("result_seq").toLong())
+    }
+
     private fun argument(key:String)=assertNotNull(InstrumentationRegistry.getArguments().getString(key))
     @Test fun offlineMovePlan():Unit=runBlocking{
         fixture()
