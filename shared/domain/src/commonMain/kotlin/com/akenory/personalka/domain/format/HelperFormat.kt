@@ -21,8 +21,10 @@ object HelperFormat {
     const val CHATGPT = "ChatGPT"
     val CHATGPT_STEPS = listOf(
         "Откройте сайт chatgpt.com в браузере — в приложении на телефоне подключить нельзя.",
-        "«Plugins» → «+» → «Add custom MCP server», вставьте адрес, вход — «OAuth».",
+        "«Плагины» (Plugins) → «+» → «Добавить пользовательский MCP-сервер» (Add custom MCP server).",
+        "Вставьте адрес, вход — «OAuth», нажмите «Create as a plugin» и установите его.",
         "Войдите с почтой и паролем от «Персоналки».",
+        "В новом чате наберите @ и выберите этот плагин.",
         "Менять данные ChatGPT разрешает не на всех тарифах.",
     )
 
