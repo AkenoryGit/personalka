@@ -36,7 +36,7 @@ class ProtectedRegistryGuard(private val now:()->Long):ProtectedOrdinaryGuard{
 }
 /** Owner-only ordinary mobile CAS; registry outlives command reservation. */
 class OwnerProtectedCasProof internal constructor(private val owner:String,private val lease:AssistantInstallationLeaseProof,private val now:()->Long):ProtectedOrdinaryGuard{
-    private val entities=setOf("training","participation","client")
+    private val entities=setOf("training","participation","client","result")
     private val id=Regex("[A-Za-z0-9_-]{1,64}")
     private val epochPattern=Regex("[A-Za-z0-9_-]{1,128}")
     private fun lock(c:Connection){c.queryOne("SELECT pg_advisory_xact_lock(hashtext('sync'))"){}}
@@ -70,7 +70,7 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
         if(coachId!=owner)return false
         // Same lock as reserve/mark and ordinary push: prevent concurrent account-data erase vs new registry mark.
         lock(c)
-        return c.queryOne("SELECT 1 FROM owner_protected_row_proof WHERE coach_id=? LIMIT 1",owner){true}==true
+        return c.queryOne("SELECT 1 FROM owner_protected_row_proof WHERE coach_id=? UNION ALL SELECT 1 FROM owner_result_reservation_proof WHERE coach_id=? LIMIT 1",owner,owner){true}==true
     }
     /** Original LWW behavior retained for unrelated rows and every other coach. */
     override fun ordinary(c:Connection,coach:Coach,device:String,changes:List<Change>,sync:Sync):List<Pair<PushResult,Long?>>{
@@ -78,11 +78,94 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
         lock(c)
         val own=changes.filter{sync.owner(it,coach.id)==owner}.map{it.entity to it.id}
         val protection=protectedEpochs(c,owner,own)
-        if(protection.isEmpty())return sync.push(c,coach,device,changes)
-        val blocked=changes.map{sync.owner(it,coach.id)==owner&&(it.entity to it.id) in protection}
+        // Fast path: ordinary coaches with no result reservation incur no per-result lookup.
+        val resultProtection=own.any{it.first=="result"}&&c.queryOne(
+            "SELECT 1 FROM owner_result_reservation_proof WHERE coach_id=? LIMIT 1",owner){true}==true
+        val blocked=changes.map{change->sync.owner(change,coach.id)==owner&&
+            ((change.entity to change.id) in protection || (resultProtection&&change.entity=="result"&&resultReserved(c,change)))}
+        if(blocked.none{it})return sync.push(c,coach,device,changes)
         val safe=sync.push(c,coach,device,changes.filterIndexed{i,_->!blocked[i]}).iterator()
         return blocked.map{if(it)PushResult.PROTECTED_CONFLICT to null else safe.next()}
     }
+
+    /** Conservative first-pilot identity. Time/name do not distinguish another race on this day;
+     * user must resolve that ambiguity. No uniqueness check is imposed on ordinary unprotected owners. */
+    private data class ResultKey(val client:String,val date:String,val style:String,val distance:Long,val pool:Long,val kind:String){
+        fun hash()=MessageDigest.getInstance("SHA-256").digest(buildJsonArray{
+            add(client);add(date);add(style);add(distance);add(pool);add(kind)
+        }.toString().toByteArray(Charsets.UTF_8))
+    }
+    private fun resultKey(data:JsonObject):ResultKey?{
+        fun str(key:String)=(data[key]as? JsonPrimitive)?.takeIf{it.isString}?.content
+        val client=str("clientId")?.takeIf{id.matches(it)}?:return null
+        val date=str("date")?.takeIf{runCatching{java.time.LocalDate.parse(it).toString()==it}.getOrDefault(false)}?:return null
+        val style=str("style")?.takeIf{id.matches(it)}?:return null
+        val distance=data.n("distanceM")?.takeIf{it>0}?:return null
+        val pool=data.n("poolM")?.takeIf{it>0}?:return null
+        val kind=str("kind")?.takeIf{it=="COMPETITION"}?:return null
+        return ResultKey(client,date,style,distance,pool,kind)
+    }
+    private data class ResultReservation(val epoch:String,val command:String,val hash:ByteArray,val committed:Long?)
+    private fun resultReservation(c:Connection,rowId:String):ResultReservation?=c.queryOne("""SELECT epoch,command_id,duplicate_hash,committed_seq
+        FROM owner_result_reservation_proof WHERE coach_id=? AND row_id=?""",owner,rowId){
+        ResultReservation(it.getString(1),it.getString(2),it.getBytes(3),(it.getObject(4)as? Number)?.toLong())
+    }
+    private fun resultIdExists(c:Connection,rowId:String):Boolean=c.queryOne(
+        "SELECT 1 FROM sync_row WHERE owner=? AND entity='result' AND id=?",owner,rowId){true}==true
+    private fun duplicateResult(c:Connection,key:ResultKey,rowId:String):Boolean=c.queryOne("""SELECT 1 FROM sync_row
+        WHERE owner=? AND entity='result' AND id<>? AND deleted_at IS NULL
+          AND data->>'clientId'=? AND data->>'date'=? AND data->>'style'=?
+          AND data->>'distanceM'=? AND data->>'poolM'=? AND data->>'kind'=? LIMIT 1""",
+        owner,rowId,key.client,key.date,key.style,key.distance.toString(),key.pool.toString(),key.kind){true}==true
+    private fun resultReserved(c:Connection,change:Change):Boolean{
+        if(resultReservation(c,change.id)!=null)return true
+        val key=resultKey(change.data)?:return false
+        return c.queryOne("SELECT 1 FROM owner_result_reservation_proof WHERE coach_id=? AND duplicate_hash=?",owner,key.hash()){true}==true
+    }
+    /** Called only by the typed issue transaction after exact owner authorization and client/domain validation.
+     * Reserve absence, not a fictional row revision. Idempotent exact replay; every other request refuses. */
+    fun reserveResult(c:Connection,rowId:String,epoch:String,commandId:String,proposedData:JsonObject):Boolean{
+        val key=resultKey(proposedData)?:return false
+        if(!com.akenory.personalka.domain.Ids.V7_PATTERN.matches(rowId)||!epochPattern.matches(epoch)||
+            !epochPattern.matches(commandId)||proposedData.text("id")!=rowId)return false
+        lock(c)
+        val old=resultReservation(c,rowId)
+        if(old!=null)return old.committed==null&&old.epoch==epoch&&old.command==commandId&&MessageDigest.isEqual(old.hash,key.hash())&&
+            !resultIdExists(c,rowId)&&!duplicateResult(c,key,rowId)
+        if(resultIdExists(c,rowId)||duplicateResult(c,key,rowId)||protectedEpoch(c,owner,"result",rowId)!=null)return false
+        return c.update("""INSERT INTO owner_result_reservation_proof(coach_id,row_id,epoch,command_id,duplicate_hash)
+            VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING""",owner,rowId,epoch,commandId,key.hash())==1
+    }
+    /** Re-check absence and duplicate key under the same advisory transaction lock as ordinary push.
+     * Caller MUST insert only, then markInsertedResult in the same transaction or roll all of it back. */
+    fun canInsertResult(c:Connection,rowId:String,epoch:String,commandId:String,proposedData:JsonObject):Boolean{
+        val key=resultKey(proposedData)?:return false
+        if(proposedData.text("id")!=rowId)return false
+        lock(c)
+        val old=resultReservation(c,rowId)?:return false
+        return old.committed==null&&old.epoch==epoch&&old.command==commandId&&MessageDigest.isEqual(old.hash,key.hash())&&
+            !resultIdExists(c,rowId)&&!duplicateResult(c,key,rowId)
+    }
+    /** Registry plus committed marker are durable recovery evidence. Failure requires transaction rollback. */
+    fun markInsertedResult(c:Connection,rowId:String,epoch:String,commandId:String,expectedSeq:Long):Boolean{
+        lock(c)
+        val old=resultReservation(c,rowId)?:return false
+        if(old.committed!=null||old.epoch!=epoch||old.command!=commandId)return false
+        val actual=current(c,"result",rowId)?:return false
+        val key=resultKey(actual.data)?:return false
+        if(actual.seq!=expectedSeq||!MessageDigest.isEqual(old.hash,key.hash())||duplicateResult(c,key,rowId))return false
+        if(!mark(c,"result",rowId,expectedSeq,epoch))return false
+        return c.update("""UPDATE owner_result_reservation_proof SET committed_seq=?
+            WHERE coach_id=? AND row_id=? AND epoch=? AND command_id=? AND committed_seq IS NULL""",expectedSeq,owner,rowId,epoch,commandId)==1
+    }
+    /** Caller first proves terminal cancellation/no live lease/receipt. Never remove committed evidence here. */
+    fun releaseUncommittedResult(c:Connection,rowId:String,epoch:String,commandId:String):Boolean{
+        lock(c)
+        if(resultIdExists(c,rowId)||protectedEpoch(c,owner,"result",rowId)!=null)return false
+        return c.update("""DELETE FROM owner_result_reservation_proof WHERE coach_id=? AND row_id=? AND epoch=?
+            AND command_id=? AND committed_seq IS NULL""",owner,rowId,epoch,commandId)==1
+    }
+
     private data class Current(val seq:Long,val version:Long,val updated:Long,val data:JsonObject)
     private data class Receipt(val installation:String,val session:Long,val device:String,val hash:ByteArray,val seq:Long,val version:Long,val updated:Long)
     private fun current(c:Connection,entity:String,rowId:String):Current?=c.queryOne(
@@ -102,7 +185,7 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
         val device=body.text("device_id");val epoch=body.text("epoch");val op=body.text("operation_id")
         val entity=body.text("entity");val rowId=body.text("id")
         if(entity !in entities||!id.matches(rowId)||!id.matches(device)||!epochPattern.matches(epoch)||!op.matches(Regex("[A-Za-z0-9_-]{16,64}"))||
-            body.text("capability")!="protected_ordinary_cas_v1")bad()
+            body.text("capability")!=(if(entity=="result")"protected_ordinary_cas_result_v1" else "protected_ordinary_cas_v1"))bad()
         val base=body.n("base_seq")?.takeIf{it>0}?:bad()
         val version=body.n("version")?.takeIf{it>0}?:bad()
         val updated=body.n("updated_at")?.takeIf{it>0}?:bad()
@@ -127,6 +210,15 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
             data.text("id")!=rowId||data.text("coachId")!=row.data.text("coachId")||data.text("scope")=="CLUB"||
             row.data.n("version")!=row.version||row.data.n("updatedAt")!=row.updated||data.n("version")!=version||data.n("updatedAt")!=updated||
             data["deletedAt"] !in listOf(null,JsonNull))return conflict(row)
+        if(entity=="result"){
+            // Initial protected correction permits time alone (plus canonical stamps), never structural changes or delete.
+            val k=resultKey(row.data)?:return conflict(row)
+            val reservation=resultReservation(c,rowId)?:return conflict(row)
+            val mutable=setOf("timeCs","version","updatedAt")
+            if(reservation.committed==null||!MessageDigest.isEqual(reservation.hash,k.hash())||resultKey(data)!=k||
+                data.n("timeCs")?.let{it in 1..599999L}!=true||
+                (data.filterKeys{it !in mutable}) != (row.data.filterKeys{it !in mutable}))return conflict(row)
+        }
         val canonicalVersion=row.version+1;val canonicalUpdated=maxOf(now(),row.updated+1)
         val canonical=JsonObject(data+mapOf("version" to JsonPrimitive(canonicalVersion),"updatedAt" to JsonPrimitive(canonicalUpdated)))
         val seq=c.queryOne("""UPDATE sync_row SET version=?,updated_at=?,device_id=?,data=?::jsonb,seq=nextval('sync_seq')
@@ -144,7 +236,7 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
         val device=body.text("device_id");val epoch=body.text("epoch");val op=body.text("operation_id")
         val entity=body.text("entity");val rowId=body.text("id")
         if(entity !in entities||!id.matches(rowId)||!id.matches(device)||!epochPattern.matches(epoch)||!op.matches(Regex("[A-Za-z0-9_-]{16,64}"))||
-            body.text("capability")!="protected_ordinary_cas_v1")bad()
+            body.text("capability")!=(if(entity=="result")"protected_ordinary_cas_result_v1" else "protected_ordinary_cas_v1"))bad()
         val seq=body.n("seq")?.takeIf{it>0}?:bad();val version=body.n("version")?.takeIf{it>0}?:bad();val updated=body.n("updated_at")?.takeIf{it>0}?:bad()
         lock(c)
         if(!lease.boundDevice(c,coach,session,credential,device)||protectedEpoch(c,owner,entity,rowId)!=epoch)forbidden()

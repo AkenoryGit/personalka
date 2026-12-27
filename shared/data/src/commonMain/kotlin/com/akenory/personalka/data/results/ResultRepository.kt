@@ -46,14 +46,25 @@ class ResultRepository(private val db: PersonalkaDatabase, private val clock: ()
      * Новый результат ([id] = `null`) или правка. Сообщение — «Личный рекорд, − 7,00», если результат быстрее
      * прежнего лучшего на этой дистанции (5.11), иначе «Результат сохранён».
      */
-    suspend fun save(draft: ResultDraft, id: String? = null): ResultSaved {
+    suspend fun save(draft: ResultDraft, id: String? = null): ResultSaved = saveInternal(draft, id, null)
+
+    /**
+     * Trusted typed proof only: caller has checked ownership, revision and absence within its outer write transaction.
+     * Same card result path, with a pre-reserved fresh UUID instead of generating another on retry.
+     */
+    internal suspend fun createWithReservedId(draft: ResultDraft, reservedId: String): ResultSaved {
+        require(Ids.V7_PATTERN.matches(reservedId) && trainings.result(reservedId) == null)
+        return saveInternal(draft, null, reservedId)
+    }
+
+    private suspend fun saveInternal(draft: ResultDraft, id: String?, reservedId: String?): ResultSaved {
         val now = clock()
         val others = trainings.resultsOf(draft.clientId).map { it.toItem() }
         val gain = ResultRules.recordGain(others, draft.event, draft.timeCs, exceptId = id)
         val before = id?.let { trainings.result(it) }
         val sync = before?.sync?.touched(now) ?: SyncFields.new(coachId(), now)
         val entity = ResultEntity(
-            id = before?.id ?: Ids.newId(now),
+            id = before?.id ?: reservedId ?: Ids.newId(now),
             sync = sync,
             clientId = draft.clientId,
             date = draft.date,

@@ -330,6 +330,10 @@ interface TrainingDao {
     @Query("SELECT * FROM result WHERE clientId = :clientId AND deletedAt IS NULL ORDER BY date, id")
     fun observeResultsOf(clientId: String): Flow<List<ResultEntity>>
 
+    /** Includes tombstones: guarded create must not silently recreate a previously removed result. */
+    @Query("SELECT * FROM result WHERE clientId = :clientId ORDER BY date, id")
+    suspend fun resultRowsOf(clientId: String): List<ResultEntity>
+
     @Query("SELECT * FROM result WHERE id = :id")
     suspend fun result(id: String): ResultEntity?
 

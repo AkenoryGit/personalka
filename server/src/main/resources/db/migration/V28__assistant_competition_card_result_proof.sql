@@ -42,13 +42,13 @@ CREATE TABLE assistant_result_create_intent (
     payload_retired_at BIGINT,
     CONSTRAINT assistant_result_payload_shape CHECK(
       (payload_nonce IS NOT NULL AND octet_length(payload_nonce)=12 AND payload_cipher IS NOT NULL AND payload_retired_at IS NULL)
-      OR (state='ACKNOWLEDGED' AND payload_nonce IS NULL AND payload_cipher IS NULL AND payload_retired_at>0)
+      OR (state='ACKNOWLEDGED' AND payload_nonce IS NULL AND payload_cipher IS NULL AND payload_retired_at IS NOT NULL AND payload_retired_at>0)
     ),
     CONSTRAINT assistant_result_receipt_shape CHECK(
       (state IN ('COMMITTED','ACKNOWLEDGED') AND receipt IS NOT NULL AND submitted_hash IS NOT NULL AND octet_length(submitted_hash)=32)
       OR (state NOT IN ('COMMITTED','ACKNOWLEDGED') AND receipt IS NULL AND submitted_hash IS NULL)
     ),
-    CONSTRAINT assistant_result_ack_shape CHECK((state='ACKNOWLEDGED' AND acknowledged_at>0) OR (state<>'ACKNOWLEDGED' AND acknowledged_at IS NULL)),
+    CONSTRAINT assistant_result_ack_shape CHECK((state='ACKNOWLEDGED' AND acknowledged_at IS NOT NULL AND acknowledged_at>0) OR (state<>'ACKNOWLEDGED' AND acknowledged_at IS NULL)),
     UNIQUE (coach_id,result_id)
 );
 CREATE INDEX assistant_result_owner_state ON assistant_result_create_intent(coach_id,state,issued_at);
