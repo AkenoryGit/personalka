@@ -36,7 +36,7 @@ class AssistantWriteRuntimeProofTest{
         assertFails{AssistantWriteRuntime.prepare(database,auth,a,config.copy(adminEmails=setOf("a@example.test","b@example.test")),now,mapOf(AssistantWriteRuntime.PROFILE to "enrollment"))}
         assertFails{AssistantWriteRuntime.prepare(database,auth,a,config,now,mapOf(AssistantWriteRuntime.PROFILE to "scoped"))}
         val enrollment=assertNotNull(AssistantWriteRuntime.prepare(database,auth,a,config,now,mapOf(AssistantWriteRuntime.PROFILE to "enrollment")))
-        assertFalse(enrollment.scopesAvailable);assertNull(enrollment.move);assertNull(enrollment.diary)
+        assertFalse(enrollment.scopesAvailable);assertNull(enrollment.move);assertNull(enrollment.diary);assertNull(enrollment.result)
         assertFalse(enrollment.enrollment.workerEnabled)
         assertEquals(0,database.tx{c->c.queryOne("SELECT count(*) FROM assistant_grant"){it.getInt(1)}})
         val file=Files.createTempFile("synthetic-profile-key",".json",PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
@@ -44,7 +44,13 @@ class AssistantWriteRuntimeProofTest{
         try{
             Files.writeString(file,buildJsonObject{put("active","synthetic");put("keys",buildJsonObject{put("synthetic",Base64.getEncoder().encodeToString(key))})}.toString())
             val runtime=assertNotNull(AssistantWriteRuntime.prepare(database,auth,a,config,now,mapOf(AssistantWriteRuntime.PROFILE to "scoped",AssistantWriteRuntime.KEY_FILE to file.toString())))
-            assertTrue(runtime.scopesAvailable);assertNotNull(runtime.move);assertNotNull(runtime.diary)
+            assertTrue(runtime.scopesAvailable);assertNotNull(runtime.move);assertNotNull(runtime.diary);assertNull(runtime.result)
+            val resultEnv=mapOf(AssistantWriteRuntime.PROFILE to "scoped",AssistantWriteRuntime.KEY_FILE to file.toString(),AssistantWriteRuntime.RESULT_PROFILE to "enabled")
+            val resultRuntime=assertNotNull(AssistantWriteRuntime.prepare(database,auth,a,config,now,resultEnv))
+            assertNotNull(resultRuntime.result);assertFalse(database.tx{resultRuntime.resultReady(it,auth.accounts)})
+            val invalidResult=assertNotNull(AssistantWriteRuntime.prepare(database,auth,a,config,now,resultEnv+(AssistantWriteRuntime.RESULT_PROFILE to "unknown")))
+            assertTrue(invalidResult.scopesAvailable);assertNull(invalidResult.result)
+            assertEquals(0,database.tx{c->c.queryOne("SELECT count(*) FROM assistant_grant"){it.getInt(1)}})
             assertFalse(database.tx{runtime.ready(it,auth.accounts)})
             val grants=AssistantGrants(a,now)
             database.tx{c->assertTrue(grants.save(c,auth.accounts,0,true,true))}
@@ -60,6 +66,8 @@ class AssistantWriteRuntimeProofTest{
             val cookie=login("a@example.test");val foreign=login("b@example.test")
             suspend fun page(id:String,key:String)=client.get("/admin/coaches/$id"){header(HttpHeaders.Cookie,key)}.bodyAsText()
             val html=page(owner,cookie)
+            assertFalse("Настроить право записи результата" in html)
+            assertEquals(HttpStatusCode.NotFound,client.get("/assistant/competition-result-proof").status)
             assertTrue("Сохранить права изменений" in html);assertFalse("Сохранить права изменений" in page(other,cookie));assertFalse("Сохранить права изменений" in page(owner,foreign))
             fun csrf(h:String)=assertNotNull(Regex("""name="csrf" value="([^"]+)"""").find(h)).groupValues[1]
             suspend fun scopes(id:String=owner,keyCookie:String?=cookie,origin:String="https://assistant.example.test",code:String=csrf(html),revision:Long=rev)=
