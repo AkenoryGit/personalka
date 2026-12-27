@@ -28,22 +28,22 @@ internal class AssistantCompetitionResultCreatePlanning(private val owner:String
         return c.query("""SELECT id,data->>'coachId',seq,version,updated_at,
             concat_ws(' ',data->>'lastName',data->>'firstName',nullif(data->>'middleName',''))
             FROM sync_row WHERE owner=? AND entity='client' AND deleted_at IS NULL AND data->>'status'='ACTIVE'
-            AND (data->>'scope') IS DISTINCT FROM 'CLUB'
+            AND (data->>'scope') IS DISTINCT FROM 'CLUB' AND data->>'id'=id AND data->>'version'=version::text AND data->>'updatedAt'=updated_at::text AND data->'deletedAt'='null'::jsonb
             AND (lower(trim(concat_ws(' ',data->>'lastName',data->>'firstName')))=lower(?) OR
                  lower(trim(concat_ws(' ',data->>'firstName',data->>'lastName')))=lower(?) OR
                  lower(trim(concat_ws(' ',data->>'lastName',data->>'firstName',nullif(data->>'middleName',''))))=lower(?))
             ORDER BY id LIMIT 2""",owner,name,name,name){rs->
             val local=rs.getString(2).orEmpty();val version=rs.getLong(4)
             Client(rs.getString(1),local,rs.getLong(3),DiaryRevision(version.toInt(),rs.getLong(5)),rs.getString(6).orEmpty())
-                .takeIf{version in 0..Int.MAX_VALUE.toLong()&&idPattern.matches(it.id)&&idPattern.matches(local)&&it.sequence>0&&it.revision.updatedAt>=0&&it.displayName.isNotBlank()}
+                .takeIf{version in 1..Int.MAX_VALUE.toLong()&&idPattern.matches(it.id)&&idPattern.matches(local)&&it.sequence>0&&it.revision.updatedAt>0&&it.displayName.isNotBlank()}
         }.singleOrNull()
     }
 
     /** Explicit fields; no venue/title, pool, style or date inferred by this planner. */
     fun valid(draft:Draft):Boolean =
-        draft.date<=ClubTime.today(now())&&draft.event.poolM in ResultRules.POOLS&&
+        draft.date.year>=1900&&draft.date<=ClubTime.today(now())&&draft.event.poolM in ResultRules.POOLS&&
         draft.event.distanceM in ResultRules.distances(draft.event.style)&&draft.timeCs in 1..599999&&
-        (draft.eventName==null||(draft.eventName.isNotBlank()&&draft.eventName==draft.eventName.trim()&&draft.eventName.length<=256&&!draft.eventName.any{it.isISOControl()}))
+        (draft.eventName!=null&&draft.eventName.isNotBlank()&&draft.eventName==draft.eventName.trim()&&draft.eventName.length<=256&&!draft.eventName.any{it.isISOControl()})
 
     /** No duplicate attempt decision in this first command. Any same-day same-event competition result or a
      * matching start blocks creation even if the value/title differs. Exact id absence includes tombstones. */
@@ -52,7 +52,7 @@ internal class AssistantCompetitionResultCreatePlanning(private val owner:String
         val current=c.queryOne("""SELECT data->>'coachId',seq,version,updated_at,
           concat_ws(' ',data->>'lastName',data->>'firstName',nullif(data->>'middleName',''))
           FROM sync_row WHERE owner=? AND entity='client' AND id=? AND deleted_at IS NULL AND data->>'status'='ACTIVE'
-          AND (data->>'scope') IS DISTINCT FROM 'CLUB'""",owner,client.id){rs->
+          AND (data->>'scope') IS DISTINCT FROM 'CLUB' AND data->>'id'=id AND data->>'version'=version::text AND data->>'updatedAt'=updated_at::text AND data->'deletedAt'='null'::jsonb""",owner,client.id){rs->
             rs.getString(1)==client.localCoachId&&rs.getLong(2)==client.sequence&&rs.getLong(3)==client.revision.version.toLong()&&
               rs.getLong(4)==client.revision.updatedAt&&rs.getString(5)==client.displayName
         }

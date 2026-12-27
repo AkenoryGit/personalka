@@ -22,7 +22,7 @@ class AssistantCompetitionResultCreatePlanningTest{
     private fun start()=buildJsonObject{put("competitionId","meet");put("entryId","entry");put("clientId","person-a");put("style","BACKSTROKE");put("distanceM",50)}
     private fun java.sql.Connection.seed(owner:String,entity:String,id:String,seq:Long,data:JsonObject,deleted:Long?=null){
         update("INSERT INTO sync_row(owner,entity,id,version,updated_at,device_id,data,seq,coach_id,deleted_at) VALUES(?,?,?,1,1000,'fixture',?::jsonb,?,?,?)",
-            owner,entity,id,data.toString(),seq,owner,deleted)
+            owner,entity,id,buildJsonObject{data.forEach{(k,v)->put(k,v)};put("id",id);put("version",1);put("updatedAt",1000);put("deletedAt",deleted?.let{JsonPrimitive(it)}?:JsonNull)}.toString(),seq,owner,deleted)
     }
     @Test fun exactOwnSelectionAndReadOnlyRefusals()=runBlocking{
         val db=Database.connect(TestDb.fresh())
@@ -33,6 +33,7 @@ class AssistantCompetitionResultCreatePlanningTest{
         assertFalse(planner.valid(AssistantCompetitionResultCreatePlanning.Draft(LocalDate(2025,9,12),draft.event,3721,null)))
         assertFalse(planner.valid(AssistantCompetitionResultCreatePlanning.Draft(date,draft.event,0,null)))
         assertFalse(planner.valid(AssistantCompetitionResultCreatePlanning.Draft(date,draft.event,3721," untrimmed ")))
+        assertFalse(planner.valid(AssistantCompetitionResultCreatePlanning.Draft(date,draft.event,3721,null)))
         db.tx{c->
             c.seed(a,"client","person-a",1,client("Synthetic"))
             c.seed(b,"client","person-b",2,client("Synthetic"))
