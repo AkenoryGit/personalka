@@ -25,6 +25,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.HttpHeaders
 import io.ktor.http.headersOf
+import io.ktor.http.content.TextContent
 import com.akenory.personalka.data.account.MemoryTokens
 import com.akenory.personalka.data.prefs.MemoryPrefs
 import com.akenory.personalka.domain.sync.SyncRules
@@ -283,5 +284,52 @@ class ProtectedLinkedCompetitionResultLedgerTest{
             assertEquals(0,db.syncDao().pending());assertEquals(1,pulls)
             assertNotNull(db.clientDao().client(safeClient))
         }finally{normal.close();secure.close();db.close()}
+    }
+
+    @Test fun ordinaryStandaloneCasAndAckUseLinkedAdmissionAndDeniedAckIsRetained():Unit=runBlocking{
+        setup()
+        var allowAck=false
+        var writes=0
+        var acks=0
+        var op=""
+        val event=SwimEvent(SwimStyle.FREESTYLE,50,25)
+        val date=LocalDate(2024,1,1)
+        clients.results.save(ResultDraft(r.clientId,date,event,4567,ResultKind.COMPETITION,"Synthetic standalone"))
+        val result=db.trainingDao().resultsOf(r.clientId).single()
+        clean();now+=1000
+        val base=db.useWriterConnection{conn->conn.immediateTransaction{assertNotNull(SyncOutbox.read(this,"result",result.id))}}
+        val secure=HttpClient(MockEngine{request->
+            assertEquals("protected_linked_ordinary_v1",request.headers["X-Personalka-Linked-Ordinary-Capability"])
+            assertEquals("fixture_installation",request.headers["X-Personalka-Installation"])
+            assertEquals("fixture_secret",request.headers["X-Personalka-Installation-Secret"])
+            val payload=Json.parseToJsonElement((request.body as TextContent).text).jsonObject
+            assertEquals("protected_ordinary_cas_result_v1",payload.getValue("capability").jsonPrimitive.content)
+            val headers=headersOf(HttpHeaders.ContentType,"application/json")
+            if(request.url.toString().endsWith("/write")){
+                writes++;op=payload.getValue("operation_id").jsonPrimitive.content
+                respond(buildJsonObject{put("status","accepted");put("operation_id",op);put("seq",20);put("version",2);put("updated_at",now+500)}.toString(),HttpStatusCode.OK,headers)
+            }else{
+                assertTrue(request.url.toString().endsWith("/ack"));acks++
+                assertEquals(op,payload.getValue("operation_id").jsonPrimitive.content)
+                if(!allowAck)respond("""{"code":"linked_upgrade_required","message":"Synthetic recovery required"}""",HttpStatusCode.Conflict,headers)
+                else respond(buildJsonObject{put("status","acknowledged");put("operation_id",op);put("seq",20)}.toString(),HttpStatusCode.OK,headers)
+            }
+        })
+        try{
+            val ordinary=ordinary(secure)
+            assertTrue(ordinary.primeProtectedResults(r.epoch,listOf(DiaryCanonicalBase(DiaryRowRef("result",result.id),15,base))))
+            // Unlinked ordinary time correction remains available; this is not a linked start correction.
+            clients.results.save(ResultDraft(r.clientId,date,event,4500,ResultKind.COMPETITION,"Synthetic standalone"),result.id)
+            ordinary.flush("fixture_token","fixture_device")
+            assertEquals(1,writes);assertEquals(1,acks)
+            assertEquals(0,db.syncDao().pending())
+            assertEquals(4500,db.trainingDao().result(result.id)?.timeCs)
+            assertEquals(1,ordinary.pendingReceiptAcknowledgements())
+            // Server denied receipt ACK, so it remains until an exact later admission.
+            allowAck=true
+            ordinary.flush("fixture_token","fixture_device")
+            assertEquals(1,writes);assertEquals(2,acks)
+            assertEquals(0,ordinary.pendingReceiptAcknowledgements())
+        }finally{secure.close();db.close()}
     }
 }

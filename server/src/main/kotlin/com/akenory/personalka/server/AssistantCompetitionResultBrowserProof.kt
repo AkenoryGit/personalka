@@ -173,7 +173,7 @@ internal fun Route.assistantCompetitionResultBrowserProof(database:Database,acce
             AssistantCompetitionResultBrowserOutcome.Denied->return@post call.denied()
             is AssistantCompetitionResultBrowserOutcome.Refused->return@post call.respondHtml(HttpStatusCode.Conflict){resultShell("Результат не подготовлен"){
                 p{+resultRefusal(outcome.reason)}
-                if(outcome.reason==AssistantCompetitionResultBrowserRefusal.TITLE_CONFLICT)outcome.canonicalTitle?.let{canonical->p{+"Название найденного собственного соревнования: "+canonical}}
+                if(outcome.reason==AssistantCompetitionResultBrowserRefusal.TITLE_CONFLICT)outcome.canonicalTitle?.let{canonical->p{+("Название найденного собственного соревнования: "+canonical)}}
                 p{+"Ничего не сохранено."}
                 a(href=RESULT_BROWSER_ROOT){+"Назад"}
             }}
