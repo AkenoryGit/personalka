@@ -124,4 +124,33 @@ class ProtectedResultCreateLedgerTest {
             assertEquals(r.timeCs+10,db.trainingDao().result(saved.id)?.timeCs)
         }finally{http.close();db.close()}
     }
+
+    /** Ordinary pull can see the server commit before worker receipt replay (process/network loss).
+     * It must not move the local pending intent into conflict, rewrite it or clear its outbox. */
+    @Test fun incomingCanonicalBeforeReceiptReplayRetainsImmutableLocalIntent():Unit=runBlocking{
+        setup()
+        val http=HttpClient(MockEngine{error("local receive proof has no network")})
+        try{
+            val intent=assertNotNull(ledger().create(r,r.clientSequence,client))
+            val row=canonical(intent)
+            val ordinary=OwnerProtectedOrdinaryLedgerProof(db,SyncApi(http){"https://fixture.invalid"},http,{"https://fixture.invalid"},
+                {_,_->null},{now})
+            val change=buildJsonObject{
+                put("entity","result");put("id",r.resultId);put("seq",12);put("version",1)
+                put("updated_at",now+500);put("deleted_at",JsonNull);put("protected_epoch",r.epoch);put("data",row)
+            }
+            db.useWriterConnection{conn->conn.immediateTransaction{
+                assertTrue(ordinary.observe(this,change))
+                assertEquals(intent.row,SyncOutbox.read(this,"result",r.resultId))
+            }}
+            assertEquals(1,db.syncDao().pending())
+            assertTrue(db.syncDao().nextUnreserved(50).isEmpty())
+            // New ledger instance means the immutable local request is reconstructed from durable state.
+            assertEquals(intent.row,ledger().prepared(r)?.row)
+            assertNotNull(ledger().acknowledge(r,intent,12,now+500,row,digest(row)))
+            assertNotNull(ledger().acceptedReceipt(r))
+            assertEquals(0,db.syncDao().pending())
+            assertEquals(now+500,db.trainingDao().result(r.resultId)?.sync?.updatedAt)
+        }finally{http.close();db.close()}
+    }
 }
