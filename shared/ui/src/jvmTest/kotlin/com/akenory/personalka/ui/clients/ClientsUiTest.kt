@@ -478,7 +478,10 @@ class ClientsUiTest {
         val result=runBlocking{assertNotNull(db.trainingDao().result(resultId))}
         val client=runBlocking{assertNotNull(db.clientDao().client(id))}
         show()
-        openCard("Тестов Клиент")
+        // This fixture has a result, so the card has tabs and initially opens Trainings, not Info.
+        awaitNode(hasTestTag(clientRowTag("Тестов Клиент")))
+        onNodeWithTag(clientRowTag("Тестов Клиент")).performClick()
+        awaitNode(hasTestTag(CARD_MENU_TAG))
         menu("Удалить полностью")
         onNodeWithText("Дальше").performClick()
         onNodeWithTag(DELETE_SURNAME_TAG).performTextInput("Тестов")
