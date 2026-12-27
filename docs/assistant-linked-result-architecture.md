@@ -1,4 +1,4 @@
-# Linked competition-start result — isolated next pilot
+# Linked competition-start result — scoped pilot
 
 The already deployed 824/28 standalone result permission does not authorize edits to linked competition starts. Existing grant remains intact; V30 adds independent default-off result_linked_create, explicit owner choice after every active device is upgraded, clean and ready. Technical profile requires existing scoped result profile and key, separate exact flag and protocol capability. No roster/start creation, place/rank changes, corrections, delete, or competition editing through assistant.
 
@@ -10,4 +10,4 @@ Ordinary domain safety: a linked result/start must be updated atomically, so sin
 
 Future protocol import (owner requested after first real pilot): allow an uploaded final protocol to populate an owner-only draft list, exact match each athlete/meet/event/category as applicable, explicit measured time units, no invented rank/PB, linked vs standalone/duplicates/corrections clearly flagged, no cross-coach disclosure or publication. Confirm exact selected changes, each idempotent and individually auditable; preview totals/ambiguous rows, not a bulk generic sync or blind overwrite. No batch actual write until supplied protocol and separate user authorization. First real pilot must be a single exact requested result with authenticated preview and verified ACK.
 
-Status: isolated development, no new linked grant, actual record or production change.
+Status 27 Dec: 858/schema30 server-only deployed and independent technical linked profile postflight passed (#52070287453); existing grants preserved, linked grant false; no actual command/record written. Private owner APK851 verified; owner must upgrade in place, sync clean, then explicitly grant linked scope. See current handoff for exact evidence and rollback boundary.
