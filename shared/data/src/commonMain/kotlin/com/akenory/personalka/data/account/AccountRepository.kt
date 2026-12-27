@@ -204,6 +204,27 @@ class AccountRepository(
         }catch(e:AccountException){null}
     }
 
+    /** Exact active cohort and result-aware server route; no unfamiliar kind reaches old app permit. */
+    suspend fun assistantResultWorkerPermit(device:String):AssistantWorkerAdmission?=installationBusy.withLock{
+        val token=tokens.read()?:return@withLock null
+        val store=installationStore?:return@withLock null
+        if(!store.hasRecord())return@withLock null
+        try{
+            val session=exactSession(token)?:return@withLock null
+            val origin=api.bindingOrigin()?:return@withLock null
+            val record=store.currentForSession(origin,session)?.takeIf{it.bound}?:return@withLock null
+            val active=cohortStatus(api.cohort(token,record,device))?:return@withLock null
+            val epoch=active.epoch?.takeIf{active.state=="ACTIVE"}?:return@withLock null
+            val reply=api.resultPermit(token,record,device,epoch)
+            if(tokens.read()!=token||reply.keys!=setOf("epoch","installation_id","device_id","result_enabled")||
+                reply.string("epoch")!=epoch||reply.string("installation_id")!=record.installation||reply.string("device_id")!=device)return@withLock null
+            val enabled=(reply["result_enabled"]as? JsonPrimitive)?.takeUnless{it.isString}?.booleanOrNull?:return@withLock null
+            AssistantWorkerAdmission(token,record,device,epoch,if(enabled)setOf("result")else emptySet(),true)
+        }catch(e:AccountException){null}
+    }
+    /** Platform vault supplies SHA256 only; no key, token or record value exposed to a log. */
+    fun assistantResultDigest(text:String):String=installationStore?.baselineDigest(text)?:error("result digest unavailable")
+
     private fun cohortStatus(reply:JsonObject):AssistantCohortStatus?{
         if(reply.keys!=setOf("state","epoch","active","bound","ready","cursor","rows"))return null
         val state=reply.string("state")?.takeIf{it in setOf("OFF","PREPARING","ACTIVE","PAUSED")}?:return null

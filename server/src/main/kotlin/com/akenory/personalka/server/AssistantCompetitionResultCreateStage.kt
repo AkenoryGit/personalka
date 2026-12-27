@@ -44,12 +44,12 @@ internal fun Route.assistantCompetitionResultCreateProof(database:Database,auth:
     assistantCompetitionResultBrowserProof(database,access,now,store)
     assistantCompetitionResultGrantProof(database,auth,access,now,ready::ready)
     val root="/api/v1/assistant/competition-result-create"
-    for(action in listOf("readiness","next","reserve","basis","commit","ack"))post("$root/$action"){
+    for(action in listOf("permit","readiness","next","reserve","basis","commit","ack"))post("$root/$action"){
         if(!limits.allow("result-"+action))return@post call.respond(HttpStatusCode.TooManyRequests)
         val body=call.receiveObject()
         val required=setOf("device_id","epoch","capability")+(when(action){
             "readiness"->setOf("cursor","pending")
-            "next"->emptySet()
+            "permit","next"->emptySet()
             "commit"->setOf("command_id","result")
             "ack"->setOf("command_id","seq","canonical_digest")
             else->setOf("command_id")
@@ -64,7 +64,7 @@ internal fun Route.assistantCompetitionResultCreateProof(database:Database,auth:
         val capability=t("capability")?:return@post call.respond(HttpStatusCode.BadRequest)
         val id=t("command_id")
         if(!device.matches(Regex("[A-Za-z0-9_-]{1,64}"))||!epoch.matches(Regex("[A-Za-z0-9_-]{1,128}"))||
-            capability!=AssistantCompetitionResultCreateStore.CAPABILITY||(action !in setOf("readiness","next")&&(id==null||!id.matches(Regex("[A-Za-z0-9_-]{1,64}")))))
+            capability!=AssistantCompetitionResultCreateStore.CAPABILITY||(action !in setOf("permit","readiness","next")&&(id==null||!id.matches(Regex("[A-Za-z0-9_-]{1,64}")))))
             return@post call.respond(HttpStatusCode.BadRequest)
         val result=database.tx{c->
             val (coach,session)=auth.accounts.session(c,token)?:return@tx null
@@ -72,6 +72,14 @@ internal fun Route.assistantCompetitionResultCreateProof(database:Database,auth:
             val actualEpoch=if(id==null)stage.cohort.selection(c)?.epoch else c.queryOne("SELECT epoch FROM assistant_result_create_intent WHERE coach_id=? AND command_id=?",stage.owner,id){it.getString(1)}
             if(actualEpoch!=epoch)return@tx null
             when(action){
+                "permit"->{
+                    if(AssistantGrants(access,now).eligible(c,auth.accounts)==null||!stage.lease.boundDevice(c,coach,session,credential,device))return@tx null
+                    val selection=stage.cohort.selection(c)?:return@tx null
+                    val selected=selection.session==session&&selection.device==device&&selection.installation==credential.installation
+                    val scope=c.queryOne("SELECT result_competition_create FROM assistant_grant WHERE coach_id=? AND enabled AND schedule_read",stage.owner){it.getBoolean(1)}==true
+                    val recovery=c.queryOne("SELECT 1 FROM assistant_result_create_intent WHERE coach_id=? AND mobile_session_id=? AND installation_id=? AND device_id=? AND state IN ('RESERVED','COMMITTED') LIMIT 1",stage.owner,session,credential.installation,device){true}==true
+                    buildJsonObject{put("epoch",epoch);put("installation_id",credential.installation);put("device_id",device);put("result_enabled",selected&&(scope||recovery))}
+                }
                 "readiness"->if(AssistantGrants(access,now).eligible(c,auth.accounts)!=null&&ready.report(c,coach,session,credential,device,epoch,n("cursor")?:-1,n("pending")?:-1,capability))
                     buildJsonObject{put("state","READY");put("all_ready",ready.ready(c))}else null
                 "next"->store.next(c,coach,session,credential,device,capability)
