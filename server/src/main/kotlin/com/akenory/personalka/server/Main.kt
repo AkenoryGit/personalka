@@ -41,6 +41,7 @@ fun Application.trener(
     val enrollment=assistantWriteRuntime?.enrollment?:assistantEnrollmentProof
     val move=assistantWriteRuntime?.move?:assistantTypedMove
     val diary=assistantWriteRuntime?.diary?:assistantDiaryWire
+    val result=assistantWriteRuntime?.result?:assistantCompetitionResultStage
     install(CallLogging) {
         // Токен кабинета в журнал не попадает (6.2): ссылка — как пароль.
         format { call -> "${call.response.status()}: ${call.request.local.method.value} ${maskCabinet(call.request.local.uri)}" }
@@ -63,8 +64,8 @@ fun Application.trener(
                 assistantTypedMoveProof(database,auth,it,sync.now,move)
             if(diary!=null&&it.mode==AssistantMode.DURABLE_OTP)
                 assistantDiaryWireProof(database,auth,it,sync.now,diary)
-            if(assistantCompetitionResultStage!=null&&it.mode==AssistantMode.DURABLE_OTP)
-                assistantCompetitionResultCreateProof(database,auth,it,sync.now,assistantCompetitionResultStage)
+            if(result!=null&&it.mode==AssistantMode.DURABLE_OTP)
+                assistantCompetitionResultCreateProof(database,auth,it,sync.now,result)
         }
     }
 }

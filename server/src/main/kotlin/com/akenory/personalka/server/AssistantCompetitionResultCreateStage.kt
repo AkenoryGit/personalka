@@ -12,7 +12,10 @@ import java.sql.Connection
 class AssistantCompetitionResultCreateStage internal constructor(
     internal val owner:String,internal val cohort:OwnerProtectedCohortProof,internal val lease:AssistantInstallationLeaseProof,
     internal val registry:OwnerProtectedCasProof,internal val keys:DiaryPayloadKeys,
-)
+){
+    internal fun keysReady(c:Connection)=c.query("SELECT DISTINCT payload_key_id FROM assistant_result_create_intent WHERE coach_id=? AND payload_cipher IS NOT NULL",owner){it.getString(1)}.all(keys::canRead)
+    internal fun ready(c:Connection)=keysReady(c)&&AssistantResultDeviceReadyProof(owner,cohort,lease).ready(c)
+}
 
 internal class AssistantResultDeviceReadyProof(private val owner:String,private val cohort:OwnerProtectedCohortProof,private val lease:AssistantInstallationLeaseProof){
     private fun cursor(c:Connection)=maxOf(c.queryOne("SELECT COALESCE(max(seq),0) FROM sync_row WHERE owner IN (?,?)",owner,Sync.CLUB){it.getLong(1)}?:0,
@@ -57,10 +60,10 @@ internal class AssistantResultDeviceReadyProof(private val owner:String,private 
 internal fun Route.assistantCompetitionResultCreateProof(database:Database,auth:Auth,access:AssistantAccess,now:()->Long,stage:AssistantCompetitionResultCreateStage){
     require(stage.owner==access.coachId)
     val ready=AssistantResultDeviceReadyProof(stage.owner,stage.cohort,stage.lease)
-    val store=AssistantCompetitionResultCreateStore(access,auth,stage.cohort,stage.lease,stage.registry,stage.keys,now,ready::ready)
+    val store=AssistantCompetitionResultCreateStore(access,auth,stage.cohort,stage.lease,stage.registry,stage.keys,now,stage::ready)
     val limits=RateLimit(30,now)
     assistantCompetitionResultBrowserProof(database,access,now,store)
-    assistantCompetitionResultGrantProof(database,auth,access,now,ready::ready)
+    assistantCompetitionResultGrantProof(database,auth,access,now,stage::ready)
     val root="/api/v1/assistant/competition-result-create"
     for(action in listOf("permit","readiness","next","reserve","basis","commit","ack"))post("$root/$action"){
         if(!limits.allow("result-"+action))return@post call.respond(HttpStatusCode.TooManyRequests)

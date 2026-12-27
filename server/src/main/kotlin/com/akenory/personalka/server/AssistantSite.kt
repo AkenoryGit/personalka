@@ -481,6 +481,7 @@ private suspend fun ApplicationCall.assistantPage(view: View.Schedule, csrf: Str
                 p { +"Отдельные подтверждаемые операции. Для выполнения откройте приложение на выбранном устройстве." }
                 if("move" in view.writeKinds)p{a(href="/assistant/move-write-proof"){+"Перенести тренировку"}}
                 if("diary" in view.writeKinds)p{a(href="/assistant/diary-proof"){+"Записать дневник проведённой тренировки"}}
+                if("result" in view.writeKinds)p{a(href="/assistant/competition-result-proof"){+"Добавить результат соревнования в карточку клиента"}}
             }
             p { +("Часовой пояс: " + snapshot.zone.id) }
             p { +("Последний обмен с сервером: " + (snapshot.syncedAt?.atZoneSameInstant(snapshot.zone)?.format(slotFormat) ?: "неизвестен")) }

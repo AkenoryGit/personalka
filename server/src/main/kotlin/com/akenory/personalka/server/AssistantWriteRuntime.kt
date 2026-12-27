@@ -7,11 +7,13 @@ import java.sql.Connection
  * Guard-only ordinary sync remains independent of this profile. */
 class AssistantWriteRuntime internal constructor(
     internal val owner:String,internal val enrollment:AssistantEnrollmentRequestProof,
-    internal val move:AssistantTypedMoveStage?,internal val diary:AssistantDiaryWireStage?,
+    internal val move:AssistantTypedMoveStage?,internal val diary:AssistantDiaryWireStage?,internal val result:AssistantCompetitionResultCreateStage?,
     private val keys:DiaryPayloadKeys?,private val access:AssistantAccess,private val now:()->Long,
     private val ownerEmail:String,
 ){
     internal val scopesAvailable get()=move!=null&&diary!=null&&keys?.persistent==true
+    internal val resultScopeAvailable get()=result!=null
+    internal fun resultReady(c:Connection,accounts:Accounts)=ownerEligible(c,accounts)&&result?.ready(c)==true
     internal fun ownerEligible(c:Connection,accounts:Accounts)=AssistantGrants(access,now).eligible(c,accounts)?.email==ownerEmail
     internal fun ready(c:Connection,accounts:Accounts):Boolean=
         scopesAvailable&&ownerEligible(c,accounts)&&enrollment.cohort?.selection(c)!=null&&keysReady(c)
@@ -20,13 +22,14 @@ class AssistantWriteRuntime internal constructor(
     }==true
     internal fun kinds(c:Connection,accounts:Accounts):Set<String>{
         if(!ready(c,accounts))return emptySet()
-        return c.queryOne("SELECT schedule_move_write,diary_read AND diary_create FROM assistant_grant WHERE coach_id=? AND enabled AND schedule_read",owner){
-            buildSet{if(it.getBoolean(1))add("move");if(it.getBoolean(2))add("diary")}
+        return c.queryOne("SELECT schedule_move_write,diary_read AND diary_create,result_competition_create FROM assistant_grant WHERE coach_id=? AND enabled AND schedule_read",owner){
+            buildSet{if(it.getBoolean(1))add("move");if(it.getBoolean(2))add("diary");if(it.getBoolean(3)&&resultReady(c,accounts))add("result")}
         }.orEmpty()
     }
     companion object{
         const val PROFILE="TRENER_ASSISTANT_WRITE_PROFILE"
         const val KEY_FILE="TRENER_ASSISTANT_DIARY_KEY_FILE"
+        const val RESULT_PROFILE="TRENER_ASSISTANT_RESULT_PROFILE"
         /** Invalid/unsafe profile throws a generic error; caller keeps read-only and guard service running. */
         internal suspend fun prepare(database:Database,auth:Auth,access:AssistantAccess?,config:ServerConfig,now:()->Long,env:Map<String,String>):AssistantWriteRuntime?{
             val mode=env[PROFILE]?.trim().orEmpty()
@@ -45,7 +48,9 @@ class AssistantWriteRuntime internal constructor(
             val cohort=requireNotNull(enrollment.cohort)
             val move=ring?.let{AssistantTypedMoveStage(0,"","",canonicalClockProof=true,lease=lease,runtimePriming=true,cohort=cohort,registry=registry)}
             val diary=ring?.let{AssistantDiaryWireStage(0,"","",canonicalClockProof=true,lease=lease,runtimePriming=true,cohort=cohort,registry=registry,keyRing=it)}
-            return AssistantWriteRuntime(a.coachId,enrollment,move,diary,ring,a,now,email)
+            // Distinct exact flag, absent by default; invalid/additional result profile never disables existing scoped runtime.
+            val result=ring?.takeIf{env[RESULT_PROFILE]=="enabled"}?.let{AssistantCompetitionResultCreateStage(a.coachId,cohort,lease,registry,it)}
+            return AssistantWriteRuntime(a.coachId,enrollment,move,diary,result,ring,a,now,email)
         }
     }
 }

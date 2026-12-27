@@ -313,6 +313,11 @@ object AdminHtml {
                 button(type=ButtonType.submit,classes="btn"){+"Сохранить права изменений"}
             }
         }
+        if(page.assistantResultScopeAvailable){
+            h3{+"Результаты соревнований"}
+            p("mut"){+(if(grant.competitionResult)"Отдельное право включено." else "Отдельное право пока выключено. Нужна проверка всех устройств." )}
+            p{a(href="/admin/coaches/${page.coach.coach.id}/assistant-competition-result-scope-proof"){+"Настроить право записи результата в карточку"}}
+        }
         if (grant.events.isNotEmpty()) {
             h3 { +"Последние действия" }
             ul("card lst") {

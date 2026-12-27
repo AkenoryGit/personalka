@@ -137,7 +137,8 @@ fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: Se
             assistantEnrollment?.takeIf{assistantGrants?.ownerId==it.owner && it.owner==session.coach.id && summary.coach.id==session.coach.id}?.binding?.roster(c),
             assistantEnrollment?.takeIf{assistantGrants?.ownerId==it.owner && it.owner==session.coach.id && summary.coach.id==session.coach.id}?.cohort?.status(c),
             writeRuntime?.takeIf{it.owner==session.coach.id&&summary.coach.id==session.coach.id&&assistantGrants?.ownerId==it.owner}?.scopesAvailable==true,
-            writeRuntime?.takeIf{it.owner==session.coach.id&&summary.coach.id==session.coach.id&&assistantGrants?.ownerId==it.owner}?.ready(c,accounts)==true)
+            writeRuntime?.takeIf{it.owner==session.coach.id&&summary.coach.id==session.coach.id&&assistantGrants?.ownerId==it.owner}?.ready(c,accounts)==true,
+            writeRuntime?.takeIf{it.owner==session.coach.id&&summary.coach.id==session.coach.id&&assistantGrants?.ownerId==it.owner}?.resultScopeAvailable==true)
 
     get(AdminHtml.CSS_PATH) {
         val css = ADMIN_CSS ?: return@get call.respondText("", ContentType.Text.CSS, HttpStatusCode.NotFound)
@@ -464,7 +465,7 @@ data class AdminCoachPage(
     val assistantEnrollmentRequests:List<AssistantEnrollmentReview>?=null,
     val assistantBindingRoster:AssistantInstallationBindingProof.Roster?=null,
     val assistantCohort:OwnerProtectedCohortProof.Status?=null,
-    val assistantWriteScopesAvailable:Boolean=false,val assistantWriteReady:Boolean=false,
+    val assistantWriteScopesAvailable:Boolean=false,val assistantWriteReady:Boolean=false,val assistantResultScopeAvailable:Boolean=false,
 )
 
 /**
