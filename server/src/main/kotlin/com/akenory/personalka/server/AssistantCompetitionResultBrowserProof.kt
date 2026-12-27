@@ -311,6 +311,7 @@ internal fun Route.assistantLinkedCompetitionResultGrantProof(
         val allow=view.status.eligible&&view.status.enabled&&view.status.scheduleRead&&view.ready
         call.respondHtml{resultShell("Отдельное право: результат существующего старта"){
             p{+"Запись времени одного точно выбранного существующего старта и связанного результата в карточку своего клиента. Нельзя менять состав участников, места, соревнование или другие результаты."}
+            p{+"Обновите и синхронизируйте все используемые устройства. После начала первой защищённой записи старое или неподтверждённое устройство сможет читать данные, но не отправлять изменения до обновления и сверки. Несинхронизированные записи сохраняются; не удаляйте приложение и не очищайте данные."}
             if(!allow&&!view.enabled)p{+"Подключение пока недоступно: требуется активный доступ и готовность всех устройств к записи связанных стартов."}
             else form(action="/admin/coaches/"+access.coachId+LINKED_RESULT_SCOPE_SUFFIX,method=FormMethod.post){
                 input(InputType.hidden,name="csrf"){value=view.session.csrf}

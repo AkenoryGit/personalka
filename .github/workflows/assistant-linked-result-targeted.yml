@@ -1,0 +1,58 @@
+name: Ассистент — isolated linked result typed proof
+on:
+  push:
+    branches: ['feature/assistant-linked-competition-result-create']
+    paths:
+      - 'server/**'
+      - 'shared/**'
+      - '.github/workflows/assistant-competition-result-targeted.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    if: github.ref == 'refs/heads/feature/assistant-linked-competition-result-create'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: trener_test
+          POSTGRES_PASSWORD: trener_test
+          POSTGRES_DB: trener_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U trener_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TRENER_TEST_DB_URL: jdbc:postgresql://127.0.0.1:5432/trener_test
+      TRENER_TEST_DB_USER: trener_test
+      TRENER_TEST_DB_PASSWORD: trener_test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Exact Ktor browser mobile result command, guard and migration
+        run: |
+          cat > "$RUNNER_TEMP/result-test-logging.init.gradle" <<'GROOVY'
+          allprojects { tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { testLogging { events 'failed'; exceptionFormat = 'full' } } }
+          GROOVY
+          ./gradlew -I "$RUNNER_TEMP/result-test-logging.init.gradle" :server:test --tests '*AssistantLinkedCompetitionResultCreateWireTest' --tests '*OwnerLinkedResultGuardTest' --tests '*AssistantWriteRuntimeProofTest' --tests '*AssistantCompetitionResultCreatePlanningTest' --tests '*AssistantCompetitionResultCreateWireTest' --tests '*AssistantCompetitionResultBrowserProofTest' --tests '*OwnerResultReservationGuardTest' --tests '*ProtectedGuardMigrationProofTest' --console=plain
+      - name: Count exact proof tests, fail closed if any missing
+        run: |
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          expected=["AssistantLinkedCompetitionResultCreateWireTest","OwnerLinkedResultGuardTest","AssistantWriteRuntimeProofTest","AssistantCompetitionResultCreatePlanningTest","AssistantCompetitionResultCreateWireTest","AssistantCompetitionResultBrowserProofTest","OwnerResultReservationGuardTest","ProtectedGuardMigrationProofTest"]
+          for name in expected:
+              files=list(pathlib.Path("server/build/test-results/test").glob("*"+name+".xml"))
+              assert len(files)==1, "proof result absent: "+name
+              s=ET.parse(files[0]).getroot()
+              assert int(s.attrib["tests"])>0 and all(int(s.attrib[k])==0 for k in ("failures","errors","skipped"))
+              print("PASS:",name,s.attrib["tests"])
+          PY

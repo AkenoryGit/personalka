@@ -94,7 +94,7 @@ internal class ProtectedLinkedCompetitionResultLedger(private val db:PersonalkaD
     /** Canonical bases + both protected shadows + actual repository writes + immutable intents in one transaction. */
     suspend fun create(r:AssistantLinkedCompetitionResultCreateRequest,bases:List<DiaryCanonicalBase>):Intent?=try{
         db.withWriteTransaction{
-            val base= db.useWriterConnection{conn->conn.immediateTransaction{
+            val base:JsonObject= db.useWriterConnection{conn->conn.immediateTransaction<JsonObject?>{
                 val wanted=dependency(r)
                 if(mode()!=r.epoch||bases.size!=wanted.size||bases.map{it.ref}.toSet()!=wanted.keys||
                     one("SELECT COUNT(*) FROM sync_outbox"){it.getLong(0)}!=0L||
