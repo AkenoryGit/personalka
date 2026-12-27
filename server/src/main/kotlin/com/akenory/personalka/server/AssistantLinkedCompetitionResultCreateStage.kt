@@ -65,7 +65,7 @@ internal class AssistantLinkedResultDeviceReadyProof(private val owner:String,pr
     }
 }
 internal fun Route.assistantLinkedCompetitionResultCreateProof(database:Database,auth:Auth,access:AssistantAccess,now:()->Long,
-    stage:AssistantLinkedCompetitionResultCreateStage,store:AssistantLinkedCompetitionResultCreateStore){
+    stage:AssistantLinkedCompetitionResultCreateStage,store:AssistantLinkedCompetitionResultCreateStore,mcp:McpBatches?=null){
     require(stage.owner==access.coachId)
     val ready=AssistantLinkedResultDeviceReadyProof(stage.owner,stage.cohort,stage.lease)
     val grants=AssistantGrants(access,now);val limits=RateLimit(30,now)
@@ -110,7 +110,7 @@ internal fun Route.assistantLinkedCompetitionResultCreateProof(database:Database
                 }
                 "readiness"->if(grants.eligible(c,auth.accounts)!=null&&ready.report(c,coach,session,credential,device,epoch,n("cursor")?:-1,n("pending")?:-1,capability,n("registry_count")?:-1,t("registry_digest").orEmpty()))
                     buildJsonObject{put("state","READY");put("all_ready",ready.ready(c))}else null
-                "next"->store.next(c,coach,session,credential,device,capability)
+                "next"->store.next(c,coach,session,credential,device,capability,mcp)
                 "reserve"->store.reserve(c,coach,session,credential,device,capability,requireNotNull(id))
                 "basis"->store.basis(c,coach,session,credential,device,capability,requireNotNull(id))
                 "commit"->(body["rows"]as? JsonObject)?.let{store.commit(c,coach,session,credential,device,capability,requireNotNull(id),it)}

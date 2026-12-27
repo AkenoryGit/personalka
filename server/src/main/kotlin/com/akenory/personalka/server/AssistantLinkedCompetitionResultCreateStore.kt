@@ -95,14 +95,21 @@ internal class AssistantLinkedCompetitionResultCreateStore(
         val t=target(c)?:return null;val r=p.plan.request
         if(t!=p.target||p.rev!=rev||!same(p.browser,browserHash(key))||!same(p.secret,previewHash(secret))||
             planner.recheck(c,r,p.plan.clientName)==null)return null
-        val plain=buildJsonObject{put("request",requestJson(r));put("client_name",p.plan.clientName)}.toString().toByteArray(Charsets.UTF_8)
+        enqueue(c,p.plan,rev,t,p.browser,p.secret)
+        synchronized(previews){previews.remove(id)}
+        return "QUEUED"
+    }
+    /** Both callers hold grant + sync locks and revalidate the exact approved dependencies. */
+    internal fun enqueue(c:Connection,plan:AssistantLinkedCompetitionResultPlanning.Plan,rev:Long,
+                         t:OwnerProtectedCohortProof.Selection,browser:ByteArray,secret:ByteArray){
+        val r=plan.request
+        val id=r.commandId
+        val plain=buildJsonObject{put("request",requestJson(r));put("client_name",plan.clientName)}.toString().toByteArray(Charsets.UTF_8)
         val enc=try{keys.seal(aad(id,r.epoch,rev),plain)}finally{plain.fill(0)}
         check(c.update("""INSERT INTO assistant_linked_result_create_intent(command_id,coach_id,epoch,grant_revision,mobile_session_id,installation_id,device_id,
           start_id,result_id,issued_at,expires_at,state,browser_hash,preview_hash,payload_key_id,payload_nonce,payload_cipher)
           VALUES(?,?,?,?,?,?,?,?,?,?,?,'QUEUED',?,?,?,?,?)""",id,owner,r.epoch,rev,t.session,t.installation,t.device,
-          r.startId,r.resultId,r.issuedAt,r.expiresAt,p.browser,p.secret,enc.keyId,enc.nonce,enc.cipher)==1)
-        synchronized(previews){previews.remove(id)}
-        return "QUEUED"
+          r.startId,r.resultId,r.issuedAt,r.expiresAt,browser,secret,enc.keyId,enc.nonce,enc.cipher)==1)
     }
     private fun stored(c:Connection,id:String):Stored?=c.queryOne("""SELECT epoch,grant_revision,mobile_session_id,installation_id,device_id,
       state,payload_key_id,payload_nonce,payload_cipher,receipt::text,submitted_hash,start_id,result_id,issued_at,expires_at
@@ -156,12 +163,16 @@ internal class AssistantLinkedCompetitionResultCreateStore(
         return rows.toSet()==setOf("competition_start" to r.startId,"result" to r.resultId)&&rows.size==2
     }
     private fun payload(s:Stored)=JsonObject(requestJson(s.request)+("state" to JsonPrimitive(s.state)))
-    fun next(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,device:String,capability:String):JsonObject?{
+    fun next(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,device:String,capability:String,mcp:McpBatches?=null):JsonObject?{
         if(!authorized(c,coach,session,credential,device,capability))return null
         val rev=revision(c,true);lock(c)
-        val id=c.queryOne("""SELECT command_id FROM assistant_linked_result_create_intent WHERE coach_id=? AND mobile_session_id=? AND installation_id=? AND device_id=?
+        fun pending()=c.queryOne("""SELECT command_id FROM assistant_linked_result_create_intent WHERE coach_id=? AND mobile_session_id=? AND installation_id=? AND device_id=?
             AND state IN ('QUEUED','RESERVED','COMMITTED') ORDER BY CASE state WHEN 'COMMITTED' THEN 0 WHEN 'RESERVED' THEN 1 ELSE 2 END,issued_at LIMIT 1""",owner,session,credential!!.installation,device){it.getString(1)}
-            ?:return state("IDLE")
+        // Always finish existing protected work first. The optional pilot never replaces mobile admission.
+        val id=pending() ?: run {
+            if(mcp==null || rev==null || !mcp.resume(c,session,credential!!.installation,device)) return state("IDLE")
+            pending() ?: return state("IDLE")
+        }
         val s=stored(c,id)?:return null
         if(s.state=="QUEUED"&&live(c,s,rev)==null){
             val next=if(now()>=s.request.expiresAt)"EXPIRED" else if(rev!=s.rev)"REVOKED" else "CONFLICT"

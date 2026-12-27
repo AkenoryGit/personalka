@@ -329,3 +329,45 @@ internal fun Route.assistantTypedMoveProof(database:Database,auth:Auth,access:As
         call.respondJson(result)
     }
 }
+
+/** Typed adapter only. The existing worker performs full local domain validation before reserving. */
+internal class McpMoveCandidate(val stamp:String,val lesson:String,val enqueue:(String)->String)
+
+internal class McpMoves(access:AssistantAccess,auth:Auth,stage:AssistantTypedMoveStage,private val now:()->Long) {
+    private val store=MoveWriteStore(access,auth,stage,now)
+    private val owner=access.coachId
+    init { require(stage.canonicalClockProof && stage.cohort!=null && stage.registry!=null && stage.lease!=null) }
+
+    fun plan(c:Connection,q:JsonObject,p:McpPrincipal):McpMoveCandidate? {
+        if(store.revision(c)!=p.revision || !store.fence(c)) return null
+        val row=store.source(c,q.text("training_id")) ?: return null
+        val selection=store.selectionKey(c) ?: return null
+        val target=runCatching{ LocalDateTime.parse(q.text("new_start")) }.getOrNull() ?: return null
+        if(row.revision.start.toString()!=q.text("old_start") || row.seq.toString()!=q.text("source_seq")) return null
+        val issued=now()
+        val r=AssistantMoveRequest(UUID.randomUUID().toString(),row.localCoach,row.id,row.revision,target,
+            issued,issued+AssistantMoveRules.MAX_TTL_MS)
+        if(AssistantMoveRules.problem(r,issued,ClubTime.now(issued))!=null) return null
+        // Match exactly one expected participant, including hidden/cancelled rows in the cardinality check.
+        val athlete=c.query("""SELECT concat_ws(' ',u.data->>'lastName',u.data->>'firstName',nullif(u.data->>'middleName',''))
+            FROM sync_row part LEFT JOIN sync_row u ON u.owner=part.owner AND u.entity='client'
+              AND u.id=part.data->>'clientId' AND u.deleted_at IS NULL AND u.data->>'status'='ACTIVE'
+              AND u.data->>'scope' IS DISTINCT FROM 'CLUB' AND part.data->>'status'='EXPECTED'
+            WHERE part.owner=? AND part.entity='participation' AND part.deleted_at IS NULL AND part.data->>'trainingId'=?
+              AND EXISTS(SELECT 1 FROM sync_row ty WHERE ty.owner IN (part.owner,'') AND ty.entity='training_type'
+                AND ty.id=? AND ty.deleted_at IS NULL AND ty.data->>'kind'='PERSONAL') LIMIT 2""",
+            owner,row.id,row.revision.typeId){it.getString(1)}.singleOrNull()?.takeIf{it.isNotBlank()} ?: return null
+        val occupied=c.queryOne("""SELECT 1 FROM sync_row WHERE owner=? AND entity='training' AND id<>?
+            AND deleted_at IS NULL AND data->>'status' IS DISTINCT FROM 'CANCELLED'
+            AND substring(data->>'start',1,10)=? AND (data->>'start')::timestamp < ?::timestamp + ? * interval '1 minute'
+            AND (data->>'start')::timestamp + (data->>'durationMin')::int * interval '1 minute' > ?::timestamp LIMIT 1""",
+            owner,row.id,target.date.toString(),target.toString(),row.revision.durationMin,target.toString()){true}
+        if(occupied==true || c.queryOne("""SELECT 1 FROM assistant_move_write_intent WHERE coach_id=? AND training_id=?
+            AND state IN ('QUEUED','RESERVED','COMMITTED') LIMIT 1""",owner,row.id){true}==true) return null
+        val deps=store.deps(c)
+        return McpMoveCandidate("$deps|${row.seq}|$selection","$athlete · ${row.revision.durationMin} мин") { batch->
+            store.insert(c,WritePreview(r,row.seq,deps,p.revision,mcpHash(p.id),mcpHash(batch),selection))
+            r.commandId
+        }
+    }
+}

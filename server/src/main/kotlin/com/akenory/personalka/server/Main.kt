@@ -36,6 +36,7 @@ fun Application.trener(
     assistantEnrollmentProof: AssistantEnrollmentRequestProof? = null,
     assistantWriteRuntime:AssistantWriteRuntime?=null,
     assistantCompetitionResultStage:AssistantCompetitionResultCreateStage?=null,
+    mcpClient:McpClientConfig?=null,
 ) {
     require(assistantWriteRuntime==null||(assistantWriteRuntime.owner==assistant?.coachId&&assistantEnrollmentProof==null&&assistantTypedMove==null&&assistantDiaryWire==null&&assistantCompetitionResultStage==null))
     val enrollment=assistantWriteRuntime?.enrollment?:assistantEnrollmentProof
@@ -64,8 +65,11 @@ fun Application.trener(
                 assistantTypedMoveProof(database,auth,it,sync.now,move)
             if(diary!=null&&it.mode==AssistantMode.DURABLE_OTP)
                 assistantDiaryWireProof(database,auth,it,sync.now,diary)
-            if(result!=null&&it.mode==AssistantMode.DURABLE_OTP)
-                assistantCompetitionResultCreateProof(database,auth,it,sync.now,result)
+            if(result!=null&&it.mode==AssistantMode.DURABLE_OTP) {
+                val mcp=if(mcpClient!=null && result.linked!=null)
+                    assistantMcp(database,auth,it,sync.now,mcpClient,result.linked,move) else null
+                assistantCompetitionResultCreateProof(database,auth,it,sync.now,result,mcp)
+            }
         }
     }
 }
@@ -76,6 +80,13 @@ fun Application.purgeDaily(database: Database, sync: Sync) {
         while (true) {
             try {
                 val purged = database.tx { sync.purge(it) }
+                // Retire expired reviews even if nobody reconnects or the optional MCP routes are off.
+                database.tx { c ->
+                    val now=sync.now()
+                    c.update("""UPDATE assistant_mcp_batch SET state='EXPIRED',cipher=NULL,nonce=NULL,decided_ms=?
+                        WHERE state IN ('PREVIEW','WAITING') AND deadline_ms<=?""",now,now)
+                    c.update("DELETE FROM assistant_mcp_spent_refresh WHERE expires_ms<=?",now)
+                }
                 if (purged > 0) log.info("Стёрто удалённых записей синхронизации: $purged")
             } catch (e: Exception) {
                 log.error("Не удалось стереть старые удалённые записи: ${e.message}", e)
@@ -113,7 +124,7 @@ fun main() {
         catch(_:Exception){log.warn("Assistant write profile unavailable; ordinary guard and existing read-only access remain active");null}
     embeddedServer(Netty, port = config.port, host = config.host) {
         trener(database, auth = auth, sync = sync, server = ServerState(serverVersion, java.io.File(config.backupStatus)),
-            assistant = access,assistantWriteRuntime=writeRuntime)
+            assistant = access,assistantWriteRuntime=writeRuntime,mcpClient=McpClientConfig.fromEnv(System.getenv()))
         purgeDaily(database, sync)
     }.start(wait = true)
 }

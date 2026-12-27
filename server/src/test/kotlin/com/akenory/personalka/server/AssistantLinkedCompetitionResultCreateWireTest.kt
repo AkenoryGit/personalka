@@ -1,6 +1,9 @@
 package com.akenory.personalka.server
 
 import com.akenory.personalka.data.account.*
+import com.akenory.personalka.data.calendar.CalendarRepository
+import com.akenory.personalka.data.training.SaveResult
+import com.akenory.personalka.domain.training.TrainingDraft
 import com.akenory.personalka.data.assistant.*
 import com.akenory.personalka.data.clients.ClientRepository
 import com.akenory.personalka.data.results.ResultRepository
@@ -33,7 +36,10 @@ import kotlin.test.*
 /** Real Ktor browser/mobile routes, PostgreSQL, actual Room result repository and durable worker recovery.
  * Synthetic only; native Android/Chromium full UI remains separate. */
 class AssistantLinkedCompetitionResultCreateWireTest{
-    @Test fun linkedPermissionExactExistingStartAndAtomicWorkerRecovery()=testApplication{
+    @Test fun linkedPermissionExactExistingStartAndAtomicWorkerRecovery()=fixture(false)
+    @Test fun mcpBatchToActualRoomAndCanonicalAck()=fixture(true)
+
+    private fun fixture(mcp:Boolean)=testApplication{
         val db=Database.connect(TestDb.fresh())
         val owner="0193a1b2-0000-7000-8000-00000000000a";val other="0193a1b2-0000-7000-8000-00000000000b"
         var now=ClubTime.toMillis(LocalDateTime(2025,9,11,15,0))
@@ -62,7 +68,9 @@ class AssistantLinkedCompetitionResultCreateWireTest{
             override fun newSecret()=Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also{SecureRandom().nextBytes(it)})
             override fun fingerprint(secret:String)=MessageDigest.getInstance("SHA-256").digest(secret.toByteArray()).joinToString(""){(it.toInt()and 255).toString(16).padStart(2,'0')}
         }
-        application{trener(db,auth=auth,sync=Sync{now},assistant=access,protectedCasProof=registry,assistantEnrollmentProof=enrollment,assistantCompetitionResultStage=stage)}
+        val moveStage=if(mcp) AssistantTypedMoveStage(0,"","",canonicalClockProof=true,lease=lease,
+            runtimePriming=true,cohort=cohort,registry=registry) else null
+        application{trener(db,auth=auth,sync=Sync{now},assistant=access,protectedCasProof=registry,assistantEnrollmentProof=enrollment,assistantCompetitionResultStage=stage,assistantTypedMove=moveStage,mcpClient=if(mcp) pilotConfig else null)}
         val http=createClient{followRedirects=false}
         val phone=inMemoryPersonalkaDatabase()
         try{
@@ -70,9 +78,12 @@ class AssistantLinkedCompetitionResultCreateWireTest{
             val account=AccountRepository(AccountApi(http,http){"https://localhost"},MemoryTokens(tokens[0]),prefs,"Fixture",AssistantInstallationStore(Vault())){owner}
             val api=SyncApi(http){"https://localhost"}
             val ordinary=OwnerProtectedOrdinaryLedgerProof(phone,api,http,{"https://localhost"},{token,origin->account.assistantOrdinaryCredential(token,origin)}){now}
+            val ledger=ProtectedPlanLedgerProof(phone,http,canonicalClockProof=true){"https://localhost"}
             val sync=SyncRepository(phone,api,MemoryTokens(tokens[0]),prefs,owner={"a@example.test"},
-                protectedProof=ProtectedPlanLedgerProof(phone,http,canonicalClockProof=true){"https://localhost"},protectedOrdinary=ordinary){now}
-            SettingsRepository(phone){now}.completeFirstRun(CoachName("Fixture","Coach"),ReferenceRules.defaultPlaces,ReferenceRules.defaultTypes)
+                protectedProof=ledger,protectedOrdinary=ordinary){now}
+            val calendar=CalendarRepository(phone){now}
+            val settings=SettingsRepository(phone){now}
+            settings.completeFirstRun(CoachName("Fixture","Coach"),ReferenceRules.defaultPlaces,ReferenceRules.defaultTypes)
             val clients=ClientRepository(phone){now++}
             val clientId=clients.create(ClientDraft("Synthetic","Athlete"))
             val compId=clients.competitions.create(CompetitionDraft("Fixture meet",LocalDate(2025,9,10),25))
@@ -80,6 +91,16 @@ class AssistantLinkedCompetitionResultCreateWireTest{
             val entryId=assertNotNull(clients.competitions.row(compId).first()).participants.single().id
             clients.competitions.saveStart(entryId,null,SwimStyle.BACKSTROKE,50,4123,null,7)
             val startId=assertNotNull(clients.competitions.row(compId).first()).participants.single().starts.single().id
+            val secondId=if(mcp) clients.create(ClientDraft("Second","Swimmer")) else null
+            if(mcp) {
+                val pt=settings.types.first().single{it.shortName=="ПТ"}.id
+                val pool=settings.places.first().single{it.shortName=="ББ"}.id
+                assertIs<SaveResult.Saved>(calendar.forms.create(TrainingDraft(LocalDateTime(2025,9,12,16,0),pt,listOf(clientId),null,pool,50)))
+                clients.competitions.add(compId,listOf(requireNotNull(secondId)))
+                val secondEntry=clients.competitions.row(compId).first()!!.participants.single{it.clientId==secondId}
+                clients.competitions.saveStart(secondEntry.id,null,SwimStyle.FREESTYLE,50,4000,null,5)
+                clients.competitions.saveStart(entryId,null,SwimStyle.BUTTERFLY,50,4300,null,2)
+            }
             now+=1000
             assertTrue(sync.connect());assertEquals(0,phone.syncDao().pending())
             account.refresh()
@@ -126,10 +147,43 @@ class AssistantLinkedCompetitionResultCreateWireTest{
             // Existing standalone result grant must not silently authorize linked start mutation.
             assertEquals(0,db.tx{c->c.queryOne("SELECT count(*) FROM assistant_linked_result_create_intent"){it.getInt(1)}})
             browserKey=db.tx{c->
+                if(mcp)assertTrue(grants.saveWriteScopes(c,auth.accounts,grants.status(c,auth.accounts).revision,true,false){linked.ready(c)})
                 assertTrue(grants.saveLinkedResultScope(c,auth.accounts,grants.status(c,auth.accounts).revision,true,{linked.ready(c)}))
                 assertTrue(grants.status(c,auth.accounts).competitionResult)
                 browserOpen(c)
             }
+            if(mcp) {
+                val chosen=AssistantMobileCredential(credential.installation,credential.secret)
+                val interrupted=AssistantLinkedCompetitionResultCreateClient(phone,sync,http,{"https://localhost"},chosen,::digestText,{true},
+                    afterCommit={throw IllegalStateException("mcp fixture interruption")})
+                val worker=AssistantLinkedCompetitionResultCreateClient(phone,sync,http,{"https://localhost"},chosen,::digestText,{true})
+                val mover=AssistantTypedMoveProofClient(phone,calendar,sync,ledger,http,{"https://localhost"},{now},
+                    canonicalClockProof=true,installation=chosen,runtimePriming=true,retainBases=true)
+                runMcpBatch(db,auth,access,linked,http,other,{now},tick={now+=it},
+                    move={mover.runNext(tokens[0],device,epoch)?.state},
+                    interrupt={interrupted.runNext(tokens[0],device,epoch)},
+                    advance={worker.runNext(tokens[0],device,epoch)?.state},
+                    editOffline={clients.competitions.saveStart(entryId,
+                        clients.competitions.row(compId).first()!!.participants.single{it.id==entryId}.starts.single{it.place==2}.id,
+                        SwimStyle.BUTTERFLY,50,4300,null,3)},
+                    refresh={now+=1000;assertTrue(sync.sync());assertTrue(worker.reportReadiness(tokens[0],epoch))})
+                val starts=clients.competitions.row(compId).first()!!.participants.flatMap{it.starts}
+                assertEquals(3,starts.size)
+                assertEquals(4123,starts.single{it.id==startId}.entryCs)
+                assertEquals(7,starts.single{it.id==startId}.place)
+                assertEquals(3,starts.single{it.entryCs==4300}.place)
+                val firstCard=clients.results.results(clientId).first()
+                val secondCard=clients.results.results(requireNotNull(secondId)).first()
+                assertEquals(3801,secondCard.single().timeCs)
+                assertEquals(setOf(3721,3911),firstCard.map{it.timeCs}.toSet())
+                val results=firstCard+secondCard
+                assertEquals(3,results.size)
+                assertEquals(setOf(3721,3801,3911),results.map{it.timeCs}.toSet())
+                starts.forEach { start->assertEquals(start.resultCs,results.single{it.id==start.resultId}.timeCs) }
+                assertEquals(0,phone.syncDao().pending())
+                return@testApplication
+            }
+            assertEquals(HttpStatusCode.NotFound,http.post("/mcp").status)
             val wrongTitle=preview("Synthetic Athlete","Different meet")
             assertEquals(HttpStatusCode.Conflict,wrongTitle.status);assertTrue("Fixture meet" in wrongTitle.bodyAsText())
             val p=preview("Athlete Synthetic");assertEquals(HttpStatusCode.OK,p.status)

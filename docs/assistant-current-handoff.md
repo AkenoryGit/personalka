@@ -1,5 +1,9 @@
 # Current Personalka assistant handoff (27 Dec; no real records included)
 
+## Feature branch only · 27 Dec · MCP pilot
+
+See [MCP configuration, limits, tests and rollback](assistant-mcp-pilot.md). Branch `feature/assistant-mcp-batch` adds optional owner OAuth, server schema 31, read tools, reviewed linked imports and one-off personal moves. The owner can approve one sealed result batch for up to 24 hours before the next foreground worker cycle. WAITING is not a write. Preserve all device checks and count only ACKNOWLEDGED as success. No production deployment, enrollment, or replay of the two prior live writes. Before any expansion verify the actual host's OAuth flow and mobile UI with synthetic devices on isolated HTTPS staging. The live notes below describe the previous production release.
+
 ## Live status — first authorized linked result confirmed (27 Dec)
 - Production 0.1.858/schema30, exact server release 464d42fc5e96768a8c2bdb5b1154cecc3a0134d6; existing scoped read/move/diary/standalone result grants retained. Separate linked technical flag enabled. Owner subsequently granted linked result permission; the authenticated browser successfully previewed the unique linked start, accepted the user's exact authorized value, and displayed the terminal status «Результат сохранён и подтверждён телефоном» after mobile synchronization. No production test record, no duplicate submission, no roster or place edits were requested. Prior zero-count snapshots below describe preactivation, not current live state. One active bound owner installation/cohort was verified before activation.
 - Owner private APK851 is ready, verified same package/signing certificate as public647 and private819; in-place update, no uninstall/clear/rebind. Private delivery details not archived. Public latest-build647 unchanged; iOS publication skipped.

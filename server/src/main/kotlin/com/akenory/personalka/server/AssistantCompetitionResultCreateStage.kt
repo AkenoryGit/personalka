@@ -58,7 +58,7 @@ internal class AssistantResultDeviceReadyProof(private val owner:String,private 
           AND r.reported_at>now()-interval '5 minutes' AND s.expires_at>now()""",owner,selected.epoch,expected.cursor,expected.count,expected.digest){it.getInt(1)}==active
     }
 }
-internal fun Route.assistantCompetitionResultCreateProof(database:Database,auth:Auth,access:AssistantAccess,now:()->Long,stage:AssistantCompetitionResultCreateStage){
+internal fun Route.assistantCompetitionResultCreateProof(database:Database,auth:Auth,access:AssistantAccess,now:()->Long,stage:AssistantCompetitionResultCreateStage,mcp:McpBatches?=null){
     require(stage.owner==access.coachId)
     val ready=AssistantResultDeviceReadyProof(stage.owner,stage.cohort,stage.lease)
     val store=AssistantCompetitionResultCreateStore(access,auth,stage.cohort,stage.lease,stage.registry,stage.keys,now,stage::ready)
@@ -66,7 +66,7 @@ internal fun Route.assistantCompetitionResultCreateProof(database:Database,auth:
     val linkedStore=stage.linked?.let{AssistantLinkedCompetitionResultCreateStore(access,auth,it.cohort,it.lease,it.registry,it.keys,now,it::ready)}
     val browser=AssistantResultBrowserComposite(access,auth,now,store,stage::ready,linkedStore)
     assistantCompetitionResultBrowserProof(database,access,now,browser)
-    if(stage.linked!=null&&linkedStore!=null)assistantLinkedCompetitionResultCreateProof(database,auth,access,now,stage.linked,linkedStore)
+    if(stage.linked!=null&&linkedStore!=null)assistantLinkedCompetitionResultCreateProof(database,auth,access,now,stage.linked,linkedStore,mcp)
     assistantCompetitionResultGrantProof(database,auth,access,now,stage::ready)
     val root="/api/v1/assistant/competition-result-create"
     for(action in listOf("permit","readiness","next","reserve","basis","commit","ack"))post("$root/$action"){

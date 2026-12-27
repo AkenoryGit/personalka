@@ -140,3 +140,8 @@ tasks.register<JavaExec>("assistantRuntimeAndroidMultiFixture") {
     classpath = sourceSets.test.get().runtimeClasspath
     mainClass.set("com.akenory.personalka.server.AssistantRuntimeAndroidMultiFixture")
 }
+
+// A Python MCP SDK run must not reuse a result from the default JVM-only checks.
+tasks.test {
+    inputs.property("mcpSdkPilot", providers.environmentVariable("PERSONALKA_MCP_SDK_TEST").orElse("0"))
+}

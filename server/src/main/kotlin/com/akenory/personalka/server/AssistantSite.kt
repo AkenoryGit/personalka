@@ -109,7 +109,7 @@ internal class AssistantSessions(private val now: () -> Long, private val random
     }
 }
 
-private data class AssistantRange(val from: LocalDate, val to: LocalDate) {
+internal data class AssistantRange(val from: LocalDate, val to: LocalDate) {
     companion object {
         fun parse(from: String?, to: String?, today: LocalDate): AssistantRange? {
             val a = if (from == null) today else runCatching { LocalDate.parse(from) }.getOrNull() ?: return null
@@ -121,8 +121,8 @@ private data class AssistantRange(val from: LocalDate, val to: LocalDate) {
 }
 
 private data class AssistantSnapshot(val syncedAt: OffsetDateTime?, val zone: ZoneId)
-private data class AssistantSlot(val start: LocalDateTime, val duration: Int?, val type: String?, val location: String?, val status: String)
-private data class AssistantSchedule(val slots: List<AssistantSlot>, val incomplete: Boolean)
+internal data class AssistantSlot(val start: LocalDateTime, val duration: Int?, val type: String?, val location: String?, val status: String, val id:String, val seq:Long)
+internal data class AssistantSchedule(val slots: List<AssistantSlot>, val incomplete: Boolean)
 
 /** Only authorized coach ID from server configuration is accepted. No client names, IDs, contacts, diary or salary.
  * Public club labels may be used for this coach's own entries; other private owners never appear in the query.
@@ -143,7 +143,7 @@ private fun snapshot(c: Connection, accounts: Accounts, access: AssistantAccess,
     return AssistantSnapshot(syncedAt, zone)
 }
 
-private fun schedule(c: Connection, access: AssistantAccess, range: AssistantRange): AssistantSchedule {
+internal fun schedule(c: Connection, access: AssistantAccess, range: AssistantRange): AssistantSchedule {
     // Limit bounds response and database work. Labels: project-owned rows first, then common club reference only.
     // Training rows always come from exactly the configured trainer, regardless of data.coachId or user input.
     val entries = c.query(
@@ -153,7 +153,7 @@ private fun schedule(c: Connection, access: AssistantAccess, range: AssistantRan
              AND r.owner = t.owner AND r.id = t.data->>'typeId' LIMIT 1),
           (SELECT r.data->>'name' FROM sync_row r WHERE r.entity = 'location' AND r.deleted_at IS NULL
              AND r.owner IN (t.owner, '') AND r.id = t.data->>'locationId'
-             ORDER BY (r.owner = t.owner) DESC LIMIT 1)
+             ORDER BY (r.owner = t.owner) DESC LIMIT 1), t.id, t.seq
         FROM sync_row t WHERE t.owner = ? AND t.entity = 'training' AND t.deleted_at IS NULL
           AND substring(t.data->>'start', 1, 10) BETWEEN ? AND ?
         ORDER BY t.data->>'start', t.id LIMIT 501
@@ -168,7 +168,7 @@ private fun schedule(c: Connection, access: AssistantAccess, range: AssistantRan
             "CANCELLED" -> "Отменено"
             else -> "Неизвестный статус"
         }
-        start?.let { AssistantSlot(it, duration, rs.getString(4)?.take(100), rs.getString(5)?.take(100), status) }
+        start?.let { AssistantSlot(it, duration, rs.getString(4)?.take(100), rs.getString(5)?.take(100), status,rs.getString(6),rs.getLong(7)) }
     }
     return AssistantSchedule(entries.take(500).filterNotNull(), entries.size > 500 || entries.any { it == null })
 }
