@@ -48,7 +48,7 @@ jobs:
       - name: Gradle (server-only candidate)
         if: github.event_name == 'push' && contains(github.event.head_commit.message, '[server-only]')
         uses: gradle/actions/setup-gradle@v6
-      # Guard-v2 candidate check uses only synthetic version ordering; actual release stays exact build number.
+      # Recheck exact guard-v2 candidate; synthetic ordering only, actual release stays exact build number.
       - name: Exact candidate jar (isolated setup check)
         if: github.event_name == 'push' && contains(github.event.head_commit.message, '[server-only]')
         run: |

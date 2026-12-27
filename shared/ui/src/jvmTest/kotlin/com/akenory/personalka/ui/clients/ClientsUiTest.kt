@@ -1,5 +1,7 @@
 package com.akenory.personalka.ui.clients
 
+import androidx.room3.useWriterConnection
+import androidx.room3.immediateTransaction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
@@ -33,6 +35,9 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import com.akenory.personalka.data.sync.ProtectedLinkedEditConflict
+import com.akenory.personalka.domain.competition.CompetitionDraft
+import com.akenory.personalka.domain.model.SwimStyle
 import com.akenory.personalka.domain.client.ClientDraft
 import com.akenory.personalka.domain.client.RelationRole
 import com.akenory.personalka.domain.format.PeriodCancelFormat
@@ -53,6 +58,7 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /** Раздел «Клиенты» (шаг 1.7, ТЗ 5.8, 5.9, 4.17; макеты ClList, ClNew, ClCardInfo, ClRelAdd, ClRelBack). */
@@ -415,6 +421,7 @@ class ClientsUiTest {
         onNodeWithTag(mergeKeepTag("Дельфинурова Аделина")).assertIsNotSelected()
         onNodeWithText("Объединить").performClick()
 
+        awaitNode(hasText("Карточки объединены"))
         onNodeWithText("Карточки объединены").assertIsDisplayed()
         waitUntil(timeoutMillis = 5_000) { all().size == 1 }
         val left = all().single().client
@@ -438,9 +445,51 @@ class ClientsUiTest {
         onNodeWithTag(DELETE_SURNAME_TAG).performTextInput("ов")
         onNodeWithText("Удалить навсегда").assertIsEnabled().performClick()
 
+        // Success is shown only once the guarded ordinary erase transaction actually completes.
+        awaitNode(hasText("Захаров Никита удалён"))
         onNodeWithText("Захаров Никита удалён").assertIsDisplayed()
         awaitNode(hasText("Пока нет клиентов"))
         assertTrue(all().isEmpty())
+    }
+
+    @Test
+    fun protectedLinkedClientEraseShowsRefusalAndKeepsCard() = runComposeUiTest {
+        val id=seed("Тестов","Клиент",Sex.MALE)
+        val db=TestData.dbOf(settings)
+        val start=runBlocking{
+            val competition=clients.competitions.create(CompetitionDraft("Synthetic protected UI",TestData.now.date,25))
+            clients.competitions.add(competition,listOf(id))
+            val entry=assertNotNull(clients.competitions.row(competition).first()).participants.single().id
+            clients.competitions.saveStart(entry,null,SwimStyle.FREESTYLE,50,null,4567,null)
+            val startId=assertNotNull(clients.competitions.row(competition).first()).participants.single().starts.single().id
+            val row=assertNotNull(db.competitionDao().start(startId))
+            // Disposable fixture of exact protected canonical start evidence; never a production DB or enrollment.
+            db.useWriterConnection{conn->conn.immediateTransaction{
+                usePrepared("""INSERT INTO sync_cas_shadow(entity,rowId,epoch,seq,canonicalJson)
+                    SELECT 'competition_start',id,'multi_ui_fixture',42,json_object('id',id,'coachId',coachId,
+                    'createdAt',createdAt,'updatedAt',updatedAt,'version',version,'deletedAt',deletedAt,
+                    'competitionId',competitionId,'entryId',entryId,'clientId',clientId,'style',style,
+                    'distanceM',distanceM,'entryCs',entryCs,'resultCs',resultCs,'place',place,'resultId',resultId)
+                    FROM competition_start WHERE id=?"""){s->s.bindText(1,startId);s.step()}
+            }}
+            row
+        }
+        val resultId=assertNotNull(start.resultId)
+        val result=runBlocking{assertNotNull(db.trainingDao().result(resultId))}
+        val client=runBlocking{assertNotNull(db.clientDao().client(id))}
+        show()
+        openCard("Тестов Клиент")
+        menu("Удалить полностью")
+        onNodeWithText("Дальше").performClick()
+        onNodeWithTag(DELETE_SURNAME_TAG).performTextInput("Тестов")
+        onNodeWithText("Удалить навсегда").assertIsEnabled().performClick()
+        awaitNode(hasText(ProtectedLinkedEditConflict.MESSAGE))
+        onNodeWithText(ProtectedLinkedEditConflict.MESSAGE).assertIsDisplayed()
+        onNodeWithText("Тестов Клиент удалён").assertDoesNotExist()
+        onNodeWithTag(CARD_MENU_TAG).assertIsDisplayed()
+        assertEquals(client,runBlocking{db.clientDao().client(id)})
+        assertEquals(start,runBlocking{db.competitionDao().start(start.id)})
+        assertEquals(result,runBlocking{db.trainingDao().result(resultId)})
     }
 
     @Test

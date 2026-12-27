@@ -3,6 +3,7 @@ on:
   push:
     branches: ['feature/assistant-linked-competition-result-create']
     paths:
+      - 'server/src/main/kotlin/com/akenory/personalka/server/AssistantLinkedCompetitionResultCreateStage.kt'
       - '.github/workflows/assistant-linked-result-guard-rollout-proof.yml'
       - '.github/scripts/assistant-linked-result-guard-rollout.py'
       - 'deploy/**'

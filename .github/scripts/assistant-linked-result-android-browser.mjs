@@ -46,6 +46,12 @@ try{
       const [response]=await Promise.all([page.waitForResponse(r=>r.url()===origin+route&&r.request().method()==="POST"),locator.click()]);
       assert.equal(response.status(),status,"fixture browser form response");
     }
+    if(phase==="create-linked"){
+      // Real OTP service enforces a 60-second cooldown. Do not bypass or alter production rate limits.
+      const prior=fs.statSync(path.join(temp,"assistant-multi-browser-code")).mtimeMs;
+      const wait=Math.max(0,61000-(Date.now()-prior));
+      if(wait>0)await new Promise(r=>setTimeout(r,wait));
+    }
     await page.goto(origin+"/assistant");
     await page.getByLabel("Почта аккаунта",{exact:true}).fill("a@example.test");
     await clickPost("/assistant/otp/send",page.getByRole("button",{name:"Получить код",exact:true}),303);
