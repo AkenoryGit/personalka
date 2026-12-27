@@ -1,5 +1,13 @@
 package com.akenory.personalka.ui.settings
 
+import org.jetbrains.skia.Image
+import org.jetbrains.skia.EncodedImageFormat
+import java.io.File
+import com.akenory.personalka.domain.format.HelperFormat
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
@@ -123,6 +131,30 @@ class SyncUiTest {
         awaitNode(hasTestTag(SERVER_ROW_TAG))
         onNodeWithTag(SERVER_ROW_TAG).performScrollTo().performClick()
         awaitNode(hasTestTag(ACCOUNT_ROW_TAG))
+    }
+
+    @Test
+    fun helperIsShownOnlyWithAddressFromServer() = runComposeUiTest {
+        coach()
+        val phone = Phone(TestData.ready())
+        phone.signIn()
+        show(phone)
+        awaitNode(hasTestTag(navTag(Section.MORE)))
+        onNodeWithTag(navTag(Section.MORE)).performClick()
+        awaitNode(hasTestTag(SERVER_ROW_TAG))
+        onNodeWithTag(HELPER_ROW_TAG).assertDoesNotExist()
+
+        server.helpers += EMAIL
+        runBlocking { phone.account.refresh() }
+        awaitNode(hasTestTag(HELPER_ROW_TAG))
+        onNodeWithTag(HELPER_ROW_TAG).performScrollTo().performClick()
+        awaitNode(hasTestTag(HELPER_COPY_TAG))
+        onNodeWithText("https://trener.example.ru/mcp").assertIsDisplayed()
+        val image = onRoot().captureToImage()
+        System.getenv("HELPER_SHOTS")?.let { File(it, "helper.png").writeBytes(Image.makeFromBitmap(image.asSkiaBitmap()).encodeToData(EncodedImageFormat.PNG)!!.bytes) }
+        onNodeWithTag(HELPER_COPY_TAG).performClick()
+        awaitNode(hasText(HelperFormat.COPIED))
+        assertEquals("https://trener.example.ru/mcp", phone.account.account.value?.helperUrl)
     }
 
     @Test

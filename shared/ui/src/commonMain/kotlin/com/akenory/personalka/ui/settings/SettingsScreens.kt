@@ -105,6 +105,7 @@ object SettingsRoute {
     const val DATA = "settings/data"
     const val SERVER = "settings/server"
     const val EXPORTS = "settings/exports"
+    const val HELPER = "settings/helper"
     const val VACATION = "settings/vacation"
     const val ACCOUNT = "settings/account"
     const val CABINETS = "settings/cabinets"
@@ -160,6 +161,7 @@ object SettingsRoute {
 internal const val PROFILE_ROW_TAG = "settings-profile"
 internal const val SERVER_ROW_TAG = "settings-server"
 internal const val EXPORTS_ROW_TAG = "settings-exports"
+internal const val HELPER_ROW_TAG = "settings-helper"
 internal const val PLACES_ROW_TAG = "settings-places"
 internal const val ADD_PLACE_TAG = "add-place"
 internal const val ADD_TYPE_TAG = "add-type"
@@ -223,6 +225,7 @@ fun SettingsScreen(
         route == SettingsRoute.REMINDERS -> ReminderSettingsScreen(calendar.reminders, reminders, notifications, scope, onBack, watch)
         route == SettingsRoute.DATA -> backup?.let { DataSettingsScreen(it, DataPart.BACKUP, messages, scope, onBack) }
         route == SettingsRoute.EXPORTS -> backup?.let { DataSettingsScreen(it, DataPart.EXPORTS, messages, scope, onBack) }
+        route == SettingsRoute.HELPER -> account?.let { HelperScreen(it, messages, onBack) }
         route == SettingsRoute.SERVER -> backup?.let { DataSettingsScreen(it, DataPart.SERVER, messages, scope, onBack, account, now, sync) { shell.open(SettingsRoute.ACCOUNT) } }
         route == SettingsRoute.ACCOUNT -> account?.let { AccountScreen(it, settings, now, messages, scope, close, sync) }
         route == SettingsRoute.PROFILE -> ProfileScreen(settings, openFeatures(account, now.date), now.date, shell, scope, messages, onBack, close)

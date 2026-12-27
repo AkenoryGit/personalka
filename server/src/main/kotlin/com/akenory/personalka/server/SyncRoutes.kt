@@ -93,31 +93,7 @@ fun Route.sync(database: Database, auth: Auth, sync: Sync) {
                 sync.synced(c, coach.id)
                 sync.pull(c, coach.id, since, limit + 1, afterPurge) ?: throw Errors.fullSync()
             }
-            val page = rows.take(limit)
-            call.respondJson(
-                buildJsonObject {
-                    putJsonArray("changes") {
-                        for (row in page) {
-                            addJsonObject {
-                                put("entity", row.entity)
-                                put("id", row.id)
-                                put("version", row.version)
-                                put("updated_at", row.updatedAt)
-                                put("deleted_at", row.deletedAt)
-                                put("device_id", row.device)
-                                put("data", row.data)
-                                put("seq", row.seq)
-                            }
-                        }
-                    }
-                    val more = rows.size > limit
-                    val last = page.lastOrNull()?.seq ?: since
-                    // После последней страницы курсор учитывает и уже стёртые записи.
-                    put("last_seq", if (more) last else maxOf(last, purged))
-                    put("has_more", more)
-                    put("purged_seq", purged)
-                },
-            )
+            call.respondJson(pullPage(rows, purged, since, limit))
         }
 
         delete("/account/data") {
@@ -132,8 +108,33 @@ fun Route.sync(database: Database, auth: Auth, sync: Sync) {
     }
 }
 
+/** Страница выдачи; [rows] — на одну строку больше [limit], если есть ещё. */
+internal fun pullPage(rows: List<StoredRow>, purged: Long, since: Long, limit: Int): JsonObject = buildJsonObject {
+    val page = rows.take(limit)
+    putJsonArray("changes") {
+        for (row in page) {
+            addJsonObject {
+                put("entity", row.entity)
+                put("id", row.id)
+                put("version", row.version)
+                put("updated_at", row.updatedAt)
+                put("deleted_at", row.deletedAt)
+                put("device_id", row.device)
+                put("data", row.data)
+                put("seq", row.seq)
+            }
+        }
+    }
+    val more = rows.size > limit
+    val last = page.lastOrNull()?.seq ?: since
+    // После последней страницы курсор учитывает и уже стёртые записи.
+    put("last_seq", if (more) last else maxOf(last, purged))
+    put("has_more", more)
+    put("purged_seq", purged)
+}
+
 /** Изменения из тела отправки; ошибка в любом — 400 на всю пачку (телефон отправляет только то, что записал сам). */
-private fun changes(body: JsonObject): List<Change> {
+internal fun changes(body: JsonObject): List<Change> {
     val list = body["changes"] as? JsonArray ?: throw Errors.badRequest("Нет списка изменений")
     if (list.size > SyncRules.PUSH_MAX) throw Errors.badRequest("Не больше ${SyncRules.PUSH_MAX} изменений за раз")
     return list.mapIndexed { i, item ->

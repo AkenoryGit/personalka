@@ -85,6 +85,7 @@ class Accounts(
     fun setPassword(c: Connection, id: String, password: String) {
         c.update("UPDATE coach SET password_hash = ? WHERE id = ?", passwords.hash(password), id)
         c.update("DELETE FROM coach_session WHERE coach_id = ?", id)
+        c.update("DELETE FROM helper_connection WHERE coach_id = ?", id)
     }
 
     /**

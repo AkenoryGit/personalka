@@ -151,6 +151,8 @@ class Sync(val now: () -> Long = System::currentTimeMillis) {
         c.update("DELETE FROM cabinet_access WHERE coach_id = ?", coachId)
         c.update("DELETE FROM consent_record WHERE coach_id = ?", coachId)
         c.update("DELETE FROM coach_session WHERE coach_id = ?", coachId)
+        c.update("DELETE FROM helper_connection WHERE coach_id = ?", coachId)
+        c.update("DELETE FROM helper_action WHERE coach_id = ?", coachId)
         return rows
     }
 

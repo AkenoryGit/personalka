@@ -55,6 +55,7 @@ import com.akenory.personalka.data.settings.SettingsRepository
 import com.akenory.personalka.domain.cabinet.ConsentDue
 import com.akenory.personalka.domain.calendar.ZoneKind
 import com.akenory.personalka.domain.format.CompetitionFormat
+import com.akenory.personalka.domain.format.HelperFormat
 import com.akenory.personalka.domain.format.MoreFormat
 import com.akenory.personalka.domain.format.ReportFormat
 import com.akenory.personalka.domain.format.TourFormat
@@ -89,6 +90,7 @@ import com.akenory.personalka.ui.settings.CALENDAR_ROW_TAG
 import com.akenory.personalka.ui.settings.COLLEAGUES_ROW_TAG
 import com.akenory.personalka.ui.settings.DATA_ROW_TAG
 import com.akenory.personalka.ui.settings.EXPORTS_ROW_TAG
+import com.akenory.personalka.ui.settings.HELPER_ROW_TAG
 import com.akenory.personalka.ui.settings.PLACES_ROW_TAG
 import com.akenory.personalka.ui.settings.PROFILE_ROW_TAG
 import com.akenory.personalka.ui.settings.RATES_ROW_TAG
@@ -323,11 +325,13 @@ fun SectionScreen(
         }
         Section.MORE -> {
             val coCoaching by remember(settings) { settings.salary.coCoaching }.collectAsState(initial = false)
+            val helperUrl = account?.account?.collectAsState()?.value?.helperUrl
             val items = MoreItem.entries.filter { item ->
                 when (item) {
                     MoreItem.COLLEAGUES -> coCoaching
                     MoreItem.CABINETS -> cabinets != null
                     MoreItem.ACCOUNT -> account != null && backup != null
+                    MoreItem.HELPER -> helperUrl != null
                     MoreItem.BACKUP, MoreItem.EXPORTS -> backup != null
                     else -> true
                 }
@@ -406,6 +410,8 @@ enum class MoreItem(
     // Только когда сервер подключён и «Кабинеты» открыты у аккаунта (шаг 2.13).
     CABINETS(SettingsRoute.CABINETS, MoreFormat.CABINETS, MoreFormat.CABINETS_NOTE, PIcons.Link, MoreGroup.SETUP, CABINETS_ROW_TAG),
     ACCOUNT(SettingsRoute.SERVER, MoreFormat.ACCOUNT, MoreFormat.ACCOUNT_NOTE, PIcons.Cloud, MoreGroup.DATA, SERVER_ROW_TAG),
+    // Только у кого подключение открыто: его адрес приходит с сервера вместе с аккаунтом.
+    HELPER(SettingsRoute.HELPER, HelperFormat.TITLE, HelperFormat.NOTE, PIcons.Chat, MoreGroup.DATA, HELPER_ROW_TAG),
     BACKUP(SettingsRoute.DATA, MoreFormat.BACKUP, MoreFormat.BACKUP_NOTE, PIcons.Save, MoreGroup.DATA, DATA_ROW_TAG),
     EXPORTS(SettingsRoute.EXPORTS, MoreFormat.EXPORTS, MoreFormat.EXPORTS_NOTE, PIcons.Download, MoreGroup.DATA, EXPORTS_ROW_TAG),
     // Знакомство с приложением (5.18, шаг 5.3б): своего экрана нет — пункт запускает знакомство заново.

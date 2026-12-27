@@ -53,6 +53,9 @@ class FakeServer {
     /** Почты, у которых открыта «Копия на сервере» (у администратора открыто всё). */
     val serverCopy = mutableSetOf<String>()
 
+    /** Почты, у которых открыты «ChatGPT и Claude». */
+    val helpers = mutableSetOf<String>()
+
     /** Версия схемы сервера: старше телефона — 503, телефон старше предыдущей — 426. */
     var schemaVersion = SyncRules.SCHEMA_VERSION
 
@@ -392,6 +395,7 @@ class FakeServer {
             }
         }
         if (session != null) {
+            if (coach.email in helpers) put("helper_url", "https://trener.example.ru/mcp")
             putJsonArray("sessions") {
                 for (s in sessions.filter { it.coach == coach }) addJsonObject {
                     put("id", s.id)

@@ -58,6 +58,8 @@ data class Account(
     val sessions: List<DeviceSession>,
     /** Администратор приостановил доступ (1.5): синхронизация и кабинеты стоят, данные в телефоне целы. */
     val suspended: Boolean = false,
+    /** Адрес подключения ChatGPT и Claude; `null` — этому аккаунту оно не открыто или сервер о нём не знает. */
+    val helperUrl: String? = null,
 )
 
 /** Ответ на действие экрана входа. */
@@ -247,6 +249,7 @@ class AccountRepository(
                 features = features,
                 sessions = sessions,
                 suspended = json.string("status") == "SUSPENDED",
+                helperUrl = json.string("helper_url")?.ifEmpty { null },
             )
         }
     }

@@ -21,6 +21,8 @@ version = "0.1.$buildNumber"
 
 dependencies {
     implementation(project(":shared:domain"))
+    // Помощник (ChatGPT, Claude) работает на сервере тем же кодом базы, что и телефон.
+    implementation(project(":shared:data"))
     implementation(libs.ktor.server.core)
     implementation(libs.ktor.server.netty)
     implementation(libs.ktor.server.call.logging)
@@ -34,7 +36,6 @@ dependencies {
     implementation(libs.flyway.core)
     implementation(libs.flyway.postgresql)
     implementation(libs.logback.classic)
-    testImplementation(project(":shared:data"))
     testImplementation(libs.kotlin.test)
     testImplementation(libs.ktor.server.test.host)
 }
@@ -86,20 +87,4 @@ tasks.register<Jar>("serverJar") {
 tasks.test {
     useJUnit()
     environment("LC_ALL", "C.UTF-8")
-}
-
-// CI-only real-browser OTP fixture. Never included in the server jar or deployed.
-tasks.register<JavaExec>("assistantOtpBrowserFixture") {
-    group = "verification"
-    dependsOn("testClasses")
-    classpath = sourceSets.test.get().runtimeClasspath
-    mainClass.set("com.akenory.personalka.server.AssistantOtpBrowserFixture")
-}
-
-// CI-only owner grant browser fixture.
-tasks.register<JavaExec>("assistantGrantBrowserFixture") {
-    group = "verification"
-    dependsOn("testClasses")
-    classpath = sourceSets.test.get().runtimeClasspath
-    mainClass.set("com.akenory.personalka.server.AssistantGrantBrowserFixture")
 }

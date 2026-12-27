@@ -26,22 +26,26 @@ fun Application.trener(
     cabinets: Cabinets = Cabinets(sync.now),
     limit: RateLimit = RateLimit(now = sync.now),
     server: ServerState = ServerState(version, null),
-    assistant: AssistantAccess? = null,
+    helper: Helper = Helper(database, auth.accounts, sync),
 ) {
     install(CallLogging) {
         // Токен кабинета в журнал не попадает (6.2): ссылка — как пароль.
         format { call -> "${call.response.status()}: ${call.request.local.method.value} ${maskCabinet(call.request.local.uri)}" }
     }
     apiErrors()
-    monitor.subscribe(ApplicationStopped) { database.close() }
+    monitor.subscribe(ApplicationStopped) {
+        helper.close()
+        database.close()
+    }
     routing {
         health(version, database)
-        auth(database, auth)
+        auth(database, auth, helper)
         sync(database, auth, sync)
         cabinets(database, auth, cabinets, limit)
         admin(database, auth)
-        adminSite(database, auth, limit, server, cabinets, assistant)
-        assistant?.let { assistantSite(database, auth, it, sync.now) }
+        adminSite(database, auth, limit, server, cabinets)
+        helperAuth(helper, limit)
+        helperMcp(helper)
     }
 }
 
@@ -83,9 +87,11 @@ fun main() {
     log.info("Схема базы — версия ${database.schemaVersion}")
     val auth = Auth(config.mailer(), config.adminEmails)
     val sync = Sync()
+    val helper = Helper(database, auth.accounts, sync, "https://${config.domain}")
     embeddedServer(Netty, port = config.port, host = config.host) {
         trener(database, auth = auth, sync = sync, server = ServerState(serverVersion, java.io.File(config.backupStatus)),
-            assistant = AssistantAccess.fromEnv(config.domain))
+            helper = helper)
+        launch { helper.keepTidy() }
         purgeDaily(database, sync)
     }.start(wait = true)
 }

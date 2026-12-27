@@ -49,6 +49,7 @@ object AdminHtml {
 
     /** Якорь раздела «Кабинеты клиентов» на странице тренера. */
     const val CABINETS_ID = "cab"
+    private const val HELPER_ID = "helper"
 
     /** Вход: почта и пароль; [error] — что не так. */
     fun login(html: HTML, error: String?) = html.shell(narrow = true) {
@@ -159,7 +160,7 @@ object AdminHtml {
     }
 
     /** Возможности тренера: переключатель и дата «до» у каждой; «Сохранить» заменяет все разом. */
-    fun coach(html: HTML, page: AdminCoachPage) = html.shell(narrow = true, sameOriginForms = page.assistantGrant != null) {
+    fun coach(html: HTML, page: AdminCoachPage) = html.shell(narrow = true) {
         div("ft") { a(href = "/admin") { +("← " + AdminFormat.ALL_COACHES) } }
         header("hd") {
             h1 { +ClubFormat.name(page.coach.coach.displayName, page.coach.coach.id == page.session.coach.id) }
@@ -196,51 +197,39 @@ object AdminHtml {
             button(type = ButtonType.submit, classes = "btn") { +AdminFormat.SAVE }
             p("mut") { +AdminFormat.APPLIES }
         }
-        page.assistantGrant?.let { assistantGrant(page, it) }
+        helper(page)
         cabinets(page.cabinets)
     }
 
-    private fun FlowContent.assistantGrant(page: AdminCoachPage, grant: AssistantGrantStatus) = section("sec") {
-        id = "assistant-grant"
-        h2 { +"Доступ ассистента" }
-        p("mut") { +"Отдельный доступ только к расписанию этого аккаунта. Не даёт входа в приложение, админку, чужие записи или права записи." }
-        if (!grant.eligible) p("mut") { +"Аккаунт или серверная копия сейчас недоступны; чтение запрещено." }
-        p("mut") { +(if (grant.expiresAt != null) "Браузер подтверждён до: " + grant.expiresAt.club() else "Нет действующего подтверждённого браузера.") }
-        val endpoint = "/admin/coaches/${page.coach.coach.id}/assistant"
-        form(action = endpoint, method = FormMethod.post, classes = "frm cf") {
-            csrf(page.session.csrf)
-            input(InputType.hidden, name = "revision") { value = grant.revision.toString() }
-            input(InputType.hidden, name = "action") { value = "save" }
-            label("chk") {
-                input(InputType.checkBox, name = "enabled") { checked = grant.enabled }
-                +"Разрешить доступ ассистента"
+    /** «ChatGPT и Claude»: кому закрыто и что подключено; «Отключить» действует сразу. */
+    private fun FlowContent.helper(page: AdminCoachPage) = section("sec") {
+        val coach = page.coach.coach
+        id = HELPER_ID
+        h2 { +"ChatGPT и Claude" }
+        p("mut") { +(if (coach.admin) "Вам открыто всегда." else if (page.helper.enabled) "Тренер подключает помощника сам: «Ещё → ChatGPT и Claude». Нужна «Копия на сервере»." else "Закрыто вами.") }
+        if (!coach.admin) {
+            form(action = "/admin/coaches/${coach.id}/helper", method = FormMethod.post) {
+                csrf(page.session.csrf)
+                input(InputType.hidden, name = "open") { value = if (page.helper.enabled) "0" else "1" }
+                button(type = ButtonType.submit, classes = "btn sec adm-small") { +(if (page.helper.enabled) "Закрыть и отключить" else "Открыть") }
             }
-            label("chk") {
-                input(InputType.checkBox, name = "schedule_read") { checked = grant.scheduleRead }
-                +"Чтение расписания"
-            }
-            p("mut") { +"Для чтения нужны оба переключателя. Изменение прав отзывает прежний браузер. Подтверждение почтой действует до 30 дней." }
-            button(type = ButtonType.submit, classes = "btn") { +"Сохранить доступ" }
         }
-        form(action = endpoint, method = FormMethod.post, classes = "frm cf") {
-            csrf(page.session.csrf)
-            input(InputType.hidden, name = "revision") { value = grant.revision.toString() }
-            input(InputType.hidden, name = "action") { value = "revoke" }
-            button(type = ButtonType.submit, classes = "btn") { +"Отозвать браузер" }
-            p("mut") { +"Если разрешение оставлено включённым, для следующего входа снова потребуется почтовый код." }
-        }
-        if (grant.events.isNotEmpty()) {
-            h3 { +"Последние действия" }
+        if (page.helper.connections.isEmpty()) {
+            p("mut") { +"Подключений нет." }
+        } else {
             ul("card lst") {
-                for (event in grant.events) li("it mut num") {
-                    +(event.at.club().toString() + " · " + when (event.action) {
-                        "grant_enabled" -> "Чтение разрешено"
-                        "grant_disabled" -> "Чтение выключено"
-                        "device_paired" -> "Браузер подтверждён"
-                        "device_revoked" -> "Браузер отозван"
-                        "device_logout" -> "Выход браузера"
-                        else -> "Изменение доступа"
-                    })
+                for (link in page.helper.connections) {
+                    li("it adm-row") {
+                        div("adm-who") {
+                            span("b") { +link.name }
+                            span("mut num") { +"Подключено ${link.created}, последний раз ${link.used}" }
+                        }
+                        form(action = "/admin/coaches/${coach.id}/helper", method = FormMethod.post) {
+                            csrf(page.session.csrf)
+                            input(InputType.hidden, name = "off") { value = link.id }
+                            button(type = ButtonType.submit, classes = "btn sec adm-small") { +"Отключить" }
+                        }
+                    }
                 }
             }
         }
@@ -341,13 +330,13 @@ object AdminHtml {
         a(href = href) { +text }
     }
 
-    private fun HTML.shell(narrow: Boolean, sameOriginForms: Boolean = false, content: FlowContent.() -> Unit) {
+    private fun HTML.shell(narrow: Boolean, content: FlowContent.() -> Unit) {
         lang = "ru"
         head {
             meta(charset = "utf-8")
             meta(name = "viewport", content = "width=device-width, initial-scale=1")
             meta(name = "robots", content = "noindex, nofollow")
-            meta(name = "referrer", content = if (sameOriginForms) "same-origin" else "no-referrer")
+            meta(name = "referrer", content = "no-referrer")
             meta(name = "color-scheme", content = "light dark")
             title { +AdminFormat.TITLE }
             link(rel = "stylesheet", href = CabinetHtml.CSS_PATH)

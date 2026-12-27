@@ -40,7 +40,7 @@ class Auth(
  * - `POST /auth/reset` `{email, code, password, device_name}` → новый пароль, остальные устройства выходят, токен;
  * - `POST /auth/logout`, `GET /me`, `DELETE /me/sessions/{id}` — с токеном.
  */
-fun Route.auth(database: Database, auth: Auth) {
+fun Route.auth(database: Database, auth: Auth, helper: Helper) {
     val accounts = auth.accounts
     val codes = auth.codes
 
@@ -172,6 +172,8 @@ fun Route.auth(database: Database, auth: Auth) {
                 val (coach, sessionId) = accounts.session(c, token) ?: throw Errors.unauthorized()
                 buildJsonObject {
                     putCoach(coach, c, accounts)
+                    // Адрес для ChatGPT и Claude — только тому, кому он открыт: по нему приложение показывает пункт в «Ещё».
+                    if (helper.access.allowed(c, coach)) put("helper_url", helper.address)
                     putJsonArray("sessions") {
                         for (s in accounts.sessions(c, coach.id)) {
                             addJsonObject {
