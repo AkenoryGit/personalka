@@ -3,6 +3,8 @@ package com.akenory.personalka.server
 import com.akenory.personalka.data.account.*
 import com.akenory.personalka.data.assistant.*
 import com.akenory.personalka.data.clients.ClientRepository
+import com.akenory.personalka.data.results.ResultRepository
+import kotlinx.coroutines.flow.first
 import com.akenory.personalka.data.db.inMemoryPersonalkaDatabase
 import com.akenory.personalka.data.prefs.MemoryPrefs
 import com.akenory.personalka.data.settings.SettingsRepository
@@ -25,8 +27,8 @@ import java.util.Base64
 import java.util.UUID
 import kotlin.test.*
 
-/** Real Ktor routes, PostgreSQL and ordinary Room enrollment. Result-row local write/readback is simulated
- * here by a synthetic exact typed payload; native full worker E2E is a separate required gate. */
+/** Real Ktor browser/mobile routes, PostgreSQL, actual Room result repository and durable worker recovery.
+ * Synthetic only; native Android/Chromium full UI remains separate. */
 class AssistantCompetitionResultCreateWireTest{
     @Test fun ownPreviewQueueReserveCommitReplayAckWithForeignAndBadPayloadDenials()=testApplication{
         val db=Database.connect(TestDb.fresh())
@@ -130,14 +132,23 @@ class AssistantCompetitionResultCreateWireTest{
             assertEquals(JsonPrimitive("CONFLICT"),response(mobile("commit",extra+("result" to wrong)).bodyAsText())["state"])
             assertEquals(0,db.tx{c->c.queryOne("SELECT count(*) FROM sync_row WHERE entity='result'"){it.getInt(1)}})
             now+=1000
+            fun sha(text:String)=MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString(""){(it.toInt()and 255).toString(16).padStart(2,'0')}
+            val firstWorker=AssistantCompetitionResultCreateClient(phone,sync,http,{"https://localhost"},credential,::sha,{true},afterCommit={error("synthetic crash after canonical commit")})
+            assertFailsWith<IllegalStateException>{firstWorker.runNext(tokens[0],device,epoch)}
+            assertEquals(1,db.tx{c->c.queryOne("SELECT count(*) FROM sync_row WHERE owner=? AND entity='result'",owner){it.getInt(1)}})
+            assertEquals(1,phone.syncDao().pending())
             val saved=response(mobile("commit",extra+("result" to exact)).bodyAsText());assertEquals(JsonPrimitive("COMMITTED"),saved["state"])
             val replay=response(mobile("commit",extra+("result" to exact)).bodyAsText());assertEquals(saved,replay)
-            assertEquals(1,db.tx{c->c.queryOne("SELECT count(*) FROM sync_row WHERE owner=? AND entity='result'",owner){it.getInt(1)}})
             val seq=saved.getValue("receipt").jsonObject.getValue("seq")
             assertEquals(JsonPrimitive("CONFLICT"),response(mobile("ack",extra+mapOf("seq" to seq,"canonical_digest" to JsonPrimitive("bad"))).bodyAsText())["state"])
-            // Synthetic simulated local durable read-back. Actual mobile worker tests remain separate.
+            // Owner revokes new commands after commit. Same exact installation may finish durable recovery.
+            db.tx{c->assertTrue(grants.saveCompetitionResultScope(c,auth.accounts,grants.status(c,auth.accounts).revision,false,{false}))}
+            val recovered=AssistantCompetitionResultCreateClient(phone,sync,http,{"https://localhost"},credential,::sha,{true})
+            assertEquals("ACKNOWLEDGED",assertNotNull(recovered.runNext(tokens[0],device,epoch)).state)
+            val result=ResultRepository(phone){now}.results(clientId).first().single()
+            assertEquals(3721,result.timeCs);assertEquals("Fixture meet",result.eventName)
+            assertEquals(0,phone.syncDao().pending())
             val ack=extra+mapOf("seq" to seq,"canonical_digest" to saved.getValue("canonical_digest"))
-            assertEquals(JsonPrimitive("ACKNOWLEDGED"),response(mobile("ack",ack).bodyAsText())["state"])
             assertEquals(JsonPrimitive("ACKNOWLEDGED"),response(mobile("ack",ack).bodyAsText())["state"])
             assertEquals(1,db.tx{c->c.queryOne("SELECT count(*) FROM owner_result_reservation_proof WHERE committed_seq IS NOT NULL"){it.getInt(1)}})
             assertEquals(0,db.tx{c->c.queryOne("SELECT count(*) FROM owner_sync_reserved_row WHERE entity='result'"){it.getInt(1)}})
