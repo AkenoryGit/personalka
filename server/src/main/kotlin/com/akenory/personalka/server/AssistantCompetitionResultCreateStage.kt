@@ -17,23 +17,41 @@ class AssistantCompetitionResultCreateStage internal constructor(
 internal class AssistantResultDeviceReadyProof(private val owner:String,private val cohort:OwnerProtectedCohortProof,private val lease:AssistantInstallationLeaseProof){
     private fun cursor(c:Connection)=maxOf(c.queryOne("SELECT COALESCE(max(seq),0) FROM sync_row WHERE owner IN (?,?)",owner,Sync.CLUB){it.getLong(1)}?:0,
         c.queryOne("SELECT value FROM server_info WHERE key='sync_purged_seq'"){it.getString(1).toLong()}?:0)
+    private data class RegistryStamp(val cursor:Long,val count:Int,val digest:String)
+    /** Exact own protected result registry, not all historical ordinary results. Old epoch/tombstone fails closed. */
+    private fun registry(c:Connection,epoch:String):RegistryStamp?{
+        val seq=cursor(c)
+        val rows=c.query("""SELECT r.row_id,r.epoch,s.seq,s.deleted_at FROM owner_protected_row_proof r
+            LEFT JOIN sync_row s ON s.owner=r.coach_id AND s.entity=r.entity AND s.id=r.row_id
+            WHERE r.coach_id=? AND r.entity='result' ORDER BY r.row_id LIMIT 20001""",owner){rs->
+            val row=rs.getString(1);val e=rs.getString(2);val stamp=rs.getLong(3)
+            if(e!=epoch||stamp<=0||rs.getObject(4)!=null||!row.matches(Regex("[A-Za-z0-9_-]{1,64}")))null else "$row:$stamp"
+        }
+        if(rows.size>20000||rows.any{it==null})return null
+        val digest=AssistantAccess.digest(seq.toString()+"|"+rows.joinToString("|")).joinToString(""){(it.toInt()and 255).toString(16).padStart(2,'0')}
+        return RegistryStamp(seq,rows.size,digest)
+    }
     /** Capability only, not a grant. Old clients never send this report. All current devices must cover the selected cohort. */
-    fun report(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,device:String,epoch:String,reported:Long,pending:Long,capability:String):Boolean{
+    fun report(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,device:String,epoch:String,reported:Long,pending:Long,capability:String,registryCount:Long,registryDigest:String):Boolean{
         if(coach.id!=owner||credential==null||pending!=0L||capability!=AssistantCompetitionResultCreateStore.CAPABILITY)return false
         c.queryOne("SELECT pg_advisory_xact_lock(hashtext('sync'))"){}
-        if(cohort.selection(c)?.epoch!=epoch||!lease.boundDevice(c,coach,session,credential,device)||reported!=cursor(c))return false
-        return c.update("""INSERT INTO assistant_result_device_ready_proof(coach_id,session_id,installation_id,device_id,epoch,cursor)
-          VALUES(?,?,?,?,?,?) ON CONFLICT(coach_id,session_id) DO UPDATE SET installation_id=excluded.installation_id,device_id=excluded.device_id,
-          epoch=excluded.epoch,cursor=excluded.cursor,reported_at=now()""",owner,session,credential.installation,device,epoch,reported)==1
+        if(cohort.selection(c)?.epoch!=epoch||!lease.boundDevice(c,coach,session,credential,device))return false
+        val expected=registry(c,epoch)?:return false
+        if(reported!=expected.cursor||registryCount!=expected.count.toLong()||registryDigest!=expected.digest)return false
+        return c.update("""INSERT INTO assistant_result_device_ready_proof(coach_id,session_id,installation_id,device_id,epoch,cursor,registry_count,registry_digest)
+          VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(coach_id,session_id) DO UPDATE SET installation_id=excluded.installation_id,device_id=excluded.device_id,
+          epoch=excluded.epoch,cursor=excluded.cursor,registry_count=excluded.registry_count,registry_digest=excluded.registry_digest,reported_at=now()""",
+          owner,session,credential.installation,device,epoch,reported,expected.count,expected.digest)==1
     }
     fun ready(c:Connection):Boolean{
         val selected=cohort.selection(c)?:return false
-        val current=cursor(c)
+        val expected=registry(c,selected.epoch)?:return false
         val active=c.queryOne("SELECT count(*) FROM coach_session WHERE coach_id=? AND expires_at>now()",owner){it.getInt(1)}?:0
         if(active<=0)return false
         return c.queryOne("""SELECT count(*) FROM assistant_result_device_ready_proof r JOIN coach_session s ON s.id=r.session_id AND s.coach_id=r.coach_id
           JOIN assistant_installation_proof i ON i.coach_id=r.coach_id AND i.session_id=r.session_id AND i.installation_id=r.installation_id AND i.device_id=r.device_id AND NOT i.revoked
-          WHERE r.coach_id=? AND r.epoch=? AND r.cursor=? AND r.reported_at>now()-interval '5 minutes' AND s.expires_at>now()""",owner,selected.epoch,current){it.getInt(1)}==active
+          WHERE r.coach_id=? AND r.epoch=? AND r.cursor=? AND r.registry_count=? AND r.registry_digest=?
+          AND r.reported_at>now()-interval '5 minutes' AND s.expires_at>now()""",owner,selected.epoch,expected.cursor,expected.count,expected.digest){it.getInt(1)}==active
     }
 }
 internal fun Route.assistantCompetitionResultCreateProof(database:Database,auth:Auth,access:AssistantAccess,now:()->Long,stage:AssistantCompetitionResultCreateStage){
@@ -48,7 +66,7 @@ internal fun Route.assistantCompetitionResultCreateProof(database:Database,auth:
         if(!limits.allow("result-"+action))return@post call.respond(HttpStatusCode.TooManyRequests)
         val body=call.receiveObject()
         val required=setOf("device_id","epoch","capability")+(when(action){
-            "readiness"->setOf("cursor","pending")
+            "readiness"->setOf("cursor","pending","registry_count","registry_digest")
             "permit","next"->emptySet()
             "commit"->setOf("command_id","result")
             "ack"->setOf("command_id","seq","canonical_digest")
@@ -80,7 +98,7 @@ internal fun Route.assistantCompetitionResultCreateProof(database:Database,auth:
                     val recovery=c.queryOne("SELECT 1 FROM assistant_result_create_intent WHERE coach_id=? AND mobile_session_id=? AND installation_id=? AND device_id=? AND state IN ('RESERVED','COMMITTED') LIMIT 1",stage.owner,session,credential.installation,device){true}==true
                     buildJsonObject{put("epoch",epoch);put("installation_id",credential.installation);put("device_id",device);put("result_enabled",selected&&(scope||recovery))}
                 }
-                "readiness"->if(AssistantGrants(access,now).eligible(c,auth.accounts)!=null&&ready.report(c,coach,session,credential,device,epoch,n("cursor")?:-1,n("pending")?:-1,capability))
+                "readiness"->if(AssistantGrants(access,now).eligible(c,auth.accounts)!=null&&ready.report(c,coach,session,credential,device,epoch,n("cursor")?:-1,n("pending")?:-1,capability,n("registry_count")?:-1,t("registry_digest").orEmpty()))
                     buildJsonObject{put("state","READY");put("all_ready",ready.ready(c))}else null
                 "next"->store.next(c,coach,session,credential,device,capability)
                 "reserve"->store.reserve(c,coach,session,credential,device,capability,requireNotNull(id))

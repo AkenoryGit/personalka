@@ -90,7 +90,9 @@ class AssistantCompetitionResultCreateWireTest{
                 }
             fun response(text:String)=Json.parseToJsonElement(text).jsonObject
             val cursor=baseline.cursor
-            val ready=mobile("readiness",mapOf("cursor" to JsonPrimitive(cursor),"pending" to JsonPrimitive(0)))
+            val emptyDigest=AssistantAccess.digest(cursor.toString()+"|").joinToString(""){(it.toInt()and 255).toString(16).padStart(2,'0')}
+            assertEquals(HttpStatusCode.Forbidden,mobile("readiness",mapOf("cursor" to JsonPrimitive(cursor),"pending" to JsonPrimitive(0),"registry_count" to JsonPrimitive(0),"registry_digest" to JsonPrimitive("bad"))).status)
+            val ready=mobile("readiness",mapOf("cursor" to JsonPrimitive(cursor),"pending" to JsonPrimitive(0),"registry_count" to JsonPrimitive(0),"registry_digest" to JsonPrimitive(emptyDigest)))
             assertEquals(HttpStatusCode.OK,ready.status);assertEquals(JsonPrimitive(true),response(ready.bodyAsText())["all_ready"])
             assertEquals(HttpStatusCode.Forbidden,mobile("next",token=tokens[1]).status)
             assertEquals(HttpStatusCode.BadRequest,mobile("next",cap="protected_v1").status)
