@@ -47,31 +47,20 @@ object AssistantRuntimeAndroidMultiFixture{
             check(grants.save(c,auth.accounts,0,true,true))
         }}
 
-        // Result proof is explicitly synthetic and never constructed by production runtime.
-        // Existing move/diary fixture keeps its original production-profile path when flag absent.
+        // Exercise the real scoped runtime, with the separate result flag only in this synthetic fixture.
         val resultFixture=env["ASSISTANT_RESULT_FIXTURE"]=="yes"
         require(env["ASSISTANT_RESULT_FIXTURE"]==null||resultFixture)
-        val keyFile=if(resultFixture)null else Files.createTempFile(temp,"assistant-multi-key-",".json",PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+        val keyFile=Files.createTempFile(temp,"assistant-multi-key-",".json",PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
         val key=ByteArray(32).also{SecureRandom().nextBytes(it)}
-        val resultKeys=try{
-            if(resultFixture)DiaryPayloadKeys.fixture(key)
-            else{
-                Files.writeString(requireNotNull(keyFile),buildJsonObject{put("active","fixture-online");put("keys",buildJsonObject{put("fixture-online",Base64.getEncoder().encodeToString(key))})}.toString())
-                null
-            }
+        try{
+            Files.writeString(keyFile,buildJsonObject{put("active","fixture-online");put("keys",buildJsonObject{put("fixture-online",Base64.getEncoder().encodeToString(key))})}.toString())
         }finally{key.fill(0)}
-        val runtime=if(resultFixture)null else requireNotNull(runBlocking{AssistantWriteRuntime.prepare(db,auth,access,config,System::currentTimeMillis,
-            mapOf(AssistantWriteRuntime.PROFILE to "scoped",AssistantWriteRuntime.KEY_FILE to requireNotNull(keyFile).toString()))})
-        val enrollment=if(resultFixture)AssistantEnrollmentRequestProof(owner,bindingEnabled=true,workerEnabled=true,cohortEnabled=true)else null
-        val resultStage=if(resultFixture){
-            val lease=AssistantInstallationLeaseProof(owner)
-            AssistantCompetitionResultCreateStage(owner,requireNotNull(enrollment?.cohort),lease,
-                OwnerProtectedCasProof(owner,lease,System::currentTimeMillis),requireNotNull(resultKeys))
-        }else null
+        val flags=mapOf(AssistantWriteRuntime.PROFILE to "scoped",AssistantWriteRuntime.KEY_FILE to keyFile.toString())+
+            if(resultFixture)mapOf(AssistantWriteRuntime.RESULT_PROFILE to "enabled")else emptyMap()
+        val runtime=requireNotNull(runBlocking{AssistantWriteRuntime.prepare(db,auth,access,config,System::currentTimeMillis,flags)})
+        check((runtime.result!=null)==resultFixture)
         val engine=embeddedServer(Netty,port=config.port,host=config.host){
-            if(resultFixture)trener(db,auth=auth,assistant=access,assistantEnrollmentProof=requireNotNull(enrollment),
-                assistantCompetitionResultStage=requireNotNull(resultStage))
-            else trener(db,auth=auth,assistant=access,assistantWriteRuntime=requireNotNull(runtime))
+            trener(db,auth=auth,assistant=access,assistantWriteRuntime=runtime)
         }.start(wait=false)
         try{runBlocking{
             Files.writeString(temp.resolve("assistant-multi-ready"),"ready")

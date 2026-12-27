@@ -102,6 +102,21 @@ internal class AssistantResultRegistrySnapshot(val deviceId:String,val cursor:Lo
 }
 data class AssistantBaselineSnapshot(val deviceId:String,val epoch:String,val cursor:Long,val rows:Int,val stamp:String)
 
+/** No record identifiers, values, secrets or exception strings are exposed by this diagnostic. */
+enum class AssistantBaselineFailure { LOCAL_MODE, CONNECTION, PENDING, CREDENTIAL, SYNC, WIRE_SHAPE, LIMIT, CURSOR, LOCAL_MISSING, LOCAL_SHAPE, LOCAL_VALUES, LOCAL_SHADOW, INTERNAL }
+enum class AssistantBaselineUiStage { PREPARING, REPORTING, CONFIRMED, BLOCKED, REPORT_FAILED, STATUS_UNCONFIRMED, INTERRUPTED, INTERNAL }
+/** Retained in the current repository across screen reopen/recomposition, no record content or secrets. */
+data class AssistantBaselineUiFeedback(val epoch:String,val stage:AssistantBaselineUiStage,val failure:AssistantBaselineFailure?=null){
+    val running:Boolean get()=stage==AssistantBaselineUiStage.PREPARING||stage==AssistantBaselineUiStage.REPORTING
+}
+sealed interface AssistantBaselinePreparation {
+    data class Ready(val snapshot:AssistantBaselineSnapshot):AssistantBaselinePreparation
+    data class Blocked(val failure:AssistantBaselineFailure):AssistantBaselinePreparation
+}
+
+
+
+
 
 /** Local-only preview; never a new write. Without a trusted first base, only complete equality with an
  * already-saved protected canonical row permits the owner to acknowledge this stale local copy. */
@@ -136,6 +151,25 @@ class SyncRepository(
     suspend fun pendingNow(): Int = db.syncDao().pending()
 
     private val busy = Mutex()
+    private val _baselineFeedback=MutableStateFlow<AssistantBaselineUiFeedback?>(null)
+    val baselineFeedback:StateFlow<AssistantBaselineUiFeedback?> = _baselineFeedback.asStateFlow()
+    /** Single screen operation across navigation. Epoch-specific messages are never rendered for another cohort. */
+    fun beginBaselineFeedback(epoch:String):Boolean{
+        while(true){
+            val old=_baselineFeedback.value
+            if(old?.running==true)return false
+            if(_baselineFeedback.compareAndSet(old,AssistantBaselineUiFeedback(epoch,AssistantBaselineUiStage.PREPARING)))return true
+        }
+    }
+    fun updateBaselineFeedback(epoch:String,stage:AssistantBaselineUiStage,failure:AssistantBaselineFailure?=null){
+        while(true){
+            val old=_baselineFeedback.value
+            if(old?.epoch!=epoch)return
+            if(_baselineFeedback.compareAndSet(old,AssistantBaselineUiFeedback(epoch,stage,failure)))return
+        }
+    }
+
+
     // In-memory only; the key is a SHA-256 session fingerprint, never a token or credential.
     private class ResultRegistryCache(val sessionKey:String,val epoch:String,val ownerId:String,
         val snapshot:AssistantResultRegistrySnapshot,val at:kotlin.time.TimeMark)
@@ -240,45 +274,55 @@ class SyncRepository(
     suspend fun pendingProtectedReceiptAcknowledgements():Int=protectedOrdinary?.pendingReceiptAcknowledgements()?:0
     suspend fun multiPrepared(epoch:String):Boolean=protectedOrdinary?.activeEpoch()==epoch
     /** Exact clean full passive baseline, serialized with ordinary exchange. Does not grant command access. */
-    suspend fun prepareProtectedBaseline(epoch:String):AssistantBaselineSnapshot?=busy.withLock{
-        val ledger=protectedOrdinary?:return@withLock null
-        if(!epoch.startsWith("multi_")||!_state.value.connected||otherAccount()||db.syncDao().pending()!=0)return@withLock null
-        val token=tokens.read()?:return@withLock null
-        val active=ledger.activeEpoch()
-        if((active!=null&&active!=epoch)||(protectedProof?.active()==true&&active==null)||!ledger.authorized(token))return@withLock null
+    suspend fun prepareProtectedBaseline(epoch:String):AssistantBaselineSnapshot?=
+        (prepareProtectedBaselineDetailed(epoch) as? AssistantBaselinePreparation.Ready)?.snapshot
+
+    suspend fun prepareProtectedBaselineDetailed(epoch:String):AssistantBaselinePreparation=busy.withLock{
+        fun blocked(reason:AssistantBaselineFailure)=AssistantBaselinePreparation.Blocked(reason)
         try{
-            if(!exchange(token)||db.syncDao().pending()!=0)return@withLock null
+            val ledger=protectedOrdinary?:return@withLock blocked(AssistantBaselineFailure.LOCAL_MODE)
+            if(!epoch.startsWith("multi_"))return@withLock blocked(AssistantBaselineFailure.LOCAL_MODE)
+            if(!_state.value.connected||otherAccount())return@withLock blocked(AssistantBaselineFailure.CONNECTION)
+            if(db.syncDao().pending()!=0)return@withLock blocked(AssistantBaselineFailure.PENDING)
+            val token=tokens.read()?:return@withLock blocked(AssistantBaselineFailure.CREDENTIAL)
+            val active=ledger.activeEpoch()
+            if((active!=null&&active!=epoch)||(protectedProof?.active()==true&&active==null))return@withLock blocked(AssistantBaselineFailure.LOCAL_MODE)
+            if(!ledger.authorized(token))return@withLock blocked(AssistantBaselineFailure.CREDENTIAL)
+            if(!exchange(token))return@withLock blocked(AssistantBaselineFailure.SYNC)
+            if(db.syncDao().pending()!=0)return@withLock blocked(AssistantBaselineFailure.PENDING)
             var since=0L;var purge:Long?=null
             val bases=mutableListOf<DiaryCanonicalBase>()
             var baselineChars=0L
             while(true){
                 val page=api.pull(token,SyncRules.SCHEMA_VERSION,since,SyncRules.PULL_MAX,purge)
                 if(since==0L)purge=(page["purged_seq"]as? JsonPrimitive)?.longOrNull
-                val next=(page["last_seq"]as? JsonPrimitive)?.longOrNull?:return@withLock null
-                val more=(page["has_more"]as? JsonPrimitive)?.booleanOrNull?:return@withLock null
-                val rows=page["changes"]as? JsonArray?:return@withLock null
-                if(next<since||(more&&next==since))return@withLock null
+                val next=(page["last_seq"]as? JsonPrimitive)?.longOrNull?:return@withLock blocked(AssistantBaselineFailure.WIRE_SHAPE)
+                val more=(page["has_more"]as? JsonPrimitive)?.booleanOrNull?:return@withLock blocked(AssistantBaselineFailure.WIRE_SHAPE)
+                val rows=page["changes"]as? JsonArray?:return@withLock blocked(AssistantBaselineFailure.WIRE_SHAPE)
+                if(next<since||(more&&next==since))return@withLock blocked(AssistantBaselineFailure.CURSOR)
                 for(item in rows){
-                    val row=item as? JsonObject?:return@withLock null
-                    val entity=row.string("entity")?:return@withLock null
+                    val row=item as? JsonObject?:return@withLock blocked(AssistantBaselineFailure.WIRE_SHAPE)
+                    val entity=row.string("entity")?:return@withLock blocked(AssistantBaselineFailure.WIRE_SHAPE)
                     if(entity !in setOf("training","participation","client")||row["deleted_at"]!=JsonNull)continue
-                    val data=row["data"]as? JsonObject?:return@withLock null
+                    val data=row["data"]as? JsonObject?:return@withLock blocked(AssistantBaselineFailure.WIRE_SHAPE)
                     if(data.string("scope")=="CLUB")continue
-                    val id=row.string("id")?:return@withLock null
-                    val seq=(row["seq"]as? JsonPrimitive)?.longOrNull?:return@withLock null
-                    if(!id.matches(Regex("[A-Za-z0-9_-]{1,64}"))||seq<=0)return@withLock null
+                    val id=row.string("id")?:return@withLock blocked(AssistantBaselineFailure.WIRE_SHAPE)
+                    val seq=(row["seq"]as? JsonPrimitive)?.longOrNull?:return@withLock blocked(AssistantBaselineFailure.WIRE_SHAPE)
+                    if(!id.matches(Regex("[A-Za-z0-9_-]{1,64}"))||seq<=0)return@withLock blocked(AssistantBaselineFailure.WIRE_SHAPE)
                     baselineChars+=data.toString().length
                     bases+=DiaryCanonicalBase(DiaryRowRef(entity,id),seq,data)
-                    if(bases.size>20000||baselineChars>32_000_000L)return@withLock null
+                    if(bases.size>20000||baselineChars>32_000_000L)return@withLock blocked(AssistantBaselineFailure.LIMIT)
                 }
                 since=next;if(!more)break
             }
-            if(tokens.read()!=token||!ledger.authorized(token)||prefs.string(SINCE)?.toLongOrNull()!=since||db.syncDao().pending()!=0)return@withLock null
-            if(!ledger.activate(epoch,bases))return@withLock null
+            if(tokens.read()!=token||!ledger.authorized(token))return@withLock blocked(AssistantBaselineFailure.CREDENTIAL)
+            if(prefs.string(SINCE)?.toLongOrNull()!=since)return@withLock blocked(AssistantBaselineFailure.CURSOR)
+            if(db.syncDao().pending()!=0)return@withLock blocked(AssistantBaselineFailure.PENDING)
+            ledger.activateDetailed(epoch,bases)?.let{return@withLock blocked(it)}
             val stamp=since.toString()+"|"+bases.sortedWith(compareBy({it.ref.entity},{it.ref.id})).joinToString("|"){"${it.ref.entity}:${it.ref.id}:${it.seq}"}
-            AssistantBaselineSnapshot(device,epoch,since,bases.size,stamp)
+            AssistantBaselinePreparation.Ready(AssistantBaselineSnapshot(device,epoch,since,bases.size,stamp))
         }catch(e:CancellationException){throw e}
-        catch(_:Exception){null}
+        catch(_:Exception){blocked(AssistantBaselineFailure.INTERNAL)}
     }
     suspend fun protectedPlanPreviews():List<OwnerProtectedOrdinaryLedgerProof.PlanConflictPreview> = busy.withLock{
         if(protectedCalendar==null||otherAccount())emptyList() else protectedOrdinary?.planPreviews().orEmpty()
@@ -769,6 +813,7 @@ class SyncRepository(
 
     /** Сбой в телефоне: обмен стоит до следующего раза, текст — для тренера ([SyncState.error]). */
     private fun broken(e: Exception): Boolean {
+        resultRegistryCache=null
         val text = (e::class.simpleName ?: "Exception") + (e.message?.let { ": $it" } ?: "")
         _state.update { it.copy(problem = SyncProblem.FAILED, error = text.take(ERROR_MAX), progress = null) }
         return false
