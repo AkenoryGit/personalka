@@ -87,7 +87,7 @@ class AssistantCompetitionResultCreateWireTest{
                     setBody(TextContent(JsonObject(mapOf("device_id" to JsonPrimitive(device),"epoch" to JsonPrimitive(epoch),"capability" to JsonPrimitive(cap))+extra).toString(),ContentType.Application.Json))
                 }
             fun response(text:String)=Json.parseToJsonElement(text).jsonObject
-            val cursor=assertNotNull(sync.assistantReadiness()).cursor
+            val cursor=baseline.cursor
             val ready=mobile("readiness",mapOf("cursor" to JsonPrimitive(cursor),"pending" to JsonPrimitive(0)))
             assertEquals(HttpStatusCode.OK,ready.status);assertEquals(JsonPrimitive(true),response(ready.bodyAsText())["all_ready"])
             assertEquals(HttpStatusCode.Forbidden,mobile("next",token=tokens[1]).status)

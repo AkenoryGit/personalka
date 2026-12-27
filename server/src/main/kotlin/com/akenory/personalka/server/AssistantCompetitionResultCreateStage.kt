@@ -64,7 +64,7 @@ internal fun Route.assistantCompetitionResultCreateProof(database:Database,auth:
         val capability=t("capability")?:return@post call.respond(HttpStatusCode.BadRequest)
         val id=t("command_id")
         if(!device.matches(Regex("[A-Za-z0-9_-]{1,64}"))||!epoch.matches(Regex("[A-Za-z0-9_-]{1,128}"))||
-            capability!=AssistantCompetitionResultCreateStore.CAPABILITY||(id!=null&&!id.matches(Regex("[A-Za-z0-9_-]{1,64}"))))
+            capability!=AssistantCompetitionResultCreateStore.CAPABILITY||(action !in setOf("readiness","next")&&(id==null||!id.matches(Regex("[A-Za-z0-9_-]{1,64}")))))
             return@post call.respond(HttpStatusCode.BadRequest)
         val result=database.tx{c->
             val (coach,session)=auth.accounts.session(c,token)?:return@tx null
