@@ -51,7 +51,8 @@ jobs:
       - name: Exact candidate jar (isolated setup check)
         if: github.event_name == 'push' && contains(github.event.head_commit.message, '[server-only]')
         run: |
-          ./gradlew :server:serverJar --console=plain
+          # Branch-only disposable ordering test; no artifact publication or actual release version change.
+          GITHUB_RUN_NUMBER=10000 ./gradlew :server:serverJar --console=plain
           cp server/build/libs/personalka-server.jar .
           VERSION=$(unzip -p personalka-server.jar META-INF/MANIFEST.MF | tr -d '\r' | sed -n 's/^Implementation-Version: //p')
           [[ "$VERSION" =~ ^0\.1\.[0-9]+$ ]]
@@ -138,7 +139,7 @@ jobs:
           check_read_flags
           echo "PASS: existing durable read flags unchanged; exact root-only rollback copy; unsafe configuration rejected"
           # Production compatibility fix: preserve the already-approved enrollment-only profile too.
-          # Never accept scoped/key flags, or synthesize new runtime permissions during setup.
+          # Reject incomplete scoped/key configuration; never synthesize new runtime permissions during setup.
           printf '%s\n' 'TRENER_ASSISTANT_WRITE_PROFILE="enrollment"' | sudo tee -a /etc/trener/trener.env >/dev/null
           enroll_hash=$(sudo sha256sum /etc/trener/trener.env | cut -d' ' -f1)
           sudo TRENER_TEST=1 TRENER_SECRETS=/root/secrets.env bash deploy/setup.sh
@@ -164,7 +165,71 @@ jobs:
           done
           sudo install -m 640 -o root -g trener "$rollback_dir/trener.env" /etc/trener/trener.env
           check_read_flags
-          echo 'PASS: existing enrollment-only env unchanged byte-for-byte; scoped/key flags refused'
+          echo 'PASS: existing enrollment-only env unchanged byte-for-byte; incomplete scoped/key flags refused'
+          # Existing exact scoped profile with a disposable protected key is preserved, not reconfigured.
+          set +x
+          sudo install -d -m 750 -o root -g trener /etc/trener/assistant-keys
+          sudo python3 -I - <<'PYKEY'
+          import base64,json,os
+          p='/etc/trener/assistant-keys/diary-keyring.json'
+          fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o400)
+          with os.fdopen(fd,'w') as f: json.dump({'active':'fixture','keys':{'fixture':base64.b64encode(os.urandom(32)).decode()}},f)
+          PYKEY
+          sudo chown trener:trener /etc/trener/assistant-keys/diary-keyring.json
+          sudo chmod 400 /etc/trener/assistant-keys/diary-keyring.json
+          key_hash=$(sudo sha256sum /etc/trener/assistant-keys/diary-keyring.json | cut -d' ' -f1)
+          printf '%s\n' 'TRENER_ASSISTANT_WRITE_PROFILE="scoped"' 'TRENER_ASSISTANT_DIARY_KEY_FILE="/etc/trener/assistant-keys/diary-keyring.json"' | sudo tee -a /etc/trener/trener.env >/dev/null
+          scoped_hash=$(sudo sha256sum /etc/trener/trener.env | cut -d' ' -f1)
+          sudo TRENER_TEST=1 TRENER_SECRETS=/root/secrets.env bash deploy/setup.sh
+          test "$(sudo sha256sum /etc/trener/trener.env | cut -d' ' -f1)" = "$scoped_hash"
+          test "$(sudo sha256sum /etc/trener/assistant-keys/diary-keyring.json | cut -d' ' -f1)" = "$key_hash"
+          scoped_copy=""
+          for d in $(sudo find /etc/trener -maxdepth 1 -type d -name 'setup-env-before.*'); do
+            if [[ "$(sudo sha256sum "$d/trener.env" | cut -d' ' -f1)" == "$scoped_hash" ]]; then scoped_copy="$d"; fi
+          done
+          test -n "$scoped_copy"
+          test "$(sudo stat -c '%U:%G:%a' "$scoped_copy/trener.env")" = root:root:600
+          reject_scoped() {
+            local before
+            before=$(sudo sha256sum /etc/trener/trener.env | cut -d' ' -f1)
+            if sudo TRENER_TEST=1 TRENER_SECRETS=/root/secrets.env bash deploy/setup.sh > reject.log 2>&1; then
+              echo 'Invalid assistant scoped configuration accepted' >&2; exit 1
+            fi
+            test "$(sudo sha256sum /etc/trener/trener.env | cut -d' ' -f1)" = "$before"
+            ! grep -q '^== Пакеты' reject.log
+          }
+          for invalid in 'TRENER_ASSISTANT_RESULT_PROFILE="invalid"' 'TRENER_ASSISTANT_DIARY_KEY_FILE="/tmp/wrong"' 'TRENER_ASSISTANT_WRITE_PROFILE="scoped"' 'TRENER_ASSISTANT_UNKNOWN="true"'; do
+            printf '%s\n' "$invalid" | sudo tee -a /etc/trener/trener.env >/dev/null
+            reject_scoped
+            sudo install -m 640 -o root -g trener "$scoped_copy/trener.env" /etc/trener/trener.env
+          done
+          sudo chmod 440 /etc/trener/assistant-keys/diary-keyring.json
+          reject_scoped
+          sudo chmod 400 /etc/trener/assistant-keys/diary-keyring.json
+          sudo mv /etc/trener/assistant-keys/diary-keyring.json /etc/trener/assistant-keys/fixture-key-original
+          sudo ln -s fixture-key-original /etc/trener/assistant-keys/diary-keyring.json
+          reject_scoped
+          sudo rm /etc/trener/assistant-keys/diary-keyring.json
+          sudo mv /etc/trener/assistant-keys/fixture-key-original /etc/trener/assistant-keys/diary-keyring.json
+          sudo mv /etc/trener/assistant-keys/diary-keyring.json /etc/trener/assistant-keys/fixture-key-original
+          printf '%s\n' 'invalid key ring' | sudo tee /etc/trener/assistant-keys/diary-keyring.json >/dev/null
+          sudo chown trener:trener /etc/trener/assistant-keys/diary-keyring.json
+          sudo chmod 400 /etc/trener/assistant-keys/diary-keyring.json
+          reject_scoped
+          sudo rm /etc/trener/assistant-keys/diary-keyring.json
+          sudo mv /etc/trener/assistant-keys/fixture-key-original /etc/trener/assistant-keys/diary-keyring.json
+          printf '%s\n' 'TRENER_ASSISTANT_RESULT_PROFILE="enabled"' | sudo tee -a /etc/trener/trener.env >/dev/null
+          result_hash=$(sudo sha256sum /etc/trener/trener.env | cut -d' ' -f1)
+          sudo TRENER_TEST=1 TRENER_SECRETS=/root/secrets.env bash deploy/setup.sh
+          test "$(sudo sha256sum /etc/trener/trener.env | cut -d' ' -f1)" = "$result_hash"
+          test "$(sudo sha256sum /etc/trener/assistant-keys/diary-keyring.json | cut -d' ' -f1)" = "$key_hash"
+          sudo install -m 640 -o root -g trener "$enrollment_copy/trener.env" /etc/trener/trener.env
+          printf '%s\n' 'TRENER_ASSISTANT_RESULT_PROFILE="enabled"' | sudo tee -a /etc/trener/trener.env >/dev/null
+          reject_scoped
+          sudo install -m 640 -o root -g trener "$rollback_dir/trener.env" /etc/trener/trener.env
+          check_read_flags
+          set -x
+          echo 'PASS: scoped and optional result config preserved byte-for-byte, key unchanged, unsafe combinations refused before packages'
 
           sudo install -d /opt/trener/releases/$N
           sudo install -m 644 personalka-server.jar /opt/trener/releases/$N/
@@ -208,6 +273,26 @@ jobs:
           health $N
           # Откатываться некуда — откат честно говорит об этом.
           if sudo /opt/trener/bin/server.sh rollback; then echo "откат без версии старше" >&2; exit 1; fi
+          # Actual switch/rollback entrypoint refuses a non-capable 763 artifact when result evidence exists.
+          # The fake archive is only a disposable marker fixture; the separate proof runs the real 763 jar.
+          sudo install -d /opt/trener/releases/763
+          sudo python3 -I - <<'PYJAR'
+          import zipfile
+          with zipfile.ZipFile('/opt/trener/releases/763/personalka-server.jar','w') as z:
+              z.writestr('META-INF/MANIFEST.MF','Manifest-Version: 1.0\nImplementation-Version: 0.1.763\n')
+          PYJAR
+          sudo -u postgres psql -d trener -v ON_ERROR_STOP=1 -qc "INSERT INTO coach (id,email,display_name,password_hash,email_confirmed_at) VALUES ('0193a1b2-0000-7000-8000-00000000000a','admin@example.ru','Fixture','fixture',now()); INSERT INTO assistant_grant(coach_id,enabled,schedule_read,result_competition_create,revision) VALUES ('0193a1b2-0000-7000-8000-00000000000a',true,true,true,1)"
+          test "$(sudo -u postgres psql -XAt -d trener -c 'SELECT count(*) FROM assistant_grant WHERE result_competition_create')" = 1
+          before_pid=$(systemctl show -p MainPID --value trener)
+          if sudo /opt/trener/bin/server.sh switch 763; then echo 'Unsafe result rollback accepted' >&2; exit 1; fi
+          if sudo /opt/trener/bin/server.sh rollback; then echo 'Unsafe result rollback accepted' >&2; exit 1; fi
+          test "$(systemctl show -p MainPID --value trener)" = "$before_pid"
+          test "$(readlink -f /opt/trener/current)" = /opt/trener/releases/$N
+          health $N
+          planovo
+          sudo -u postgres psql -d trener -v ON_ERROR_STOP=1 -qc "DELETE FROM coach WHERE id='0193a1b2-0000-7000-8000-00000000000a'"
+          sudo rm -rf /opt/trener/releases/763
+          echo 'PASS: actual rollback entrypoint refuses legacy jar with result grant, no service restart or link change'
           # Секреты: настройки — root и служба, пароль базы — только root; к базе trener чужие роли не подключаются.
           test "$(sudo stat -c '%a %U:%G' /etc/trener/trener.env)" = "640 root:trener"
           test "$(sudo stat -c '%a %U' /etc/trener/db-password)" = "600 root"

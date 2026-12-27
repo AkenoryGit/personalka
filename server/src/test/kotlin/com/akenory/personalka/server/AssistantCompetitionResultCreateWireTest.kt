@@ -30,7 +30,9 @@ import kotlin.test.*
 /** Real Ktor browser/mobile routes, PostgreSQL, actual Room result repository and durable worker recovery.
  * Synthetic only; native Android/Chromium full UI remains separate. */
 class AssistantCompetitionResultCreateWireTest{
-    @Test fun ownPreviewQueueReserveCommitReplayAckWithForeignAndBadPayloadDenials()=testApplication{
+    @Test fun ownPreviewQueueReserveCommitReplayAckWithForeignAndBadPayloadDenials()=scenario(false)
+    @Test fun expiredReservedCommandCannotBeClearedOrReplayedAsNew()=scenario(true)
+    private fun scenario(expireReserved:Boolean)=testApplication{
         val db=Database.connect(TestDb.fresh())
         val owner="0193a1b2-0000-7000-8000-00000000000a";val other="0193a1b2-0000-7000-8000-00000000000b"
         var now=ClubTime.toMillis(LocalDateTime(2025,9,11,15,0))
@@ -133,12 +135,30 @@ class AssistantCompetitionResultCreateWireTest{
             val wrong=JsonObject(exact+("timeCs" to JsonPrimitive(999)))
             assertEquals(JsonPrimitive("CONFLICT"),response(mobile("commit",extra+("result" to wrong)).bodyAsText())["state"])
             assertEquals(0,db.tx{c->c.queryOne("SELECT count(*) FROM sync_row WHERE entity='result'"){it.getInt(1)}})
+            suspend fun verifyExpiredReserved(){
+                now=next.getValue("expires_at").jsonPrimitive.long+1
+                assertEquals(JsonPrimitive("RESERVED"),response(mobile("next").bodyAsText())["state"])
+                assertEquals(JsonPrimitive("CONFLICT"),response(mobile("reserve",extra).bodyAsText())["state"])
+                assertEquals(HttpStatusCode.Forbidden,mobile("basis",extra).status)
+                assertEquals(JsonPrimitive("CONFLICT"),response(mobile("commit",extra+("result" to exact)).bodyAsText())["state"])
+                db.tx{c->assertTrue(grants.saveCompetitionResultScope(c,auth.accounts,grants.status(c,auth.accounts).revision,false,{false}))}
+                assertEquals(JsonPrimitive("RESERVED"),response(mobile("next").bodyAsText())["state"])
+                assertEquals(JsonPrimitive("CONFLICT"),response(mobile("ack",extra+mapOf("seq" to JsonPrimitive(1),"canonical_digest" to JsonPrimitive("bad"))).bodyAsText())["state"])
+                assertEquals(1,db.tx{c->c.queryOne("SELECT count(*) FROM assistant_result_create_intent WHERE state='RESERVED' AND payload_cipher IS NOT NULL AND payload_retired_at IS NULL AND receipt IS NULL"){it.getInt(1)}})
+                assertEquals(1,db.tx{c->c.queryOne("SELECT count(*) FROM owner_sync_reserved_row WHERE entity='result'"){it.getInt(1)}})
+                assertEquals(1,db.tx{c->c.queryOne("SELECT count(*) FROM assistant_execution_lease_proof WHERE NOT acknowledged"){it.getInt(1)}})
+                assertEquals(0,db.tx{c->c.queryOne("SELECT count(*) FROM sync_row WHERE entity='result'"){it.getInt(1)}})
+                assertTrue(ResultRepository(phone){now}.results(clientId).first().isEmpty())
+            }
+            if(expireReserved){verifyExpiredReserved();return@testApplication}
             now+=1000
             fun sha(text:String)=MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString(""){(it.toInt()and 255).toString(16).padStart(2,'0')}
             val firstWorker=AssistantCompetitionResultCreateClient(phone,sync,http,{"https://localhost"},credential,::sha,{true},afterCommit={error("synthetic crash after canonical commit")})
             assertFailsWith<IllegalStateException>{firstWorker.runNext(tokens[0],device,epoch)}
             assertEquals(1,db.tx{c->c.queryOne("SELECT count(*) FROM sync_row WHERE owner=? AND entity='result'",owner){it.getInt(1)}})
             assertEquals(1,phone.syncDao().pending())
+            // Lost response: retain encrypted draft and reserved evidence until verified local ACK.
+            assertEquals(1,db.tx{c->c.queryOne("SELECT count(*) FROM assistant_result_create_intent WHERE state='COMMITTED' AND payload_cipher IS NOT NULL AND payload_nonce IS NOT NULL AND payload_retired_at IS NULL"){it.getInt(1)}})
             val saved=response(mobile("commit",extra+("result" to exact)).bodyAsText());assertEquals(JsonPrimitive("COMMITTED"),saved["state"])
             val replay=response(mobile("commit",extra+("result" to exact)).bodyAsText());assertEquals(saved,replay)
             val seq=saved.getValue("receipt").jsonObject.getValue("seq")
@@ -152,6 +172,20 @@ class AssistantCompetitionResultCreateWireTest{
             assertEquals(0,phone.syncDao().pending())
             val ack=extra+mapOf("seq" to seq,"canonical_digest" to saved.getValue("canonical_digest"))
             assertEquals(JsonPrimitive("ACKNOWLEDGED"),response(mobile("ack",ack).bodyAsText())["state"])
+            assertEquals(1,db.tx{c->c.queryOne("""SELECT count(*) FROM assistant_result_create_intent WHERE state='ACKNOWLEDGED'
+                AND payload_nonce IS NULL AND payload_cipher IS NULL AND payload_retired_at=acknowledged_at
+                AND submitted_hash IS NOT NULL AND receipt->>'canonical_digest'=?""",saved.getValue("canonical_digest").jsonPrimitive.content){it.getInt(1)}})
+            // Post-retirement replay does not have any decryptable command payload. Exact receipt only.
+            val committedAfterRetirement=response(mobile("commit",extra+("result" to exact)).bodyAsText())
+            assertEquals(JsonPrimitive("ACKNOWLEDGED"),committedAfterRetirement["state"])
+            assertEquals(saved.getValue("receipt"),committedAfterRetirement["receipt"])
+            assertNull(committedAfterRetirement["canonical"])
+            assertEquals(JsonPrimitive("CONFLICT"),response(mobile("commit",extra+("result" to wrong)).bodyAsText())["state"])
+            assertEquals(JsonPrimitive("CONFLICT"),response(mobile("ack",ack+("canonical_digest" to JsonPrimitive("bad"))).bodyAsText())["state"])
+            assertEquals(JsonPrimitive("CONFLICT"),response(mobile("ack",ack+("seq" to JsonPrimitive(seq.jsonPrimitive.long+1))).bodyAsText())["state"])
+            assertEquals(HttpStatusCode.Forbidden,mobile("ack",ack,token=tokens[1]).status)
+            assertEquals(JsonPrimitive("ACKNOWLEDGED"),response(mobile("reserve",extra).bodyAsText())["state"])
+            assertEquals(JsonPrimitive("IDLE"),response(mobile("next").bodyAsText())["state"])
             assertEquals(1,db.tx{c->c.queryOne("SELECT count(*) FROM owner_result_reservation_proof WHERE committed_seq IS NOT NULL"){it.getInt(1)}})
             assertEquals(0,db.tx{c->c.queryOne("SELECT count(*) FROM owner_sync_reserved_row WHERE entity='result'"){it.getInt(1)}})
             assertEquals(0,db.tx{c->c.queryOne("SELECT count(*) FROM sync_row WHERE owner=? AND entity='result'",other){it.getInt(1)}})

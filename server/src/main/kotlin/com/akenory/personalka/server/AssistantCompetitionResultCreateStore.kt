@@ -30,6 +30,8 @@ internal class AssistantCompetitionResultCreateStore(
         val target:OwnerProtectedCohortProof.Selection,val browser:ByteArray,val secret:ByteArray)
     private class Stored(val request:AssistantCompetitionResultCreateRequest,val clientName:String,val rev:Long,
         val session:Long,val installation:String,val device:String,val state:String,val receipt:JsonObject?,val submittedHash:ByteArray?)
+    /** ACK replay requires only immutable binding, receipt and digests, never decrypted draft. */
+    private class Retired(val session:Long,val installation:String,val device:String,val receipt:JsonObject,val submittedHash:ByteArray)
     private val previews=LinkedHashMap<String,Preview>()
     private fun token()=Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also(random::nextBytes))
     private fun digest(value:String)=AssistantAccess.digest(value)
@@ -114,6 +116,15 @@ internal class AssistantCompetitionResultCreateStore(
         Stored(r,str("client_name"),rs.getLong(3),rs.getLong(4),rs.getString(5),rs.getString(6),rs.getString(15),
             rs.getString(19)?.let{Json.parseToJsonElement(it).jsonObject},rs.getBytes(20))
     }
+    private fun retired(c:Connection,id:String):Retired?=c.queryOne("""SELECT mobile_session_id,installation_id,device_id,receipt::text,submitted_hash
+        FROM assistant_result_create_intent WHERE coach_id=? AND command_id=? AND state='ACKNOWLEDGED'
+        AND payload_nonce IS NULL AND payload_cipher IS NULL AND payload_retired_at IS NOT NULL FOR UPDATE""",owner,id){
+        Retired(it.getLong(1),it.getString(2),it.getString(3),Json.parseToJsonElement(it.getString(4)).jsonObject,it.getBytes(5))
+    }
+    private fun retiredBound(c:Connection,s:Retired,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,device:String,id:String):Boolean=
+        s.session==session&&s.device==device&&credential?.installation==s.installation&&lease.owned(c,coach,session,credential,"result:"+id)?.acknowledged==true
+    private fun publicReceipt(receipt:JsonObject)=JsonObject(receipt.filterKeys{it!="canonical_digest"})
+    private fun retiredReply(s:Retired)=buildJsonObject{put("state","ACKNOWLEDGED");put("receipt",publicReceipt(s.receipt))}
     private fun state(value:String)=buildJsonObject{put("state",value)}
     private fun row(r:AssistantCompetitionResultCreateRequest,updated:Long=r.issuedAt)=buildJsonObject{
         put("id",r.resultId);put("coachId",r.localCoachId);put("createdAt",r.issuedAt);put("updatedAt",updated);put("version",1);put("deletedAt",JsonNull)
@@ -160,6 +171,7 @@ internal class AssistantCompetitionResultCreateStore(
     fun reserve(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,device:String,capability:String,id:String):JsonObject?{
         if(!authorized(c,coach,session,credential,device,capability))return null
         val rev=revision(c,true);lock(c)
+        retired(c,id)?.let{return if(retiredBound(c,it,coach,session,credential,device,id))state("ACKNOWLEDGED")else null}
         val s=stored(c,id)?.takeIf{bound(it,session,device,credential)}?:return null
         val r=s.request
         if(s.state=="RESERVED")return state(if(live(c,s,rev)&&reserved(c,r)&&ownsLease(c,s,coach,credential)!=null)"RESERVED" else "CONFLICT")
@@ -174,7 +186,8 @@ internal class AssistantCompetitionResultCreateStore(
     /** Proof of exact client dependency and absent reserved result, never a generic sync API. */
     fun basis(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,device:String,capability:String,id:String):JsonObject?{
         if(!authorized(c,coach,session,credential,device,capability))return null
-        val rev=revision(c,true);lock(c);val s=stored(c,id)?.takeIf{bound(it,session,device,credential)}?:return null
+        val rev=revision(c,true);lock(c);if(retired(c,id)!=null)return null
+        val s=stored(c,id)?.takeIf{bound(it,session,device,credential)}?:return null
         val r=s.request
         if(s.state!="RESERVED"||!live(c,s,rev)||!reserved(c,r)||ownsLease(c,s,coach,credential)==null)return null
         val base=c.queryOne("SELECT data::text FROM sync_row WHERE owner=? AND entity='client' AND id=? AND seq=? AND deleted_at IS NULL",owner,r.clientId,r.clientSequence){
@@ -186,7 +199,7 @@ internal class AssistantCompetitionResultCreateStore(
         val r=s.request;val receipt=s.receipt?:return null
         val seq=receipt["seq"]?.jsonPrimitive?.longOrNull?:return null
         val updated=receipt["updated_at"]?.jsonPrimitive?.longOrNull?:return null
-        if(s.state=="ACKNOWLEDGED")return buildJsonObject{put("state",s.state);put("receipt",receipt)}
+        if(s.state=="ACKNOWLEDGED")return buildJsonObject{put("state",s.state);put("receipt",publicReceipt(receipt))}
         val actual=c.queryOne("SELECT data::text FROM sync_row WHERE owner=? AND entity='result' AND id=? AND seq=? AND deleted_at IS NULL",owner,r.resultId,seq){
             Json.parseToJsonElement(it.getString(1)).jsonObject
         }?:return null
@@ -197,6 +210,10 @@ internal class AssistantCompetitionResultCreateStore(
     fun commit(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,device:String,capability:String,id:String,submitted:JsonObject):JsonObject?{
         if(!authorized(c,coach,session,credential,device,capability))return null
         val rev=revision(c,true);lock(c)
+        retired(c,id)?.let{
+            if(!retiredBound(c,it,coach,session,credential,device,id))return null
+            return if(same(it.submittedHash,rowDigest(submitted)))retiredReply(it)else state("CONFLICT")
+        }
         val s=stored(c,id)?.takeIf{bound(it,session,device,credential)}?:return null
         val r=s.request
         if(submitted!=row(r)||ownsLease(c,s,coach,credential)==null)return state("CONFLICT")
@@ -214,7 +231,12 @@ internal class AssistantCompetitionResultCreateStore(
     /** Exact canonical read-back digest reported by mobile, after durable local receipt/outbox ACK. */
     fun acknowledge(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,device:String,capability:String,id:String,seq:Long,canonicalDigest:String):JsonObject?{
         if(!authorized(c,coach,session,credential,device,capability))return null
-        lock(c);val s=stored(c,id)?.takeIf{bound(it,session,device,credential)}?:return null
+        lock(c)
+        retired(c,id)?.let{
+            if(!retiredBound(c,it,coach,session,credential,device,id))return null
+            return state(if(it.receipt["seq"]?.jsonPrimitive?.longOrNull==seq&&it.receipt["canonical_digest"]?.jsonPrimitive?.contentOrNull==canonicalDigest)"ACKNOWLEDGED"else "CONFLICT")
+        }
+        val s=stored(c,id)?.takeIf{bound(it,session,device,credential)}?:return null
         val r=s.request;val receipt=s.receipt?:return state("CONFLICT")
         val expectedSeq=receipt["seq"]?.jsonPrimitive?.longOrNull?:return state("CONFLICT")
         val updated=receipt["updated_at"]?.jsonPrimitive?.longOrNull?:return state("CONFLICT")
@@ -224,7 +246,9 @@ internal class AssistantCompetitionResultCreateStore(
         if(s.state!="COMMITTED"||!reserved(c,r)||committedReply(c,s)==null)return state("CONFLICT")
         check(lease.acknowledge(c,coach,session,requireNotNull(credential),"protected_v1",held,true)){"result lease ACK changed"}
         check(c.update("DELETE FROM owner_sync_reserved_row WHERE coach_id=? AND epoch=? AND entity='result' AND row_id=? AND command_id=?",owner,r.epoch,r.resultId,r.commandId)==1)
-        check(c.update("UPDATE assistant_result_create_intent SET state='ACKNOWLEDGED',acknowledged_at=? WHERE coach_id=? AND command_id=? AND state='COMMITTED'",now(),owner,id)==1)
+        val verifiedReceipt=JsonObject(receipt+("canonical_digest" to JsonPrimitive(canonicalDigest)))
+        val retiredAt=now()
+        check(c.update("UPDATE assistant_result_create_intent SET state='ACKNOWLEDGED',acknowledged_at=?,receipt=?::jsonb,payload_nonce=NULL,payload_cipher=NULL,payload_retired_at=? WHERE coach_id=? AND command_id=? AND state='COMMITTED'",retiredAt,verifiedReceipt.toString(),retiredAt,owner,id)==1)
         return state("ACKNOWLEDGED")
     }
 }

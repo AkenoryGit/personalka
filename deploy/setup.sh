@@ -19,27 +19,68 @@ cd /tmp
 
 step() { echo "== $*"; }
 
-# Existing durable read configuration is intentional and must survive setup. A future write profile
-# requires its own explicitly reviewed deployment path. Preserve the already-approved enrollment-only profile,
-# never scoped/key flags; refuse unknown/duplicate/invalid flags before side effects.
+# Preserve only already-existing, exact and reviewed assistant profiles. Never add a grant/key/profile.
+# Validate scoped key metadata and shape locally before package/database/service side effects; no key bytes in output.
 OLD_ENV=/etc/trener/trener.env
 ASSISTANT_LINES=()
 ASSISTANT_OLD_ADMIN=""
+ASSISTANT_KEY=/etc/trener/assistant-keys/diary-keyring.json
+valid_assistant_key() {
+  local dir=/etc/trener/assistant-keys
+  [[ -d "$dir" && ! -L "$dir" && "$(stat -c '%U:%G:%a' "$dir")" == root:trener:750 ]] || return 1
+  [[ -f "$ASSISTANT_KEY" && ! -L "$ASSISTANT_KEY" && "$(realpath -e "$ASSISTANT_KEY")" == "$ASSISTANT_KEY" &&
+     "$(stat -c '%U:%G:%a' "$ASSISTANT_KEY")" == trener:trener:400 ]] || return 1
+  local size
+  size=$(stat -c '%s' "$ASSISTANT_KEY") || return 1
+  ((size>0 && size<=16384)) || return 1
+  # The service owns this existing file. Do not copy, regenerate, rotate or log it during setup.
+  runuser -u trener -- python3 -I - "$ASSISTANT_KEY" >/dev/null 2>&1 <<'PYKEY'
+import base64, json, os, re, stat, sys
+p=sys.argv[1]
+def distinct(pairs):
+    out={}
+    for k,v in pairs:
+        if k in out: raise ValueError()
+        out[k]=v
+    return out
+fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW)
+with os.fdopen(fd,"rb") as f:
+    st=os.fstat(f.fileno())
+    assert stat.S_ISREG(st.st_mode) and st.st_uid==os.getuid() and stat.S_IMODE(st.st_mode)==0o400
+    raw=f.read(16385)
+    assert 0<len(raw)<=16384
+    obj=json.loads(raw,object_pairs_hook=distinct)
+assert set(obj) in ({"active","keys"},{"active","keys","legacy"})
+keys=obj["keys"]
+assert isinstance(keys,dict) and 1<=len(keys)<=16 and obj["active"] in keys
+assert obj.get("legacy") is None or obj["legacy"] in keys
+for k,v in keys.items():
+    assert re.fullmatch(r"[A-Za-z0-9_-]{1,48}",k) and isinstance(v,str)
+    assert len(base64.b64decode(v,validate=True))==32
+PYKEY
+}
 if [[ -e "$OLD_ENV" || -L "$OLD_ENV" ]]; then
   [[ -f "$OLD_ENV" && ! -L "$OLD_ENV" && "$(stat -c '%U:%G:%a' "$OLD_ENV")" == root:trener:640 ]] || { echo "Existing service environment has unexpected permissions" >&2; exit 1; }
   mapfile -t ASSISTANT_LINES < <(grep -E '(^|[[:space:]])TRENER_ASSISTANT_' "$OLD_ENV" || true)
   if (("${#ASSISTANT_LINES[@]}" > 0)); then
-    [[ "${#ASSISTANT_LINES[@]}" == 3 || "${#ASSISTANT_LINES[@]}" == 4 ]] || { echo "Refuse unknown or duplicate assistant configuration" >&2; exit 1; }
-    enabled=0 mode=0 coach=0 enrollment=0
+    enabled=0 mode=0 coach=0 enrollment=0 scoped=0 key=0 result=0
     for line in "${ASSISTANT_LINES[@]}"; do
       if [[ "$line" == 'TRENER_ASSISTANT_ENABLED="true"' ]]; then enabled=$((enabled+1))
       elif [[ "$line" == 'TRENER_ASSISTANT_MODE="durable_otp"' ]]; then mode=$((mode+1))
       elif [[ "$line" =~ ^TRENER_ASSISTANT_COACH_ID=\"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\"$ ]]; then coach=$((coach+1))
       elif [[ "$line" == 'TRENER_ASSISTANT_WRITE_PROFILE="enrollment"' ]]; then enrollment=$((enrollment+1))
+      elif [[ "$line" == 'TRENER_ASSISTANT_WRITE_PROFILE="scoped"' ]]; then scoped=$((scoped+1))
+      elif [[ "$line" == "TRENER_ASSISTANT_DIARY_KEY_FILE=\"$ASSISTANT_KEY\"" ]]; then key=$((key+1))
+      elif [[ "$line" == 'TRENER_ASSISTANT_RESULT_PROFILE="enabled"' ]]; then result=$((result+1))
       else echo "Refuse unknown or invalid assistant configuration" >&2; exit 1
       fi
     done
-    [[ "$enabled:$mode:$coach" == 1:1:1 && "$enrollment" -le 1 && "${#ASSISTANT_LINES[@]}" -eq "$((3+enrollment))" ]] || { echo "Refuse incomplete assistant configuration" >&2; exit 1; }
+    [[ "$enabled:$mode:$coach" == 1:1:1 && "$enrollment" -le 1 && "$scoped" -le 1 &&
+       "$key" -eq "$scoped" && "$result" -le "$scoped" && "$((enrollment+scoped))" -le 1 &&
+       "${#ASSISTANT_LINES[@]}" -eq "$((3+enrollment+scoped+key+result))" ]] || { echo "Refuse incomplete or duplicate assistant configuration" >&2; exit 1; }
+    if ((scoped)); then
+      valid_assistant_key || { echo "Refuse unavailable or invalid scoped assistant key file" >&2; exit 1; }
+    fi
     [[ "$(grep -c '^TRENER_ADMIN_EMAIL=' "$OLD_ENV")" == 1 ]] || { echo "Current admin selector ambiguous" >&2; exit 1; }
     ASSISTANT_OLD_ADMIN=$(sed -n 's/^TRENER_ADMIN_EMAIL="\([^"]*\)"$/\1/p' "$OLD_ENV")
     [[ -n "$ASSISTANT_OLD_ADMIN" ]] || { echo "Current admin selector invalid" >&2; exit 1; }
@@ -154,6 +195,10 @@ chmod 640 "$env_tmp"
 if [[ -f "$OLD_ENV" ]] && { cmp -s "$env_tmp" "$OLD_ENV" || { (("${#ASSISTANT_LINES[@]}" > 0)) && cmp -s <(sed '/^[[:space:]]*$/d' "$env_tmp") <(sed '/^[[:space:]]*$/d' "$OLD_ENV"); }; }; then
   rm -f -- "$env_tmp"
 else
+  if [[ "${scoped:-0}" == 1 ]]; then
+    echo "Refuse to rewrite existing scoped environment; separate review required" >&2
+    exit 1
+  fi
   mv -T -- "$env_tmp" "$OLD_ENV"
 fi
 trap - EXIT

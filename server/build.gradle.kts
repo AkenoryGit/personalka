@@ -71,6 +71,7 @@ tasks.register<Jar>("serverJar") {
         attributes(
             "Main-Class" to application.mainClass.get(),
             "Implementation-Version" to project.version,
+            "Personalka-Result-Guard" to "v1",
         )
     }
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE

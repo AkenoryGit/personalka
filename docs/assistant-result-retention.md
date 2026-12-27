@@ -1,0 +1,15 @@
+# Standalone competition-result recovery and retention proof
+
+Branch-only / synthetic. No production scope activation.
+
+## Minimal replay evidence
+After the exact bound installation acknowledges a committed result, the server first verifies canonical row, sequence, digest, persisted local ACK contract and execution lease ownership. In one transaction it acknowledges the lease, removes the temporary reservation, preserves the committed registry/tuple marker and sets state ACKNOWLEDGED while nulling draft ciphertext/nonce and recording retirement time. The immutable minimal receipt retains row ID, sequence, version, canonical server clock, and canonical digest; the submitted digest remains independent. Replay requires the original coach/session/installation/device and acknowledged lease, exact submitted hash or exact ACK sequence/digest. No raw fields or decryption required. Browser receipt shape unchanged; replay returns state + minimal public receipt, not the row. This is data minimization, not guaranteed cryptographic destruction of old backups/WAL.
+
+The queued and unresolved RESERVED/COMMITTED drafts remain encrypted. No automatic clear, timeout-based lease handoff, deletion or new reservation. The normal protected row registry remains. Revocation of the browser scope stops fresh commands but does not intentionally block a previously COMMITTED bound installation from finishing its exact durable ACK. Revoked installation/session or unavailable payload keys remain fail closed.
+
+## Abandoned RESERVED commands
+A reserved command can outlive TTL/revision or lose device access before local commit. The current worker cannot prove universally that no local row/ledger/outbox exists; releasing the reservation or switching the executor automatically would permit divergent local edits or duplication. Existing reservation/lease persists; stale reserve or commit conflicts; basis is denied. No admin 'clear lock' or reset data is introduced. This is an explicit current recovery blocker, not automatic success.
+
+A future owner-confirmed recovery must enumerate exact command/reservation/lease and canonical server state, and require the original installation to provide a sealed, atomic local ledger/outbox proof before clearing anything; protect affected row during reconciliation, handle all enrolled devices and stale bases, audit minimal state, and distinguish: canonical committed => exact readback/ACK; local pending => preserve/finish or explicit discard with reviewed proof; no local/canonical row => reviewed cancel only after atomic proof from all relevant state. Lost device or contradictory evidence remains unresolved for an explicit support recovery, never a timer or permission-toggle bypass. No automatic unlock in this increment. Existing diary retention and guards unaffected.
+
+Historical terminal QUEUED→EXPIRED/REVOKED/CONFLICT drafts are still encrypted in this increment; separate retention policy can minimize those after proving no reservation or local effect. Key backup/retention must continue to account for every non-null ciphertext.

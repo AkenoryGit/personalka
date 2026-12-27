@@ -43,16 +43,16 @@ jobs:
           cat > "$RUNNER_TEMP/result-test-logging.init.gradle" <<'GROOVY'
           allprojects { tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { testLogging { events 'failed'; exceptionFormat = 'full' } } }
           GROOVY
-          ./gradlew -I "$RUNNER_TEMP/result-test-logging.init.gradle" :server:test --tests '*AssistantCompetitionResultCreatePlanningTest' --tests '*AssistantCompetitionResultCreateWireTest' --tests '*AssistantCompetitionResultBrowserProofTest' --tests '*OwnerResultReservationGuardTest' --tests '*ProtectedGuardMigrationProofTest' --console=plain
+          ./gradlew -I "$RUNNER_TEMP/result-test-logging.init.gradle" :server:test --tests '*AssistantCompetitionResultCreatePlanningTest' --tests '*AssistantCompetitionResultCreateWireTest' --tests '*AssistantCompetitionResultBrowserProofTest' --tests '*OwnerResultReservationGuardTest' --tests '*ProtectedGuardMigrationProofTest' --tests '*AssistantWriteRuntimeProofTest' --console=plain
       - name: Count exact proof tests, fail closed if any missing
         run: |
           python3 - <<'PY'
           import pathlib, xml.etree.ElementTree as ET
-          expected=["AssistantCompetitionResultCreatePlanningTest","AssistantCompetitionResultCreateWireTest","AssistantCompetitionResultBrowserProofTest","OwnerResultReservationGuardTest","ProtectedGuardMigrationProofTest"]
+          expected=["AssistantCompetitionResultCreatePlanningTest","AssistantCompetitionResultCreateWireTest","AssistantCompetitionResultBrowserProofTest","OwnerResultReservationGuardTest","ProtectedGuardMigrationProofTest","AssistantWriteRuntimeProofTest"]
           for name in expected:
               files=list(pathlib.Path("server/build/test-results/test").glob("*"+name+".xml"))
               assert len(files)==1, "proof result absent: "+name
               s=ET.parse(files[0]).getroot()
-              assert int(s.attrib["tests"])>0 and all(int(s.attrib[k])==0 for k in ("failures","errors","skipped"))
+              assert int(s.attrib["tests"]) >= (2 if name=="AssistantCompetitionResultCreateWireTest" else 1) and all(int(s.attrib[k])==0 for k in ("failures","errors","skipped"))
               print("PASS:",name,s.attrib["tests"])
           PY
