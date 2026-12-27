@@ -119,6 +119,7 @@ class AssistantCompetitionResultBrowserProofTest{
         val page=client.get(RESULT_BROWSER_ROOT){header(HttpHeaders.Cookie,cookie)}
         assertEquals(HttpStatusCode.OK,page.status)
         assertTrue(page.headers[HttpHeaders.CacheControl]?.contains("no-store")==true)
+        assertEquals("same-origin",page.headers["Referrer-Policy"])
         assertTrue(page.headers["Content-Security-Policy"]?.contains("frame-ancestors 'none'")==true)
         assertFalse("Fixture Unique" in page.bodyAsText())
         val draft=mapOf("csrf" to csrf,"client_name" to "Fixture Unique","day" to "2025-09-10","style" to "BACKSTROKE",

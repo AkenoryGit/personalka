@@ -44,7 +44,8 @@ private fun exactFields(f:Parameters,keys:Set<String>)=f.names()==keys&&f.names(
 private fun ApplicationCall.resultHeaders(){
     response.header(HttpHeaders.CacheControl,"private, no-store")
     response.header("Content-Security-Policy","default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
-    response.header("Referrer-Policy","no-referrer")
+    // Same-origin Chromium form navigations retain Origin; no cross-origin referrer.
+    response.header("Referrer-Policy","same-origin")
     response.header("X-Content-Type-Options","nosniff")
     response.header("X-Frame-Options","DENY")
     response.header("X-Robots-Tag","noindex, nofollow")
