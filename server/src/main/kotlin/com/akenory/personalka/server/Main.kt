@@ -35,8 +35,9 @@ fun Application.trener(
     assistantDiaryWire: AssistantDiaryWireStage? = null,
     assistantEnrollmentProof: AssistantEnrollmentRequestProof? = null,
     assistantWriteRuntime:AssistantWriteRuntime?=null,
+    assistantCompetitionResultStage:AssistantCompetitionResultCreateStage?=null,
 ) {
-    require(assistantWriteRuntime==null||(assistantWriteRuntime.owner==assistant?.coachId&&assistantEnrollmentProof==null&&assistantTypedMove==null&&assistantDiaryWire==null))
+    require(assistantWriteRuntime==null||(assistantWriteRuntime.owner==assistant?.coachId&&assistantEnrollmentProof==null&&assistantTypedMove==null&&assistantDiaryWire==null&&assistantCompetitionResultStage==null))
     val enrollment=assistantWriteRuntime?.enrollment?:assistantEnrollmentProof
     val move=assistantWriteRuntime?.move?:assistantTypedMove
     val diary=assistantWriteRuntime?.diary?:assistantDiaryWire
@@ -62,6 +63,8 @@ fun Application.trener(
                 assistantTypedMoveProof(database,auth,it,sync.now,move)
             if(diary!=null&&it.mode==AssistantMode.DURABLE_OTP)
                 assistantDiaryWireProof(database,auth,it,sync.now,diary)
+            if(assistantCompetitionResultStage!=null&&it.mode==AssistantMode.DURABLE_OTP)
+                assistantCompetitionResultCreateProof(database,auth,it,sync.now,assistantCompetitionResultStage)
         }
     }
 }
