@@ -63,7 +63,7 @@ if [[ -e "$OLD_ENV" || -L "$OLD_ENV" ]]; then
   [[ -f "$OLD_ENV" && ! -L "$OLD_ENV" && "$(stat -c '%U:%G:%a' "$OLD_ENV")" == root:trener:640 ]] || { echo "Existing service environment has unexpected permissions" >&2; exit 1; }
   mapfile -t ASSISTANT_LINES < <(grep -E '(^|[[:space:]])TRENER_ASSISTANT_' "$OLD_ENV" || true)
   if (("${#ASSISTANT_LINES[@]}" > 0)); then
-    enabled=0 mode=0 coach=0 enrollment=0 scoped=0 key=0 result=0
+    enabled=0 mode=0 coach=0 enrollment=0 scoped=0 key=0 result=0 linked=0
     for line in "${ASSISTANT_LINES[@]}"; do
       if [[ "$line" == 'TRENER_ASSISTANT_ENABLED="true"' ]]; then enabled=$((enabled+1))
       elif [[ "$line" == 'TRENER_ASSISTANT_MODE="durable_otp"' ]]; then mode=$((mode+1))
@@ -72,12 +72,13 @@ if [[ -e "$OLD_ENV" || -L "$OLD_ENV" ]]; then
       elif [[ "$line" == 'TRENER_ASSISTANT_WRITE_PROFILE="scoped"' ]]; then scoped=$((scoped+1))
       elif [[ "$line" == "TRENER_ASSISTANT_DIARY_KEY_FILE=\"$ASSISTANT_KEY\"" ]]; then key=$((key+1))
       elif [[ "$line" == 'TRENER_ASSISTANT_RESULT_PROFILE="enabled"' ]]; then result=$((result+1))
+      elif [[ "$line" == 'TRENER_ASSISTANT_LINKED_RESULT_PROFILE="enabled"' ]]; then linked=$((linked+1))
       else echo "Refuse unknown or invalid assistant configuration" >&2; exit 1
       fi
     done
     [[ "$enabled:$mode:$coach" == 1:1:1 && "$enrollment" -le 1 && "$scoped" -le 1 &&
-       "$key" -eq "$scoped" && "$result" -le "$scoped" && "$((enrollment+scoped))" -le 1 &&
-       "${#ASSISTANT_LINES[@]}" -eq "$((3+enrollment+scoped+key+result))" ]] || { echo "Refuse incomplete or duplicate assistant configuration" >&2; exit 1; }
+       "$key" -eq "$scoped" && "$result" -le "$scoped" && "$linked" -le "$result" && "$((enrollment+scoped))" -le 1 &&
+       "${#ASSISTANT_LINES[@]}" -eq "$((3+enrollment+scoped+key+result+linked))" ]] || { echo "Refuse incomplete or duplicate assistant configuration" >&2; exit 1; }
     if ((scoped)); then
       valid_assistant_key || { echo "Refuse unavailable or invalid scoped assistant key file" >&2; exit 1; }
     fi

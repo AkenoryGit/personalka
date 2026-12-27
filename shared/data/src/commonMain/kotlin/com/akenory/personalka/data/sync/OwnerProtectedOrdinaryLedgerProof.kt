@@ -25,7 +25,9 @@ class OwnerProtectedOrdinaryLedgerProof(
     private val db:PersonalkaDatabase,private val api:SyncApi,private val secure:HttpClient,private val url:suspend ()->String,
     private val credential:suspend (String,String)->AssistantMobileCredential?,private val clock:()->Long,
 ){
-    private val entities=setOf("training","participation","client","result")
+    private val entities=setOf("training","participation","client","result","competition_start")
+    // These are structural dependencies, not ordinary CAS targets.
+    private val guardOnlyEntities=setOf("competition","competition_entry")
     private data class Shadow(val epoch:String,val seq:Long,val row:JsonObject)
     private data class Pending(val ref:DiaryRowRef,val epoch:String,val seq:Long?,val base:JsonObject?,val op:String?,val request:JsonObject?,val state:String)
     private data class Intent(val pending:Pending,val op:String,val snapshot:JsonObject)
@@ -41,11 +43,23 @@ class OwnerProtectedOrdinaryLedgerProof(
     private fun JsonObject.text(k:String)=(this[k]as? JsonPrimitive)?.takeIf{it.isString}?.contentOrNull
     private fun parse(s:String)=Json.parseToJsonElement(s).jsonObject
     private fun eligible(ref:DiaryRowRef,row:JsonObject)=ref.entity in entities&&row.text("id")==ref.id&&row.text("scope")!="CLUB"&&row["deletedAt"] in listOf(null,JsonNull)&&
-        (ref.entity!="result"||(row.text("kind")=="COMPETITION"&&row.n("timeCs")?.let{it in 1L..599999L}==true))
+        (ref.entity!="result"||(row.text("kind")=="COMPETITION"&&row.n("timeCs")?.let{it in 1L..599999L}==true))&&
+        (ref.entity!="competition_start"||(listOf("competitionId","entryId","clientId","style").all{!row.text(it).isNullOrBlank()}&&
+            row.n("distanceM")?.let{it>0}==true&&((row["resultId"]==JsonNull&&row["resultCs"]==JsonNull)||
+                (!row.text("resultId").isNullOrBlank()&&row.n("resultCs")?.let{it in 1L..599999L}==true))))
     private fun onlyResultTime(base:JsonObject,snapshot:JsonObject)=
         base.keys==snapshot.keys&&snapshot.n("timeCs")?.let{it in 1L..599999L}==true&&base.n("timeCs")!=snapshot.n("timeCs")&&
             base.n("version")?.let{snapshot.n("version")==it+1}==true&&snapshot.n("updatedAt")?.let{it>0}==true&&
             base.filterKeys{it !in setOf("timeCs","version","updatedAt")}==snapshot.filterKeys{it !in setOf("timeCs","version","updatedAt")}
+    /** Linked result corrections are a future atomic two-row command, never standalone time CAS. */
+    private suspend fun PooledConnection.isLinkedResult(id:String):Boolean=
+        one("SELECT 1 FROM competition_start WHERE resultId=? LIMIT 1",id){true}==true||
+            one("SELECT 1 FROM sync_cas_shadow WHERE entity='competition_start' AND json_extract(canonicalJson,?)=? LIMIT 1","$.resultId",id){true}==true
+    private suspend fun PooledConnection.isGuardedCompetitionDependency(ref:DiaryRowRef):Boolean{
+        val key=when(ref.entity){"competition"->"competitionId";"competition_entry"->"entryId";else->return false}
+        // Fixed JSON key, exact bound id, only local protected start shadow rows.
+        return one("SELECT 1 FROM sync_cas_shadow WHERE entity='competition_start' AND json_extract(canonicalJson,?)=? LIMIT 1","$."+key,ref.id){true}==true
+    }
     private suspend fun PooledConnection.mode()=one("SELECT epoch FROM sync_cas_mode WHERE id='owner'"){it.getText(0)}?.takeIf{it.startsWith("multi_")}
     suspend fun activeEpoch():String?=db.useWriterConnection{connection->connection.immediateTransaction{mode()}}
     suspend fun authorized(token:String):Boolean{
@@ -123,6 +137,67 @@ class OwnerProtectedOrdinaryLedgerProof(
             actual==stamp
         }}
 
+    /** Separate linked capability registry. All linked starts must agree with their exact live protected result. */
+    private fun linkedRegistryValid(bases:List<DiaryCanonicalBase>):Boolean{
+        val results=bases.filter{it.ref.entity=="result"}.associateBy{it.ref.id}
+        val starts=bases.filter{it.ref.entity=="competition_start"}
+        val linked=mutableSetOf<String>()
+        for(s in starts){
+            val resultId=s.row.text("resultId")?:return false
+            val result=results[resultId]?.row?:return false
+            if(!linked.add(resultId)||s.row.n("resultCs")!=result.n("timeCs")||
+                listOf("coachId","clientId","style").any{s.row.text(it)!=result.text(it)}||
+                s.row.n("distanceM")!=result.n("distanceM"))return false
+        }
+        return true
+    }
+
+    private suspend fun PooledConnection.linkedRegistryComplete(bases:List<DiaryCanonicalBase>):Boolean{
+        val links=bases.filter{it.ref.entity=="competition_start"}.mapNotNull{it.row.text("resultId")}.toSet()
+        val localLinks=usePrepared("SELECT DISTINCT resultId FROM competition_start WHERE resultId IS NOT NULL LIMIT 20001"){s->
+            buildSet{while(s.step())add(s.getText(0))}}
+        val shadowLinks=usePrepared("SELECT canonicalJson FROM sync_cas_shadow WHERE entity='competition_start' LIMIT 20001"){s->
+            buildSet{while(s.step()){val link=parse(s.getText(0)).text("resultId");if(link!=null)add(link)}}}
+        if(localLinks.size>20000||shadowLinks.size>20000)return false
+        return bases.filter{it.ref.entity=="result"}.all{it.ref.id in links||(it.ref.id !in localLinks&&it.ref.id !in shadowLinks)}
+    }
+
+    internal suspend fun primeProtectedLinkedResults(epoch:String,bases:List<DiaryCanonicalBase>):Boolean=
+        db.useWriterConnection{connection->connection.immediateTransaction{
+            if(mode()!=epoch||bases.size>20000||bases.map{it.ref}.toSet().size!=bases.size||
+                one("SELECT count(*) FROM sync_outbox"){it.getLong(0)}!=0L||
+                one("SELECT count(*) FROM sync_cas_pending"){it.getLong(0)}!=0L||
+                bases.any{it.ref.entity !in setOf("result","competition_start")||it.seq<=0||!eligible(it.ref,it.row)||
+                    SyncOutbox.read(this,it.ref.entity,it.ref.id)!=it.row}||!linkedRegistryValid(bases)||!linkedRegistryComplete(bases))return@immediateTransaction false
+            val known=usePrepared("SELECT entity,rowId FROM sync_cas_shadow WHERE entity IN ('result','competition_start')"){s->
+                buildSet{while(s.step())add(DiaryRowRef(s.getText(0),s.getText(1)))}}
+            if(!bases.map{it.ref}.toSet().containsAll(known))return@immediateTransaction false
+            for(b in bases){
+                val old=shadow(b.ref)
+                if(old!=null&&(old.epoch!=epoch||old.seq!=b.seq||old.row!=b.row))return@immediateTransaction false
+            }
+            installResultProtection(this);installCompetitionStartProtection(this)
+            for(b in bases)if(shadow(b.ref)==null)updateShadow(b.ref,epoch,b.seq,b.row)
+            true
+        }}
+
+    internal suspend fun matchesProtectedLinkedResultStamp(epoch:String,cursor:Long,count:Int,stamp:String):Boolean=
+        db.useWriterConnection{connection->connection.immediateTransaction{
+            if(mode()!=epoch||one("SELECT count(*) FROM sync_outbox"){it.getLong(0)}!=0L||
+                one("SELECT count(*) FROM sync_cas_pending"){it.getLong(0)}!=0L)return@immediateTransaction false
+            val rows=usePrepared("SELECT entity,rowId,epoch,seq,canonicalJson FROM sync_cas_shadow WHERE entity IN ('result','competition_start') ORDER BY entity,rowId LIMIT 20001"){s->
+                buildList{while(s.step())add(DiaryRowRef(s.getText(0),s.getText(1)) to Shadow(s.getText(2),s.getLong(3),parse(s.getText(4))))}}
+            if(rows.size!=count)return@immediateTransaction false
+            for((ref,shadow) in rows){
+                if(shadow.epoch!=epoch||shadow.seq<=0||!eligible(ref,shadow.row)||SyncOutbox.read(this,ref.entity,ref.id)!=shadow.row)
+                    return@immediateTransaction false
+            }
+            val bases=rows.map{DiaryCanonicalBase(it.first,it.second.seq,it.second.row)}
+            if(!linkedRegistryValid(bases)||!linkedRegistryComplete(bases))return@immediateTransaction false
+            val actual=cursor.toString()+"|"+rows.joinToString("|"){"${it.first.entity}:${it.first.id}:${it.second.seq}"}
+            actual==stamp
+        }}
+
     private suspend fun PooledConnection.updateShadow(ref:DiaryRowRef,epoch:String,seq:Long,row:JsonObject){
         run("""INSERT INTO sync_cas_shadow(entity,rowId,epoch,seq,canonicalJson) VALUES(?,?,?,?,?)
             ON CONFLICT(entity,rowId) DO UPDATE SET epoch=excluded.epoch,seq=excluded.seq,canonicalJson=excluded.canonicalJson""",
@@ -134,6 +209,9 @@ class OwnerProtectedOrdinaryLedgerProof(
             ORDER BY entity,rowId LIMIT 1"""){DiaryRowRef(it.getText(0),it.getText(1))}?:return@immediateTransaction Prepared.Empty
         val p=pending(ref)?:return@immediateTransaction Prepared.Empty
         val row=SyncOutbox.read(this,ref.entity,ref.id)
+        if(ref.entity=="competition_start"||ref.entity in guardOnlyEntities||(ref.entity=="result"&&isLinkedResult(ref.id))){
+            mark(ref,"CONFLICT");return@immediateTransaction Prepared.Skipped
+        }
         if(p.seq==null||p.base==null||p.epoch!=mode()||!SyncOutbox.pending(this,ref.entity,ref.id)){
             mark(ref,"CONFLICT");return@immediateTransaction Prepared.Skipped
         }
@@ -315,21 +393,31 @@ class OwnerProtectedOrdinaryLedgerProof(
     /** Unknown base is never invented. Retain the row and allow ordinary unrelated push/pull to continue. */
     internal suspend fun unknownConflict(connection:PooledConnection,entity:String,rowId:String):Boolean=with(connection){
         val epoch=mode()?:return@with false
-        if(entity !in entities||!SyncOutbox.pending(this,entity,rowId))return@with false
+        if(entity !in entities+guardOnlyEntities||!SyncOutbox.pending(this,entity,rowId))return@with false
         run("INSERT INTO sync_cas_pending(entity,rowId,epoch,baseSeq,baseJson,operationId,requestJson,state) VALUES(?,?,?,NULL,NULL,NULL,NULL,'CONFLICT') ON CONFLICT(entity,rowId) DO NOTHING",entity,rowId,epoch)
         true
     }
     internal suspend fun observe(connection:PooledConnection,change:JsonObject):Boolean=with(connection){
         val epoch=mode()?:return@with false
-        val entity=change.text("entity")?.takeIf{it in entities}?:return@with false
+        val entity=change.text("entity")?.takeIf{it in entities+guardOnlyEntities}?:return@with false
         val ref=DiaryRowRef(entity,change.text("id")?:return@with false)
+        if(entity in guardOnlyEntities){
+            if(pending(ref)!=null)return@with true
+            if(SyncOutbox.pending(this,entity,ref.id)&&isGuardedCompetitionDependency(ref)){
+                unknownConflict(this,entity,ref.id);return@with true
+            }
+            return@with false
+        }
         val raw=change["data"]as? JsonObject?:return@with false
         val seq=change.n("seq")?:return@with false
         val old=shadow(ref);val protected=change.text("protected_epoch")
         val p=pending(ref);val queued=SyncOutbox.pending(this,ref.entity,ref.id)
         if(protected==null){
-            if(entity=="result"){
-                if(old!=null||p!=null)error("protected result became unprotected")
+            if(entity=="result"||entity=="competition_start"){
+                // A reserved start may still appear as its original unprotected canonical base before commit.
+                if(entity=="competition_start"&&p?.state=="LINKED_PREPARED"&&old!=null&&
+                    seq<=old.seq&&(seq<old.seq||old.row==raw))return@with true
+                if(old!=null||p!=null)error("protected result/start became unprotected")
                 return@with false
             }
             if(old==null)return@with (p!=null)
@@ -342,8 +430,8 @@ class OwnerProtectedOrdinaryLedgerProof(
         }
         if(!eligible(ref,raw)||seq<=0||raw.n("version")!=change.n("version")||
             (protected!=null&&(protected!=epoch||raw.n("updatedAt")!=change.n("updated_at"))))error("protected incoming revision")
-        if(entity=="result"){
-            installResultProtection(this)
+        if(entity=="result"||entity=="competition_start"){
+            if(entity=="result")installResultProtection(this)else installCompetitionStartProtection(this)
             // Canonical receipt may be newer than a replayed ordinary page; never regress it.
             if(old!=null&&seq<old.seq)return@with true
         }
@@ -368,7 +456,7 @@ class OwnerProtectedOrdinaryLedgerProof(
     }
     internal suspend fun rememberClean(connection:PooledConnection,change:JsonObject)=with(connection){
         val epoch=mode()?:return@with
-        val entity=change.text("entity")?.takeIf{it in entities&&it!="result"}?:return@with
+        val entity=change.text("entity")?.takeIf{it in entities&&it !in setOf("result","competition_start")}?:return@with
         val ref=DiaryRowRef(entity,change.text("id")?:return@with)
         val row=change["data"]as? JsonObject?:return@with
         val seq=change.n("seq")?:return@with

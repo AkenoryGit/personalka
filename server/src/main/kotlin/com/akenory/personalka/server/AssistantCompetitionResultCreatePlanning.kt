@@ -22,9 +22,11 @@ internal class AssistantCompetitionResultCreatePlanning(private val owner:String
     private val idPattern=Regex("[A-Za-z0-9_-]{1,64}")
 
     /** Exact own active client name only. An ambiguous same name is a refusal, never arbitrary choice. */
-    fun select(c:Connection,exactName:String):Client?{
+    fun select(c:Connection,exactName:String):Client?=candidates(c,exactName).singleOrNull()
+    internal fun candidates(c:Connection,exactName:String):List<Client?>{
+
         val name=exactName.trim().replace(Regex("\\s+")," ")
-        if(name.isBlank()||name.length>120||name.any{it.isISOControl()})return null
+        if(name.isBlank()||name.length>120||name.any{it.isISOControl()})return emptyList()
         return c.query("""SELECT id,data->>'coachId',seq,version,updated_at,
             concat_ws(' ',data->>'lastName',data->>'firstName',nullif(data->>'middleName',''))
             FROM sync_row WHERE owner=? AND entity='client' AND deleted_at IS NULL AND data->>'status'='ACTIVE'
@@ -36,7 +38,7 @@ internal class AssistantCompetitionResultCreatePlanning(private val owner:String
             val local=rs.getString(2).orEmpty();val version=rs.getLong(4)
             Client(rs.getString(1),local,rs.getLong(3),DiaryRevision(version.toInt(),rs.getLong(5)),rs.getString(6).orEmpty())
                 .takeIf{version in 1..Int.MAX_VALUE.toLong()&&idPattern.matches(it.id)&&idPattern.matches(local)&&it.sequence>0&&it.revision.updatedAt>0&&it.displayName.isNotBlank()}
-        }.singleOrNull()
+        }
     }
 
     /** Explicit fields; no venue/title, pool, style or date inferred by this planner. */

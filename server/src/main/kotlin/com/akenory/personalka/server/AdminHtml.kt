@@ -318,6 +318,11 @@ object AdminHtml {
             p("mut"){+(if(grant.competitionResult)"Отдельное право включено." else "Отдельное право пока выключено. Нужна проверка всех устройств." )}
             p{a(href="/admin/coaches/${page.coach.coach.id}/assistant-competition-result-scope-proof"){+"Настроить право записи результата в карточку"}}
         }
+        if(page.assistantLinkedResultScopeAvailable){
+            h3{+"Результат существующего старта"}
+            p("mut"){+(if(grant.linkedResult)"Право записи результата существующего старта включено." else "Отдельное право пока выключено. Нужна проверка всех устройств.")}
+            p{a(href="/admin/coaches/"+page.coach.coach.id+LINKED_RESULT_SCOPE_SUFFIX){+"Настроить право записи результата существующего старта"}}
+        }
         if (grant.events.isNotEmpty()) {
             h3 { +"Последние действия" }
             ul("card lst") {

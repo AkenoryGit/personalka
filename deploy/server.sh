@@ -38,12 +38,13 @@ link() {
 # The build binds this manifest capability to the implementation. Deployment already verifies exact source
 # and artifact checksum. A missing/unreadable marker is NOT guard-capable.
 result_guard_artifact() {
-    python3 -I - "$ROOT/releases/$1/personalka-server.jar" >/dev/null 2>&1 <<'PYJAR'
+    python3 -I - "$ROOT/releases/$1/personalka-server.jar" "$2" >/dev/null 2>&1 <<'PYJAR'
 import sys,zipfile
 with zipfile.ZipFile(sys.argv[1]) as z:
     names=set(z.namelist())
     manifest=z.read("META-INF/MANIFEST.MF").decode("utf-8").splitlines()
-    assert manifest.count("Personalka-Result-Guard: v1")==1
+    assert sys.argv[2] in ("v1","v2") and manifest.count("Personalka-Result-Guard: "+sys.argv[2])==1
+    if sys.argv[2]=="v2": assert "db/migration/V29__linked_competition_result_guard.sql" in names
     assert "com/akenory/personalka/server/OwnerProtectedCasProof.class" in names
     assert "db/migration/V27__assistant_result_reservation_guard.sql" in names
     assert "db/migration/V28__assistant_competition_card_result_proof.sql" in names
@@ -71,7 +72,7 @@ PYJAR
     [[ -f "$service_env" && ! -L "$service_env" && -r "$service_env" &&
        "$(stat -c '%U:%G:%a' "$service_env")" == root:trener:640 ]] || return 1
     local grep_status=0
-    grep -qE '(^|[[:space:]])TRENER_ASSISTANT_RESULT_PROFILE' "$service_env" || grep_status=$?
+    grep -qE '(^|[[:space:]])TRENER_ASSISTANT_(RESULT_PROFILE|LINKED_RESULT_PROFILE)' "$service_env" || grep_status=$?
     [[ "$grep_status" == 1 ]] || return 1
     schema=$(db_read "SELECT max(version::int) FROM flyway_schema_history WHERE success AND version ~ '^[0-9]+$'") || return 1
     [[ "$schema" =~ ^(26|27|28)$ ]] || return 1
@@ -96,12 +97,55 @@ PYJAR
     fi
 }
 
+
+# The previously proved v1 artifact 824 understands standalone results, not linked start/result pairs.
+# Preserve existing result grants, intents and receipts, but deny any linked evidence or unknown lease.
+legacy_linked_safe() {
+    local target=$1 schema
+    [[ "$target" == 824 ]] && result_guard_artifact "$target" v1 || return 1
+    python3 -I - "$ROOT/releases/$target/personalka-server.jar" >/dev/null 2>&1 <<'PYJAR'
+import sys,zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    assert z.read("META-INF/MANIFEST.MF").decode().splitlines().count("Implementation-Version: 0.1.824")==1
+PYJAR
+    [[ $? == 0 ]] || return 1
+    local service_env=/etc/trener/trener.env
+    [[ -f "$service_env" && ! -L "$service_env" && -r "$service_env" &&
+       "$(stat -c '%U:%G:%a' "$service_env")" == root:trener:640 ]] || return 1
+    local grep_status=0
+    grep -qE '(^|[[:space:]])TRENER_ASSISTANT_LINKED_RESULT_PROFILE' "$service_env" || grep_status=$?
+    [[ "$grep_status" == 1 ]] || return 1
+    schema=$(db_read "SELECT max(version::int) FROM flyway_schema_history WHERE success AND version ~ '^[0-9]+$'") || return 1
+    [[ "$schema" =~ ^(28|29|30)$ ]] || return 1
+    [[ "$(db_read "SELECT count(*) FROM flyway_schema_history WHERE NOT success")" == 0 ]] || return 1
+    [[ "$(db_read "SELECT count(*) FROM owner_protected_row_proof WHERE entity='competition_start'")" == 0 ]] || return 1
+    [[ "$(db_read "SELECT count(*) FROM owner_sync_reserved_row WHERE entity='competition_start'")" == 0 ]] || return 1
+    [[ "$(db_read "SELECT count(*) FROM owner_protected_ordinary_receipt_proof WHERE entity='competition_start'")" == 0 ]] || return 1
+    [[ "$(db_read "SELECT count(*) FROM assistant_execution_lease_proof l WHERE NOT EXISTS (SELECT 1 FROM assistant_move_write_intent m WHERE m.coach_id=l.coach_id AND l.command_id=('move:'||m.command_id)) AND NOT EXISTS (SELECT 1 FROM assistant_diary_wire_proof_intent d WHERE d.coach_id=l.coach_id AND l.command_id=('diary:'||d.command_id)) AND NOT EXISTS (SELECT 1 FROM assistant_result_create_intent r WHERE r.coach_id=l.coach_id AND l.command_id=('result:'||r.command_id))")" == 0 ]] || return 1
+    if ((schema>=29)); then
+        [[ "$(db_read "SELECT count(*) FROM owner_linked_competition_result_proof")" == 0 ]] || return 1
+    else
+        [[ "$(db_read "SELECT to_regclass('public.owner_linked_competition_result_proof') IS NULL")" == t ]] || return 1
+    fi
+    if ((schema>=30)); then
+        [[ "$(db_read "SELECT count(*) FROM assistant_linked_result_create_intent")" == 0 ]] || return 1
+        [[ "$(db_read "SELECT count(*) FROM assistant_linked_result_device_ready_proof")" == 0 ]] || return 1
+        [[ "$(db_read "SELECT count(*) FROM assistant_grant WHERE result_linked_create")" == 0 ]] || return 1
+    else
+        [[ "$(db_read "SELECT to_regclass('public.assistant_linked_result_create_intent') IS NULL AND to_regclass('public.assistant_linked_result_device_ready_proof') IS NULL")" == t ]] || return 1
+        [[ "$(db_read "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='assistant_grant' AND column_name='result_linked_create'")" == 0 ]] || return 1
+    fi
+}
+legacy_target_safe() {
+    if [[ "$1" == 824 ]]; then legacy_linked_safe "$1"; else legacy_result_safe "$1"; fi
+}
+
 # First check while running, then stop only Personalka and re-check. This closes the reservation/command race
 # between a rollback decision and replacing the process. A denied second check restarts the CURRENT binary.
 activate_target() {
     local target=$1 prior
-    if result_guard_artifact "$target"; then link "$target"; return $?; fi
-    if ! legacy_result_safe "$target"; then
+    if result_guard_artifact "$target" v2; then link "$target"; return $?; fi
+    if ! legacy_target_safe "$target"; then
         echo "::error title=Сервер::Откат без защиты результатов недоступен: требуется проверка сохранённых данных и конфигурации"
         return 1
     fi
@@ -111,7 +155,7 @@ activate_target() {
     local service_state main_pid
     service_state=$(systemctl show -p ActiveState --value trener) || service_state=unknown
     main_pid=$(systemctl show -p MainPID --value trener) || main_pid=unknown
-    if [[ "$main_pid" != 0 || ! "$service_state" =~ ^(inactive|failed)$ ]] || ! legacy_result_safe "$target"; then
+    if [[ "$main_pid" != 0 || ! "$service_state" =~ ^(inactive|failed)$ ]] || ! legacy_target_safe "$target"; then
         echo "::error title=Сервер::Проверка безопасного отката после остановки не прошла; прежний guard сохранён"
         systemctl start trener || true
         return 1

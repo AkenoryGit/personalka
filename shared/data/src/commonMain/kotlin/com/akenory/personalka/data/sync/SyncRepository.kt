@@ -174,6 +174,7 @@ class SyncRepository(
     private class ResultRegistryCache(val sessionKey:String,val epoch:String,val ownerId:String,
         val snapshot:AssistantResultRegistrySnapshot,val at:kotlin.time.TimeMark)
     private var resultRegistryCache:ResultRegistryCache?=null
+    private var linkedRegistryCache:ResultRegistryCache?=null
 
     /** Readiness evidence only, not a fence: actual activation must recheck pending and all other installations. */
     suspend fun assistantReadiness():AssistantSyncSnapshot?=busy.withLock{
@@ -196,9 +197,16 @@ class SyncRepository(
 
     /** Separate passive result registry gate. Full pull does not advance cursor or rewrite data.
      * Current owner, epoch, complete canonical registry and exact local rows must agree before readiness. */
-    internal suspend fun assistantResultRegistry(epoch:String,token:String,sessionKey:String):AssistantResultRegistrySnapshot?=busy.withLock{
-        val cached=resultRegistryCache
-        resultRegistryCache=null
+    internal suspend fun assistantResultRegistry(epoch:String,token:String,sessionKey:String):AssistantResultRegistrySnapshot?=
+        assistantCompetitionRegistry(epoch,token,sessionKey,false)
+
+    /** Separate linked capability digest includes both existing result and protected competition-start refs. */
+    internal suspend fun assistantLinkedResultRegistry(epoch:String,token:String,sessionKey:String):AssistantResultRegistrySnapshot?=
+        assistantCompetitionRegistry(epoch,token,sessionKey,true)
+
+    private suspend fun assistantCompetitionRegistry(epoch:String,token:String,sessionKey:String,linked:Boolean):AssistantResultRegistrySnapshot?=busy.withLock{
+        val cached=if(linked)linkedRegistryCache else resultRegistryCache
+        if(linked)linkedRegistryCache=null else resultRegistryCache=null
         if(!sessionKey.matches(Regex("[0-9a-f]{64}")))return@withLock null
         val ordinary=protectedOrdinary?:return@withLock null
         val current=state.value
@@ -210,8 +218,9 @@ class SyncRepository(
         try{
             if(cached!=null&&cached.sessionKey==sessionKey&&cached.epoch==epoch&&cached.ownerId==ownerId&&
                 cached.snapshot.cursor==cursor&&cached.snapshot.deviceId==device&&cached.at.elapsedNow().inWholeMilliseconds in 0L..240_000L&&
-                ordinary.matchesProtectedResultStamp(epoch,cursor,cached.snapshot.count,cached.snapshot.stamp)){
-                resultRegistryCache=cached
+                (if(linked)ordinary.matchesProtectedLinkedResultStamp(epoch,cursor,cached.snapshot.count,cached.snapshot.stamp)
+                 else ordinary.matchesProtectedResultStamp(epoch,cursor,cached.snapshot.count,cached.snapshot.stamp))){
+                if(linked)linkedRegistryCache=cached else resultRegistryCache=cached
                 return@withLock cached.snapshot
             }
             var since=0L;var purge:Long?=null;var scanned=0;var chars=0L
@@ -228,7 +237,7 @@ class SyncRepository(
                 for(item in rows){
                     val row=item as?JsonObject?:return@withLock null
                     val entity=row.string("entity")?:return@withLock null
-                    if(entity!="result")continue
+                    if(entity!="result"&&!(linked&&entity=="competition_start"))continue
                     val protected=row.string("protected_epoch")
                     if(protected==null){
                         if(row["protected_epoch"] !in listOf(null,JsonNull))return@withLock null
@@ -241,25 +250,29 @@ class SyncRepository(
                     val version=row.legacyLong("version")?:return@withLock null
                     val updated=row.legacyLong("updated_at")?:return@withLock null
                     if(seq<=0||seq>cursor||version<=0||updated<=0||!id.matches(Regex("[A-Za-z0-9_-]{1,64}"))||data.string("id")!=id||
-                        data.string("coachId")!=ownerId||data.string("kind")!="COMPETITION"||data["deletedAt"]!=JsonNull||
+                        data.string("coachId")!=ownerId||(entity=="result"&&data.string("kind")!="COMPETITION")||
+                        (entity=="competition_start"&&(data.string("resultId").isNullOrBlank()||data.legacyLong("resultCs")?.let{it in 1L..599999L}!=true))||
+                        data["deletedAt"]!=JsonNull||
                         data.legacyLong("version")!=version||data.legacyLong("updatedAt")!=updated)
                         return@withLock null
-                    bases+=DiaryCanonicalBase(DiaryRowRef("result",id),seq,data)
+                    bases+=DiaryCanonicalBase(DiaryRowRef(entity,id),seq,data)
                 }
                 since=next;if(!more)break
             }
             if(since!=cursor||prefs.string(SINCE)?.toLongOrNull()!=cursor||tokens.read()!=token||otherAccount()||
                 db.coachDao().currentCoach()?.id!=ownerId||!ordinary.authorized(token)||db.syncDao().pending()!=0||
                 ordinary.pendingReceiptAcknowledgements()!=0)return@withLock null
-            if(!ordinary.primeProtectedResults(epoch,bases))return@withLock null
-            val stamp=cursor.toString()+"|"+bases.sortedBy{it.ref.id}.joinToString("|"){"${it.ref.id}:${it.seq}"}
+            if(!(if(linked)ordinary.primeProtectedLinkedResults(epoch,bases)else ordinary.primeProtectedResults(epoch,bases)))return@withLock null
+            val stamp=cursor.toString()+"|"+(if(linked)bases.sortedWith(compareBy({it.ref.entity},{it.ref.id})).joinToString("|"){"${it.ref.entity}:${it.ref.id}:${it.seq}"}
+                else bases.sortedBy{it.ref.id}.joinToString("|"){"${it.ref.id}:${it.seq}"})
             AssistantResultRegistrySnapshot(device,cursor,bases.size,stamp).also{
-                resultRegistryCache=ResultRegistryCache(sessionKey,epoch,ownerId,it,kotlin.time.TimeSource.Monotonic.markNow())
+                val cache=ResultRegistryCache(sessionKey,epoch,ownerId,it,kotlin.time.TimeSource.Monotonic.markNow())
+                if(linked)linkedRegistryCache=cache else resultRegistryCache=cache
             }
         }catch(e:CancellationException){throw e}catch(_:Exception){null}
     }
 
-    internal suspend fun invalidateAssistantResultRegistry()=busy.withLock { resultRegistryCache=null }
+    internal suspend fun invalidateAssistantResultRegistry()=busy.withLock { resultRegistryCache=null;linkedRegistryCache=null }
 
     /** Existing exchange mutex also fences typed result reservation/commit/read-back. */
     internal suspend fun <T> exclusiveProtectedResult(token:String,epoch:String,block:suspend ()->T):T=busy.withLock{
@@ -759,7 +772,8 @@ class SyncRepository(
             if (entity !in SyncRules.ENTITIES) continue
             if(protectedOrdinary?.observe(connection,change)==true)continue
             if(protectedProof?.observeOrdinary(connection,change)==true)continue
-            if(entity=="result"&&hasResultShadow(connection,id))throw serverError()
+            if((entity=="result"&&hasResultShadow(connection,id))||(entity=="competition_start"&&hasCompetitionStartShadow(connection,id))||
+                (entity in setOf("competition","competition_entry")&&hasGuardedCompetitionPending(connection,entity,id)))throw serverError()
             val updatedAt = (change["updated_at"] as? JsonPrimitive)?.longOrNull ?: throw serverError()
             val stamp = SyncStamp(updatedAt, change.string("device_id").orEmpty())
             val pending = SyncOutbox.pending(connection, entity, id)
@@ -783,7 +797,7 @@ class SyncRepository(
     private fun serverError() = AccountException(AccountException.SERVER, AccountFormat.SERVER_ERROR, diagnostic = "PROTOCOL")
 
     private fun setConnected(on: Boolean) {
-        if(!on)resultRegistryCache=null
+        if(!on){resultRegistryCache=null;linkedRegistryCache=null}
         prefs.putBoolean(CONNECTED, on)
         _state.update { it.copy(connected = on) }
     }
@@ -813,14 +827,14 @@ class SyncRepository(
 
     /** Сбой в телефоне: обмен стоит до следующего раза, текст — для тренера ([SyncState.error]). */
     private fun broken(e: Exception): Boolean {
-        resultRegistryCache=null
+        resultRegistryCache=null;linkedRegistryCache=null
         val text = (e::class.simpleName ?: "Exception") + (e.message?.let { ": $it" } ?: "")
         _state.update { it.copy(problem = SyncProblem.FAILED, error = text.take(ERROR_MAX), progress = null) }
         return false
     }
 
     private fun fail(problem: SyncProblem, error: String? = null): Boolean {
-        resultRegistryCache=null
+        resultRegistryCache=null;linkedRegistryCache=null
         _state.update {
             it.copy(problem = problem, error = error, failures = if (problem in RETRIED) it.failures + 1 else it.failures, progress = null)
         }

@@ -36,7 +36,7 @@ class ProtectedRegistryGuard(private val now:()->Long):ProtectedOrdinaryGuard{
 }
 /** Owner-only ordinary mobile CAS; registry outlives command reservation. */
 class OwnerProtectedCasProof internal constructor(private val owner:String,private val lease:AssistantInstallationLeaseProof,private val now:()->Long):ProtectedOrdinaryGuard{
-    private val entities=setOf("training","participation","client","result")
+    private val entities=setOf("training","participation","client","result","competition_start")
     private val id=Regex("[A-Za-z0-9_-]{1,64}")
     private val epochPattern=Regex("[A-Za-z0-9_-]{1,128}")
     private fun lock(c:Connection){c.queryOne("SELECT pg_advisory_xact_lock(hashtext('sync'))"){}}
@@ -81,8 +81,17 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
         // Fast path: ordinary coaches with no result reservation incur no per-result lookup.
         val resultProtection=own.any{it.first=="result"}&&c.queryOne(
             "SELECT 1 FROM owner_result_reservation_proof WHERE coach_id=? LIMIT 1",owner){true}==true
+        // Related start and dependency checks are owner-keyed; colleagues/no linked evidence stay ordinary.
+        val linkedProtection=own.any{it.first in setOf("competition_start","competition_entry","competition","client","result")}&&
+            c.queryOne("SELECT 1 FROM owner_linked_competition_result_proof WHERE coach_id=? LIMIT 1",owner){true}==true
+        val hasResultMarker=resultProtection || (own.any{it.first=="competition_start"}&&
+            c.queryOne("SELECT 1 FROM owner_result_reservation_proof WHERE coach_id=? LIMIT 1",owner){true}==true)
+        val blockedResultIds=changes.filter{it.entity=="result"&&sync.owner(it,coach.id)==owner&&
+            ((it.entity to it.id) in protection || (resultProtection&&resultReserved(c,it)))}.map{it.id}.toSet()
         val blocked=changes.map{change->sync.owner(change,coach.id)==owner&&
-            ((change.entity to change.id) in protection || (resultProtection&&change.entity=="result"&&resultReserved(c,change)))}
+            ((change.entity to change.id) in protection || (change.entity=="result"&&change.id in blockedResultIds) ||
+             (linkedProtection&&linkedDependencyBlocked(c,change)) ||
+             (hasResultMarker&&change.entity=="competition_start"&&relatedOrdinaryStart(c,change,changes.filter{sync.owner(it,coach.id)==owner},blockedResultIds)))}
         if(blocked.none{it})return sync.push(c,coach,device,changes)
         val safe=sync.push(c,coach,device,changes.filterIndexed{i,_->!blocked[i]}).iterator()
         return blocked.map{if(it)PushResult.PROTECTED_CONFLICT to null else safe.next()}
@@ -125,6 +134,11 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
     /** Called only by the typed issue transaction after exact owner authorization and client/domain validation.
      * Reserve absence, not a fictional row revision. Idempotent exact replay; every other request refuses. */
     fun reserveResult(c:Connection,rowId:String,epoch:String,commandId:String,proposedData:JsonObject):Boolean{
+        lock(c)
+        if(!detachedResult(c,rowId,proposedData))return false
+        return reserveResultCore(c,rowId,epoch,commandId,proposedData)
+    }
+    private fun reserveResultCore(c:Connection,rowId:String,epoch:String,commandId:String,proposedData:JsonObject):Boolean{
         val key=resultKey(proposedData)?:return false
         if(!com.akenory.personalka.domain.Ids.V7_PATTERN.matches(rowId)||!epochPattern.matches(epoch)||
             !epochPattern.matches(commandId)||proposedData.text("id")!=rowId)return false
@@ -139,6 +153,11 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
     /** Re-check absence and duplicate key under the same advisory transaction lock as ordinary push.
      * Caller MUST insert only, then markInsertedResult in the same transaction or roll all of it back. */
     fun canInsertResult(c:Connection,rowId:String,epoch:String,commandId:String,proposedData:JsonObject):Boolean{
+        lock(c)
+        if(!detachedResult(c,rowId,proposedData))return false
+        return canInsertResultCore(c,rowId,epoch,commandId,proposedData)
+    }
+    private fun canInsertResultCore(c:Connection,rowId:String,epoch:String,commandId:String,proposedData:JsonObject):Boolean{
         val key=resultKey(proposedData)?:return false
         if(proposedData.text("id")!=rowId)return false
         lock(c)
@@ -148,6 +167,11 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
     }
     /** Registry plus committed marker are durable recovery evidence. Failure requires transaction rollback. */
     fun markInsertedResult(c:Connection,rowId:String,epoch:String,commandId:String,expectedSeq:Long):Boolean{
+        lock(c)
+        if(!detachedResult(c,rowId,current(c,"result",rowId)?.data?:return false))return false
+        return markInsertedResultCore(c,rowId,epoch,commandId,expectedSeq)
+    }
+    private fun markInsertedResultCore(c:Connection,rowId:String,epoch:String,commandId:String,expectedSeq:Long):Boolean{
         lock(c)
         val old=resultReservation(c,rowId)?:return false
         if(old.committed!=null||old.epoch!=epoch||old.command!=commandId)return false
@@ -161,9 +185,181 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
     /** Caller first proves terminal cancellation/no live lease/receipt. Never remove committed evidence here. */
     fun releaseUncommittedResult(c:Connection,rowId:String,epoch:String,commandId:String):Boolean{
         lock(c)
+        if(linkedByResult(c,rowId))return false
+        return releaseUncommittedResultCore(c,rowId,epoch,commandId)
+    }
+    private fun releaseUncommittedResultCore(c:Connection,rowId:String,epoch:String,commandId:String):Boolean{
+        lock(c)
         if(resultIdExists(c,rowId)||protectedEpoch(c,owner,"result",rowId)!=null)return false
         return c.update("""DELETE FROM owner_result_reservation_proof WHERE coach_id=? AND row_id=? AND epoch=?
             AND command_id=? AND committed_seq IS NULL""",owner,rowId,epoch,commandId)==1
+    }
+
+
+    /** Exact canonical dependencies of an existing own start. No new roster writes in this protocol. */
+    data class LinkedRefs(val startId:String,val startSeq:Long,val entryId:String,val entrySeq:Long,
+        val competitionId:String,val competitionSeq:Long,val clientId:String,val clientSeq:Long)
+    private data class Linked(val refs:LinkedRefs,val result:String,val epoch:String,val command:String,
+        val startHash:ByteArray,val resultHash:ByteArray,val startCommit:Long?,val resultCommit:Long?)
+    private fun linked(c:Connection,startId:String):Linked?=c.queryOne("""SELECT start_seq,entry_id,entry_seq,competition_id,competition_seq,
+        client_id,client_seq,result_id,epoch,command_id,start_immutable_hash,result_payload_hash,committed_start_seq,committed_result_seq
+        FROM owner_linked_competition_result_proof WHERE coach_id=? AND start_id=?""",owner,startId){
+        Linked(LinkedRefs(startId,it.getLong(1),it.getString(2),it.getLong(3),it.getString(4),it.getLong(5),it.getString(6),it.getLong(7)),
+            it.getString(8),it.getString(9),it.getString(10),it.getBytes(11),it.getBytes(12),
+            (it.getObject(13)as? Number)?.toLong(),(it.getObject(14)as? Number)?.toLong())
+    }
+    private fun linkedByResult(c:Connection,rowId:String)=c.queryOne(
+        "SELECT 1 FROM owner_linked_competition_result_proof WHERE coach_id=? AND result_id=?",owner,rowId){true}==true
+    private fun hashFields(data:JsonObject,excluded:Set<String>)=
+        MessageDigest.getInstance("SHA-256").digest(JsonObject(data.filterKeys{it !in excluded}.toSortedMap()).toString().toByteArray(Charsets.UTF_8))
+    private fun startHash(data:JsonObject)=hashFields(data,setOf("version","updatedAt","resultCs","resultId","place"))
+    private fun payloadHash(data:JsonObject)=hashFields(data,setOf("updatedAt"))
+    private fun nullable(data:JsonObject,key:String)=data[key]==JsonNull
+    private fun exactRow(c:Connection,entity:String,rowId:String,seq:Long):Current?=
+        current(c,entity,rowId)?.takeIf{it.seq==seq&&it.version in 1..Int.MAX_VALUE.toLong()&&it.updated>0&&
+            it.data.text("id")==rowId&&id.matches(it.data.text("coachId"))&&it.data.text("scope")!="CLUB"&&
+            it.data.n("version")==it.version&&it.data.n("updatedAt")==it.updated&&nullable(it.data,"deletedAt")}
+    /** Refuse any additional same official-day/event start or inconsistent roster.
+     * Detached command permits no matching start; linked command permits exactly its selected start. */
+    private fun rosterMatches(c:Connection,key:ResultKey,allowedStart:String?):Boolean{
+        val matches=c.query("""SELECT s.id,co.id,e.id,co.data->>'date',co.data->>'poolM',e.data->>'clientId',
+            e.data->>'competitionId',s.data->>'competitionId',s.data->>'entryId'
+            FROM sync_row s
+            LEFT JOIN sync_row co ON co.owner=s.owner AND co.entity='competition' AND co.id=s.data->>'competitionId' AND co.deleted_at IS NULL
+            LEFT JOIN sync_row e ON e.owner=s.owner AND e.entity='competition_entry' AND e.id=s.data->>'entryId' AND e.deleted_at IS NULL
+            WHERE s.owner=? AND s.entity='competition_start' AND s.deleted_at IS NULL
+             AND s.data->>'clientId'=? AND s.data->>'style'=? AND s.data->>'distanceM'=? LIMIT 100""",
+            owner,key.client,key.style,key.distance.toString()){rs->
+            val invalid=rs.getString(2)==null||rs.getString(3)==null||rs.getString(4)==null||rs.getString(5)==null||
+                rs.getString(6)!=key.client||rs.getString(7)!=rs.getString(8)||rs.getString(3)!=rs.getString(9)
+            Triple(rs.getString(1),invalid,rs.getString(4)==key.date&&rs.getString(5)==key.pool.toString())
+        }
+        if(matches.size>=100||matches.any{it.second})return false
+        val exact=matches.filter{it.third}.map{it.first}
+        return if(allowedStart==null)exact.isEmpty()else exact==listOf(allowedStart)
+    }
+    private fun detachedResult(c:Connection,rowId:String,data:JsonObject):Boolean{
+        val key=resultKey(data)?:return false
+        return !linkedByResult(c,rowId)&&rosterMatches(c,key,null)
+    }
+    private data class LinkedContext(val start:Current,val entry:Current,val competition:Current,val client:Current)
+    private fun linkedContext(c:Connection,refs:LinkedRefs,startSeq:Long,proposed:JsonObject,unlinked:Boolean):LinkedContext?{
+        if(listOf(refs.startId,refs.entryId,refs.competitionId,refs.clientId).any{!id.matches(it)}||
+            listOf(refs.startSeq,refs.entrySeq,refs.competitionSeq,refs.clientSeq,startSeq).any{it<=0})return null
+        val start=exactRow(c,"competition_start",refs.startId,startSeq)?:return null
+        val entry=exactRow(c,"competition_entry",refs.entryId,refs.entrySeq)?:return null
+        val competition=exactRow(c,"competition",refs.competitionId,refs.competitionSeq)?:return null
+        val client=exactRow(c,"client",refs.clientId,refs.clientSeq)?:return null
+        val local=client.data.text("coachId")
+        if(listOf(start,entry,competition).any{it.data.text("coachId")!=local}||
+            client.data.text("status")!="ACTIVE"||start.data.text("entryId")!=refs.entryId||
+            start.data.text("competitionId")!=refs.competitionId||start.data.text("clientId")!=refs.clientId||
+            entry.data.text("competitionId")!=refs.competitionId||entry.data.text("clientId")!=refs.clientId)return null
+        if(unlinked&&(!nullable(start.data,"resultId")||!nullable(start.data,"resultCs")))return null
+        val key=resultKey(proposed)?:return null
+        val name=(competition.data["name"]as? JsonPrimitive)?.takeIf{it.isString}?.content?:return null
+        if(proposed.text("coachId")!=local||key.client!=refs.clientId||key.date!=competition.data.text("date")||
+            key.pool!=competition.data.n("poolM")||key.style!=start.data.text("style")||
+            key.distance!=start.data.n("distanceM")||proposed.text("eventName")!=name||
+            name.isBlank()||proposed.n("timeCs")?.let{it in 1..599999L}!=true||!nullable(proposed,"deletedAt")||
+            !nullable(proposed,"note")||proposed.n("version")!=1L||proposed.n("createdAt")?.let{it>0}!=true)return null
+        if(!rosterMatches(c,key,refs.startId))return null
+        return LinkedContext(start,entry,competition,client)
+    }
+    /** Exact reservation of current start and absent result, one transaction and sync lock. */
+    fun reserveLinkedResult(c:Connection,refs:LinkedRefs,resultId:String,epoch:String,commandId:String,proposedData:JsonObject):Boolean{
+        if(proposedData.text("id")!=resultId||!com.akenory.personalka.domain.Ids.V7_PATTERN.matches(resultId))return false
+        lock(c)
+        val ctx=linkedContext(c,refs,refs.startSeq,proposedData,true)?:return false
+        val existing=linked(c,refs.startId)
+        if(existing!=null)return existing.refs==refs&&existing.result==resultId&&existing.epoch==epoch&&existing.command==commandId&&
+            existing.startCommit==null&&MessageDigest.isEqual(existing.startHash,startHash(ctx.start.data))&&
+            MessageDigest.isEqual(existing.resultHash,payloadHash(proposedData))&&canInsertResultCore(c,resultId,epoch,commandId,proposedData)
+        if(protectedEpoch(c,owner,"competition_start",refs.startId)!=null||resultReservation(c,resultId)!=null||
+            c.queryOne("SELECT 1 FROM owner_sync_reserved_row WHERE coach_id=? AND entity='competition_start' AND row_id=?",owner,refs.startId){true}==true)return false
+        if(!reserveResultCore(c,resultId,epoch,commandId,proposedData))return false
+        check(c.update("""INSERT INTO owner_linked_competition_result_proof(coach_id,start_id,result_id,epoch,command_id,
+          entry_id,competition_id,client_id,start_seq,entry_seq,competition_seq,client_seq,start_immutable_hash,result_payload_hash)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",owner,refs.startId,resultId,epoch,commandId,refs.entryId,refs.competitionId,refs.clientId,
+          refs.startSeq,refs.entrySeq,refs.competitionSeq,refs.clientSeq,startHash(ctx.start.data),payloadHash(proposedData))==1){"linked reservation changed"}
+        return true
+    }
+    /** Caller holds same transaction all the way through two-row CAS, mark and immutable receipt. */
+    fun canInsertLinkedResult(c:Connection,refs:LinkedRefs,resultId:String,epoch:String,commandId:String,proposedData:JsonObject):Boolean{
+        if(proposedData.text("id")!=resultId)return false
+        lock(c)
+        val old=linked(c,refs.startId)?:return false
+        val ctx=linkedContext(c,refs,refs.startSeq,proposedData,true)?:return false
+        return old.refs==refs&&old.result==resultId&&old.epoch==epoch&&old.command==commandId&&old.startCommit==null&&
+            MessageDigest.isEqual(old.startHash,startHash(ctx.start.data))&&MessageDigest.isEqual(old.resultHash,payloadHash(proposedData))&&
+            canInsertResultCore(c,resultId,epoch,commandId,proposedData)
+    }
+    /** Failure requires caller rollback both writes. No standalone marking bypass. */
+    fun markInsertedLinkedResult(c:Connection,refs:LinkedRefs,resultId:String,epoch:String,commandId:String,startCanonicalSeq:Long,resultCanonicalSeq:Long):Boolean{
+        lock(c)
+        val old=linked(c,refs.startId)?:return false
+        if(old.refs!=refs||old.result!=resultId||old.epoch!=epoch||old.command!=commandId||old.startCommit!=null||
+            startCanonicalSeq<=refs.startSeq||resultCanonicalSeq<=0)return false
+        val result=exactRow(c,"result",resultId,resultCanonicalSeq)?:return false
+        val ctx=linkedContext(c,refs,startCanonicalSeq,result.data,false)?:return false
+        if(ctx.start.data.text("resultId")!=resultId||ctx.start.data.n("resultCs")!=result.data.n("timeCs")||
+            !MessageDigest.isEqual(old.startHash,startHash(ctx.start.data))||!MessageDigest.isEqual(old.resultHash,payloadHash(result.data)))return false
+        if(!canMark(c,"competition_start",refs.startId,startCanonicalSeq,epoch))return false
+        if(!markInsertedResultCore(c,resultId,epoch,commandId,resultCanonicalSeq))return false
+        check(mark(c,"competition_start",refs.startId,startCanonicalSeq,epoch)){"linked start registry changed"}
+        check(c.update("""UPDATE owner_linked_competition_result_proof SET committed_start_seq=?,committed_result_seq=?
+            WHERE coach_id=? AND start_id=? AND result_id=? AND epoch=? AND command_id=? AND committed_start_seq IS NULL""",
+            startCanonicalSeq,resultCanonicalSeq,owner,refs.startId,resultId,epoch,commandId)==1){"linked result marker changed"}
+        return true
+    }
+    /** Caller proves terminal uncommitted command/no live lease/receipt and removes exact lease reservations. */
+    fun releaseUncommittedLinkedResult(c:Connection,startId:String,resultId:String,epoch:String,commandId:String):Boolean{
+        lock(c)
+        val old=linked(c,startId)?:return false
+        if(old.result!=resultId||old.epoch!=epoch||old.command!=commandId||old.startCommit!=null||
+            resultIdExists(c,resultId)||protectedEpoch(c,owner,"result",resultId)!=null||
+            protectedEpoch(c,owner,"competition_start",startId)!=null)return false
+        check(c.update("""DELETE FROM owner_linked_competition_result_proof WHERE coach_id=? AND start_id=?
+            AND result_id=? AND epoch=? AND command_id=? AND committed_start_seq IS NULL""",owner,startId,resultId,epoch,commandId)==1)
+        check(releaseUncommittedResultCore(c,resultId,epoch,commandId)){"linked pending marker changed"}
+        return true
+    }
+    /** Pending start itself is frozen; committed exact parent structural edits surface conflicts, not data loss. */
+    private fun linkedDependencyBlocked(c:Connection,change:Change):Boolean{
+        if(change.entity=="competition_start")return linked(c,change.id)!=null
+        val (column,fields)=when(change.entity){
+            "competition"->"competition_id" to setOf("name","date","poolM")
+            "competition_entry"->"entry_id" to setOf("competitionId","clientId")
+            "client"->"client_id" to emptySet<String>()
+            else->return false
+        }
+        if(c.queryOne("SELECT 1 FROM owner_linked_competition_result_proof WHERE coach_id=? AND $column=? AND committed_start_seq IS NOT NULL",owner,change.id){true}!=true)return false
+        val old=current(c,change.entity,change.id)?.data?:return true
+        return change.deletedAt!=null||change.data["deletedAt"]!=JsonNull||change.data.text("id")!=change.id||
+            change.data.text("coachId")!=old.text("coachId")||fields.any{change.data[it]==null||change.data[it]!=old[it]}
+    }
+    /** Old ordinary saveStart must not install a dangling link when its duplicate result upload is blocked.
+     * Check exact result ID, blocked sibling batch row, or official tuple, never unrelated empty roster starts. */
+    private fun relatedOrdinaryStart(c:Connection,change:Change,own:List<Change>,blockedResults:Set<String>):Boolean{
+        val r=change.data["resultId"]
+        val cs=change.data["resultCs"]
+        if(r in listOf(null,JsonNull)&&cs in listOf(null,JsonNull))return false
+        val resultId=(r as? JsonPrimitive)?.takeIf{it.isString}?.content
+        if(resultId!=null&&(resultId in blockedResults||resultReservation(c,resultId)!=null))return true
+        val existing=resultId?.let{current(c,"result",it)?.data}
+        if(existing!=null&&resultKey(existing)?.let{key->c.queryOne("SELECT 1 FROM owner_result_reservation_proof WHERE coach_id=? AND duplicate_hash=?",owner,key.hash()){true}==true}==true)return true
+        val competitionId=change.data.text("competitionId")
+        val competitions=own.filter{it.entity=="competition"&&it.id==competitionId&&it.deletedAt==null}.map{it.data}+
+            listOfNotNull(current(c,"competition",competitionId)?.data)
+        for(co in competitions){
+            val proposed=buildJsonObject{
+                for(k in listOf("clientId","style","distanceM"))change.data[k]?.let{put(k,it)}
+                co["date"]?.let{put("date",it)};co["poolM"]?.let{put("poolM",it)};put("kind","COMPETITION")
+            }
+            val key=resultKey(proposed)?:continue
+            if(c.queryOne("SELECT 1 FROM owner_result_reservation_proof WHERE coach_id=? AND duplicate_hash=?",owner,key.hash()){true}==true)return true
+        }
+        return false
     }
 
     private data class Current(val seq:Long,val version:Long,val updated:Long,val data:JsonObject)
@@ -210,6 +406,7 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
             data.text("id")!=rowId||data.text("coachId")!=row.data.text("coachId")||data.text("scope")=="CLUB"||
             row.data.n("version")!=row.version||row.data.n("updatedAt")!=row.updated||data.n("version")!=version||data.n("updatedAt")!=updated||
             data["deletedAt"] !in listOf(null,JsonNull))return conflict(row)
+        if(entity=="competition_start" || (entity=="result"&&linkedByResult(c,rowId)))return conflict(row)
         if(entity=="result"){
             // Initial protected correction permits time alone (plus canonical stamps), never structural changes or delete.
             val k=resultKey(row.data)?:return conflict(row)

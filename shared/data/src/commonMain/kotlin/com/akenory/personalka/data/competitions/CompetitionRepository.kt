@@ -224,6 +224,29 @@ class CompetitionRepository(private val db: PersonalkaDatabase, private val cloc
         entryCs: Int?,
         resultCs: Int?,
         place: Int?,
+    ): String = saveStartInternal(entryId,startId,style,distanceM,entryCs,resultCs,place,null)
+
+    /**
+     * Trusted typed proof only: caller has checked exact owner, dependencies and result absence.
+     * Keeps the actual competition result transaction, with a pre-reserved fresh UUID and no new start.
+     */
+    internal suspend fun completeStartWithReservedResult(entryId:String,startId:String,reservedResultId:String,timeCs:Int):String? =
+        db.withWriteTransaction {
+            val before=dao.start(startId)?.takeIf{it.sync.deletedAt==null&&it.entryId==entryId&&it.resultCs==null&&it.resultId==null}
+                ?:return@withWriteTransaction null
+            if(!Ids.V7_PATTERN.matches(reservedResultId)||trainings.result(reservedResultId)!=null)return@withWriteTransaction null
+            saveStartInternal(entryId,startId,before.style,before.distanceM,before.entryCs,timeCs,before.place,reservedResultId)
+        }
+
+    private suspend fun saveStartInternal(
+        entryId: String,
+        startId: String?,
+        style: SwimStyle,
+        distanceM: Int,
+        entryCs: Int?,
+        resultCs: Int?,
+        place: Int?,
+        reservedResultId: String?,
     ): String {
         val now = clock()
         val coach = coachId()
@@ -239,7 +262,7 @@ class CompetitionRepository(private val db: PersonalkaDatabase, private val cloc
                 val others = trainings.resultsOf(entry.clientId).filter { it.id != linked?.id }.map { it.toItem() }
                 val gain = CompetitionRules.gain(others, event, resultCs, c.date)
                 val result = ResultEntity(
-                    id = linked?.id ?: Ids.newId(now),
+                    id = linked?.id ?: reservedResultId ?: Ids.newId(now),
                     sync = linked?.sync?.let { if (it.deletedAt != null) it.restored(now) else it.touched(now) } ?: SyncFields.new(coach, now),
                     clientId = entry.clientId,
                     date = c.date,

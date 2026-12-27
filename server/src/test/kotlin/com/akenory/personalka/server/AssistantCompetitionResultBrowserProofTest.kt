@@ -175,9 +175,189 @@ class AssistantCompetitionResultBrowserProofTest{
         assertFalse(disabled.competitionResult||disabled.move||disabled.diary||disabled.scheduleRead)
     }
 
+    @Test fun linkedPreviewRefusalsAndCanonicalIdentityWithoutMutations()=testApplication{
+        val database=Database.connect(TestDb.fresh())
+        val owner="0193a1b2-0000-7000-8000-00000000000a"
+        val origin="https://assistant.example.test"
+        val now=ClubTime.toMillis(LocalDateTime(2025,9,11,15,0))
+        val access=requireNotNull(AssistantAccess.fromEnv("assistant.example.test",mapOf(
+            "TRENER_ASSISTANT_ENABLED" to "true","TRENER_ASSISTANT_COACH_ID" to owner,"TRENER_ASSISTANT_MODE" to "durable_otp")))
+        val auth=Auth(NoMailer,setOf("a@example.test"))
+        val grants=AssistantGrants(access,{now})
+        val (key,csrf)=database.tx{c->
+            c.update("INSERT INTO coach (id,email,display_name,password_hash,email_confirmed_at) VALUES (?,?,?,'unused',now())",owner,"a@example.test","Fixture")
+            assertTrue(grants.save(c,auth.accounts,0,true,true))
+            assertTrue(grants.saveCompetitionResultScope(c,auth.accounts,grants.status(c,auth.accounts).revision,true){true})
+            val rev=grants.status(c,auth.accounts).revision
+            val key=assertNotNull(grants.open(c,auth.accounts,"a@example.test",rev))
+            key to assertNotNull(grants.csrf(c,auth.accounts,key))
+        }
+        var reason:AssistantCompetitionResultBrowserRefusal?=null
+        var mismatch=false
+        var calls=0
+        var writes=0
+        var confirmed=false
+        var accepted=false
+        val fakeStore=object:AssistantCompetitionResultBrowserStore{
+            override fun browserCsrf(c:Connection,key:String?)=grants.csrf(c,auth.accounts,key)
+            override fun previewBrowser(c:Connection,key:String,csrf:String?,exactName:String,date:LocalDate,event:SwimEvent,timeCs:Int,title:String):AssistantCompetitionResultBrowserView?=error("composite preview must be used")
+            override fun previewOutcome(c:Connection,key:String,csrf:String?,exactName:String,date:LocalDate,event:SwimEvent,timeCs:Int,title:String):AssistantCompetitionResultBrowserOutcome{
+                assertTrue(c.isReadOnly)
+                if(!sameText(browserCsrf(c,key),csrf))return AssistantCompetitionResultBrowserOutcome.Denied
+                calls++
+                reason?.let{return AssistantCompetitionResultBrowserOutcome.Refused(it)}
+                accepted=!mismatch
+                return AssistantCompetitionResultBrowserOutcome.Prepared(AssistantCompetitionResultBrowserView(
+                    "fixture-linked-command","Synthetic Athlete <test>",date,event,timeCs,
+                    if(mismatch)"Other canonical title" else "Fixture linked meet <test>","a".repeat(43),AssistantCompetitionResultBrowserKind.LINKED_START))
+            }
+            override fun confirmBrowser(c:Connection,key:String,csrf:String?,id:String,secret:String):String?{
+                assertFalse(c.isReadOnly)
+                if(!accepted||!sameText(browserCsrf(c,key),csrf)||id!="fixture-linked-command"||secret!="a".repeat(43))return null
+                if(!confirmed){confirmed=true;writes++}
+                return "QUEUED"
+            }
+            override fun browserStatus(c:Connection,key:String,csrf:String?,id:String,secret:String):String?{
+                assertTrue(c.isReadOnly)
+                return "QUEUED".takeIf{confirmed&&sameText(browserCsrf(c,key),csrf)&&id=="fixture-linked-command"&&secret=="a".repeat(43)}
+            }
+        }
+        application{routing{assistantCompetitionResultBrowserProof(database,access,{now},fakeStore)}}
+        val browser=createClient{followRedirects=false}
+        val cookie="assistant_device="+key
+        val draft=mapOf("csrf" to csrf,"client_name" to "Synthetic Athlete","day" to "2025-09-10","style" to "BACKSTROKE",
+            "distance_m" to "50","pool_m" to "25","time_cs" to "3721","event_name" to "Fixture linked meet <test>")
+        suspend fun preview(override:Map<String,String> = emptyMap(),src:String=origin,authCookie:String=cookie)=
+            browser.submitForm(RESULT_BROWSER_ROOT+"/preview",parameters{
+                for((k,v) in draft+override)append(k,v)
+            }){header(HttpHeaders.Cookie,authCookie);header("Origin",src)}
+        assertEquals(HttpStatusCode.Forbidden,preview(mapOf("csrf" to "wrong")).status)
+        assertEquals(HttpStatusCode.Forbidden,preview(authCookie="assistant_device="+"b".repeat(43)).status)
+        assertEquals(HttpStatusCode.Forbidden,preview(src="null").status)
+        assertEquals(HttpStatusCode.BadRequest,preview(mapOf("rank" to "1")).status)
+        assertEquals(HttpStatusCode.BadRequest,preview(mapOf("start_id" to "foreign-id")).status)
+        assertEquals(HttpStatusCode.BadRequest,preview(mapOf("place" to "1")).status)
+        assertEquals(0,calls)
+        val reasons=mapOf(
+            AssistantCompetitionResultBrowserRefusal.STALE_READINESS to "Готовность устройств устарела",
+            AssistantCompetitionResultBrowserRefusal.CLIENT_NOT_FOUND to "Активный клиент с таким точным именем не найден",
+            AssistantCompetitionResultBrowserRefusal.CLIENT_AMBIGUOUS to "Несколько ваших активных клиентов",
+            AssistantCompetitionResultBrowserRefusal.RESULT_DUPLICATE to "уже существует",
+            AssistantCompetitionResultBrowserRefusal.START_AMBIGUOUS to "несколько подходящих стартов",
+            AssistantCompetitionResultBrowserRefusal.START_INCONSISTENT to "не согласованы",
+            AssistantCompetitionResultBrowserRefusal.LINKED_UNAVAILABLE to "пока недоступна",
+            AssistantCompetitionResultBrowserRefusal.LINKED_PERMISSION_REQUIRED to "разрешить отдельное право",
+            AssistantCompetitionResultBrowserRefusal.STANDALONE_PERMISSION_REQUIRED to "требуется соответствующее право",
+            AssistantCompetitionResultBrowserRefusal.TITLE_CONFLICT to "Название не совпадает",
+            AssistantCompetitionResultBrowserRefusal.DATA_CONFLICT to "Не удалось безопасно подготовить"
+        )
+        for((classification,expected)in reasons){
+            reason=classification
+            val refused=preview()
+            assertEquals(HttpStatusCode.Conflict,refused.status)
+            val text=refused.bodyAsText()
+            assertTrue(expected in text)
+            assertTrue("Ничего не сохранено." in text)
+            assertFalse("Synthetic Athlete" in text||"Fixture linked meet" in text||"name=\"command\"" in text)
+        }
+        assertEquals(reasons.size,calls);assertEquals(0,writes)
+        reason=null
+        mismatch=true
+        val wrongTitle=preview()
+        assertEquals(HttpStatusCode.Conflict,wrongTitle.status);assertFalse("Other canonical title" in wrongTitle.bodyAsText())
+        mismatch=false
+        val prepared=preview()
+        assertEquals(HttpStatusCode.OK,prepared.status)
+        val html=prepared.bodyAsText()
+        assertTrue("Подтвердите результат связанного старта" in html)
+        assertTrue("Подтвердить время связанного старта" in html)
+        assertTrue("Synthetic Athlete &lt;test&gt;" in html&&"Fixture linked meet &lt;test&gt;" in html&&"37,21" in html)
+        assertFalse("<test>" in html||"name=\"start_id\"" in html||"name=\"rank\"" in html)
+        assertEquals(0,writes)
+        fun hidden(name:String)=assertNotNull(Regex("""name="$name" value="([^"]+)"""").find(html)).groupValues[1]
+        suspend fun action(path:String,src:String=origin,extra:Map<String,String> = emptyMap())=
+            browser.submitForm(RESULT_BROWSER_ROOT+"/"+path,parameters{
+                for((k,v) in mapOf("csrf" to csrf,"command" to hidden("command"),"preview" to hidden("preview"))+extra)append(k,v)
+            }){header(HttpHeaders.Cookie,cookie);header("Origin",src)}
+        assertEquals(HttpStatusCode.Conflict,action("status").status)
+        assertEquals(HttpStatusCode.Forbidden,action("confirm",src="null").status)
+        assertEquals(HttpStatusCode.BadRequest,action("confirm",extra=mapOf("start_id" to "foreign-id")).status)
+        assertEquals(0,writes)
+        assertEquals(HttpStatusCode.OK,action("confirm").status)
+        assertEquals(HttpStatusCode.OK,action("confirm").status)
+        assertEquals(HttpStatusCode.OK,action("status").status)
+        assertEquals(1,writes)
+    }
+
+    @Test fun linkedAdminGrantIsDistinctAndRevocableWhenReadinessStale()=testApplication{
+        val database=Database.connect(TestDb.fresh())
+        val owner="0193a1b2-0000-7000-8000-00000000000a"
+        val other="0193a1b2-0000-7000-8000-00000000000b"
+        val origin="https://assistant.example.test"
+        val now=ClubTime.toMillis(LocalDateTime(2025,9,11,15,0))
+        val access=requireNotNull(AssistantAccess.fromEnv("assistant.example.test",mapOf(
+            "TRENER_ASSISTANT_ENABLED" to "true","TRENER_ASSISTANT_COACH_ID" to owner,"TRENER_ASSISTANT_MODE" to "durable_otp")))
+        val auth=Auth(NoMailer,setOf("a@example.test","b@example.test"))
+        val grants=AssistantGrants(access,{now})
+        val sessions=AdminSessions(auth.accounts)
+        val tokens=database.tx{c->
+            for((id,email) in listOf(owner to "a@example.test",other to "b@example.test"))
+                c.update("INSERT INTO coach (id,email,display_name,password_hash,email_confirmed_at) VALUES (?,?,?,'fixture',now())",id,email,"Fixture")
+            assertTrue(grants.save(c,auth.accounts,0,true,true))
+            assertTrue(grants.saveCompetitionResultScope(c,auth.accounts,grants.status(c,auth.accounts).revision,true){true})
+            listOf(sessions.open(c,owner),sessions.open(c,other))
+        }
+        var linked=false
+        var ready=false
+        var calls=0
+        application{routing{
+            assistantLinkedCompetitionResultGrantProof(database,auth,access,{now},{ready},{linked}){c,revision,enable->
+                assertFalse(c.isReadOnly)
+                assertEquals(grants.status(c,auth.accounts).revision,revision)
+                linked=enable;calls++;true
+            }
+        }}
+        val browser=createClient{followRedirects=false}
+        val own="adm="+tokens[0]
+        val foreign="adm="+tokens[1]
+        val csrf=database.tx{c->assertNotNull(sessions.find(c,tokens[0])).csrf}
+        val revision=database.tx{c->grants.status(c,auth.accounts).revision}
+        val path="/admin/coaches/"+owner+LINKED_RESULT_SCOPE_SUFFIX
+        suspend fun submit(enable:Boolean=true,cookie:String=own,source:String=origin,csrfField:String=csrf,rev:Long=revision,extra:Map<String,String> = emptyMap())=
+            browser.submitForm(path,parameters{
+                append("csrf",csrfField);append("revision",rev.toString())
+                if(enable)append("result_linked_create","on")
+                for((k,v) in extra)append(k,v)
+            }){header(HttpHeaders.Cookie,cookie);header("Origin",source)}
+        assertEquals(HttpStatusCode.Forbidden,browser.get(path){header(HttpHeaders.Cookie,foreign)}.status)
+        assertEquals(HttpStatusCode.Forbidden,browser.get("/admin/coaches/"+other+LINKED_RESULT_SCOPE_SUFFIX){header(HttpHeaders.Cookie,own)}.status)
+        val blocked=browser.get(path){header(HttpHeaders.Cookie,own)}
+        assertEquals(HttpStatusCode.OK,blocked.status);assertFalse("name=\"result_linked_create\"" in blocked.bodyAsText())
+        assertEquals(HttpStatusCode.Forbidden,submit().status)
+        ready=true
+        assertEquals(HttpStatusCode.Forbidden,submit(cookie=foreign).status)
+        assertEquals(HttpStatusCode.Forbidden,submit(source="null").status)
+        assertEquals(HttpStatusCode.Forbidden,submit(csrfField="bad").status)
+        assertEquals(HttpStatusCode.Forbidden,submit(rev=revision-1).status)
+        assertEquals(HttpStatusCode.BadRequest,submit(extra=mapOf("result_competition_create" to "on")).status)
+        val form=browser.get(path){header(HttpHeaders.Cookie,own)}.bodyAsText()
+        assertTrue("name=\"result_linked_create\"" in form)
+        assertTrue("Разрешить запись результата существующего старта (без прав на список/соревнование)" in form)
+        assertFalse("name=\"result_competition_create\"" in form)
+        assertEquals(0,calls)
+        assertEquals(HttpStatusCode.SeeOther,submit().status)
+        assertTrue(linked)
+        ready=false
+        assertTrue("name=\"result_linked_create\"" in browser.get(path){header(HttpHeaders.Cookie,own)}.bodyAsText())
+        assertEquals(HttpStatusCode.SeeOther,submit(false).status)
+        assertFalse(linked);assertEquals(2,calls)
+        assertTrue(database.tx{c->grants.status(c,auth.accounts).competitionResult})
+    }
+
     @Test fun resultRoutesAbsentByDefault()=testApplication{
         val database=Database.connect(TestDb.fresh());application{trener(database)}
         assertEquals(HttpStatusCode.NotFound,client.get(RESULT_BROWSER_ROOT).status)
         assertEquals(HttpStatusCode.NotFound,client.get("/admin/coaches/fixture"+RESULT_SCOPE_SUFFIX).status)
+        assertEquals(HttpStatusCode.NotFound,client.get("/admin/coaches/fixture"+LINKED_RESULT_SCOPE_SUFFIX).status)
     }
 }

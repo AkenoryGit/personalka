@@ -12,6 +12,7 @@ import java.sql.Connection
 class AssistantCompetitionResultCreateStage internal constructor(
     internal val owner:String,internal val cohort:OwnerProtectedCohortProof,internal val lease:AssistantInstallationLeaseProof,
     internal val registry:OwnerProtectedCasProof,internal val keys:DiaryPayloadKeys,
+    internal val linked:AssistantLinkedCompetitionResultCreateStage?=null,
 ){
     internal fun keysReady(c:Connection)=c.query("SELECT DISTINCT payload_key_id FROM assistant_result_create_intent WHERE coach_id=? AND payload_cipher IS NOT NULL",owner){it.getString(1)}.all(keys::canRead)
     internal fun ready(c:Connection)=keysReady(c)&&AssistantResultDeviceReadyProof(owner,cohort,lease).ready(c)
@@ -62,7 +63,10 @@ internal fun Route.assistantCompetitionResultCreateProof(database:Database,auth:
     val ready=AssistantResultDeviceReadyProof(stage.owner,stage.cohort,stage.lease)
     val store=AssistantCompetitionResultCreateStore(access,auth,stage.cohort,stage.lease,stage.registry,stage.keys,now,stage::ready)
     val limits=RateLimit(30,now)
-    assistantCompetitionResultBrowserProof(database,access,now,store)
+    val linkedStore=stage.linked?.let{AssistantLinkedCompetitionResultCreateStore(access,auth,it.cohort,it.lease,it.registry,it.keys,now,it::ready)}
+    val browser=AssistantResultBrowserComposite(access,auth,now,store,stage::ready,linkedStore)
+    assistantCompetitionResultBrowserProof(database,access,now,browser)
+    if(stage.linked!=null&&linkedStore!=null)assistantLinkedCompetitionResultCreateProof(database,auth,access,now,stage.linked,linkedStore)
     assistantCompetitionResultGrantProof(database,auth,access,now,stage::ready)
     val root="/api/v1/assistant/competition-result-create"
     for(action in listOf("permit","readiness","next","reserve","basis","commit","ack"))post("$root/$action"){

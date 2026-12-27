@@ -26,9 +26,9 @@ internal class AssistantGrants(private val access: AssistantAccess, private val 
     }
 
     private fun policy(c: Connection, lock: Boolean = false): AssistantGrantPolicy =
-        c.queryOne("SELECT enabled, schedule_read, revision,schedule_move_write,diary_read,diary_create,COALESCE((to_jsonb(g)->>'result_competition_create')::boolean,false) FROM assistant_grant g WHERE coach_id = ?" + if (lock) " FOR UPDATE" else "", ownerId) {
-            AssistantGrantPolicy(it.getBoolean(1), it.getBoolean(2), it.getLong(3),it.getBoolean(4),it.getBoolean(5),it.getBoolean(6),it.getBoolean(7))
-        } ?: AssistantGrantPolicy(false, false, 0,false,false,false,false)
+        c.queryOne("SELECT enabled, schedule_read, revision,schedule_move_write,diary_read,diary_create,COALESCE((to_jsonb(g)->>'result_competition_create')::boolean,false),COALESCE((to_jsonb(g)->>'result_linked_create')::boolean,false) FROM assistant_grant g WHERE coach_id = ?" + if (lock) " FOR UPDATE" else "", ownerId) {
+            AssistantGrantPolicy(it.getBoolean(1), it.getBoolean(2), it.getLong(3),it.getBoolean(4),it.getBoolean(5),it.getBoolean(6),it.getBoolean(7),it.getBoolean(8))
+        } ?: AssistantGrantPolicy(false, false, 0,false,false,false,false,false)
     private fun ensure(c: Connection) {
         c.update("INSERT INTO assistant_grant (coach_id) VALUES (?) ON CONFLICT DO NOTHING", ownerId)
     }
@@ -50,7 +50,7 @@ internal class AssistantGrants(private val access: AssistantAccess, private val 
         val events = c.query("SELECT action, at FROM assistant_grant_audit WHERE coach_id = ? ORDER BY id DESC LIMIT 10", ownerId) {
             AssistantGrantEvent(it.getString(1), it.getObject(2, OffsetDateTime::class.java))
         }
-        return AssistantGrantStatus(p.enabled, p.scheduleRead, p.revision, eligible, expiry.takeIf { p.allowed && eligible }, events,p.move,p.diaryRead&&p.diaryCreate,p.competitionResult)
+        return AssistantGrantStatus(p.enabled, p.scheduleRead, p.revision, eligible, expiry.takeIf { p.allowed && eligible }, events,p.move,p.diaryRead&&p.diaryCreate,p.competitionResult,p.linkedResult)
     }
 
     /** Caller must verify admin session AND configured owner + same origin + CSRF. Stale revision cannot replay changes. */
@@ -58,12 +58,14 @@ internal class AssistantGrants(private val access: AssistantAccess, private val 
         ensure(c)
         val p = policy(c, lock = true)
         if (p.revision != expected || (enabled && scheduleRead && eligible(c, accounts) == null)) return false
-        if (p.enabled == enabled && p.scheduleRead == scheduleRead && ((enabled&&scheduleRead)||(!p.move&&!p.diaryRead&&!p.diaryCreate&&!p.competitionResult))) return true
+        if (p.enabled == enabled && p.scheduleRead == scheduleRead && ((enabled&&scheduleRead)||(!p.move&&!p.diaryRead&&!p.diaryCreate&&!p.competitionResult&&!p.linkedResult))) return true
         invalidate(c)
         c.update("UPDATE assistant_grant SET enabled=?,schedule_read=?,schedule_move_write=CASE WHEN ? THEN schedule_move_write ELSE false END,diary_read=CASE WHEN ? THEN diary_read ELSE false END,diary_create=CASE WHEN ? THEN diary_create ELSE false END WHERE coach_id=?",enabled,scheduleRead,enabled&&scheduleRead,enabled&&scheduleRead,enabled&&scheduleRead,ownerId)
         // Clear the separately enabled result scope under the same row lock; profile-off is not permission retention.
         if (!(enabled && scheduleRead) && p.competitionResult)
             c.update("UPDATE assistant_grant SET result_competition_create=false WHERE coach_id=?",ownerId)
+        if (!(enabled && scheduleRead) && p.linkedResult)
+            c.update("UPDATE assistant_grant SET result_linked_create=false WHERE coach_id=?",ownerId)
         audit(c, if (enabled && scheduleRead) "grant_enabled" else "grant_disabled")
         return true
     }
@@ -94,6 +96,19 @@ internal class AssistantGrants(private val access: AssistantAccess, private val 
         if(p.competitionResult==enabled)return true
         invalidate(c)
         c.update("UPDATE assistant_grant SET result_competition_create=? WHERE coach_id=?",enabled,ownerId)
+        audit(c,"write_scopes_changed")
+        return true
+    }
+
+    /** Separate linked-start completion only, not inherited from the standalone result permission. */
+    fun saveLinkedResultScope(c:Connection,accounts:Accounts,expected:Long,enabled:Boolean,ready:()->Boolean):Boolean {
+        ensure(c)
+        val p=policy(c,lock=true)
+        if(p.revision!=expected)return false
+        if(enabled&&!p.linkedResult&&(!p.allowed||eligible(c,accounts)==null||!ready()))return false
+        if(p.linkedResult==enabled)return true
+        invalidate(c)
+        c.update("UPDATE assistant_grant SET result_linked_create=? WHERE coach_id=?",enabled,ownerId)
         audit(c,"write_scopes_changed")
         return true
     }
@@ -155,12 +170,12 @@ internal class AssistantGrants(private val access: AssistantAccess, private val 
     }
 }
 
-private data class AssistantGrantPolicy(val enabled: Boolean, val scheduleRead: Boolean, val revision: Long,val move:Boolean,val diaryRead:Boolean,val diaryCreate:Boolean,val competitionResult:Boolean) {
+private data class AssistantGrantPolicy(val enabled: Boolean, val scheduleRead: Boolean, val revision: Long,val move:Boolean,val diaryRead:Boolean,val diaryCreate:Boolean,val competitionResult:Boolean,val linkedResult:Boolean) {
     val allowed get() = enabled && scheduleRead
 }
 data class AssistantGrantEvent(val action: String, val at: OffsetDateTime)
 data class AssistantGrantStatus(
     val enabled: Boolean, val scheduleRead: Boolean, val revision: Long, val eligible: Boolean,
     val expiresAt: OffsetDateTime?, val events: List<AssistantGrantEvent>,
-    val move:Boolean=false,val diary:Boolean=false,val competitionResult:Boolean=false,
+    val move:Boolean=false,val diary:Boolean=false,val competitionResult:Boolean=false,val linkedResult:Boolean=false,
 )
