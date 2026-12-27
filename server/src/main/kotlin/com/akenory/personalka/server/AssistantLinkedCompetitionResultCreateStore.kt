@@ -53,7 +53,7 @@ internal class AssistantLinkedCompetitionResultCreateStore(
         val t=target(c)?:return AssistantCompetitionResultBrowserOutcome.Refused(AssistantCompetitionResultBrowserRefusal.STALE_READINESS)
         val plan=when(val outcome=planner.plan(c,exactName,date,event,timeCs,title,t.epoch)){
             is AssistantLinkedCompetitionResultPlanning.Outcome.Ready->outcome.plan
-            is AssistantLinkedCompetitionResultPlanning.Outcome.Refused->return AssistantCompetitionResultBrowserOutcome.Refused(outcome.reason)
+            is AssistantLinkedCompetitionResultPlanning.Outcome.Refused->return AssistantCompetitionResultBrowserOutcome.Refused(outcome.reason,outcome.canonicalTitle)
         }
         val secret=token();val r=plan.request
         synchronized(previews){

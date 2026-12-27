@@ -283,6 +283,16 @@ class SyncRepository(
         block()
     }
 
+    /** Prioritize a durable paired/standalone result recovery over unrelated new commands. */
+    internal suspend fun pendingAssistantResultKind():String?=busy.withLock{
+        db.useReaderConnection{connection->connection.deferredTransaction<String?>{
+            val linked=usePrepared("SELECT 1 FROM sync_cas_pending WHERE state='LINKED_PREPARED' OR (entity='competition_start' AND state='ACK_NEWER') LIMIT 1"){it.step()}
+            if(linked)return@deferredTransaction "linked_result"
+            val standalone=usePrepared("SELECT 1 FROM sync_cas_pending WHERE entity='result' AND (state='CREATE_PREPARED' OR (state='ACK_NEWER' AND baseSeq=0)) LIMIT 1"){it.step()}
+            if(standalone)"result" else null
+        }}
+    }
+
     internal fun assistantLedger():ProtectedPlanLedgerProof?=protectedProof
     suspend fun pendingProtectedReceiptAcknowledgements():Int=protectedOrdinary?.pendingReceiptAcknowledgements()?:0
     suspend fun multiPrepared(epoch:String):Boolean=protectedOrdinary?.activeEpoch()==epoch
@@ -632,6 +642,7 @@ class SyncRepository(
         _state.update { it.copy(running = true) }
         try {
             if(protectedOrdinary?.let{it.activeEpoch()!=null&&!it.authorized(token)}==true)return fail(SyncProblem.FAILED,"PROTECTED_BINDING_RECONCILE")
+            if(protectedOrdinary?.linkedOrdinaryPendingSafe()==false)return fail(SyncProblem.FAILED,"LINKED_RECONCILE_REQUIRED")
             push(token)
             receive(token)
         } catch (e: CancellationException) {
@@ -661,7 +672,7 @@ class SyncRepository(
             val changes = db.useReaderConnection { connection ->
                 connection.deferredTransaction { batch.map { change(this, it) } }
             }
-            val answer = api.push(token, SyncRules.SCHEMA_VERSION, device, changes)
+            val answer = if(multi!=null)multi.pushOrdinary(token,device,changes)else api.push(token, SyncRules.SCHEMA_VERSION, device, changes)
             val results = answer["results"] as? JsonArray ?: throw serverError()
             var removed = 0
             var deferred=0
@@ -811,7 +822,7 @@ class SyncRepository(
 
     private fun failed(e: AccountException): Boolean = fail(
         when (e.code) {
-            SyncApi.UPDATE_REQUIRED -> SyncProblem.UPDATE_REQUIRED
+            SyncApi.UPDATE_REQUIRED, SyncApi.LINKED_UPGRADE_REQUIRED -> SyncProblem.UPDATE_REQUIRED
             SyncApi.SERVER_OUTDATED -> SyncProblem.SERVER_OUTDATED
             SyncApi.FEATURE_CLOSED -> SyncProblem.CLOSED
             SyncApi.SUSPENDED -> SyncProblem.SUSPENDED
@@ -821,7 +832,7 @@ class SyncRepository(
         },
         listOfNotNull(
             e.status?.let { "HTTP-$it" },
-            e.diagnostic ?: if (e.code == SyncApi.FULL_SYNC) "FULL_SYNC" else null,
+            if(e.code==SyncApi.LINKED_UPGRADE_REQUIRED)"LINKED_UPGRADE_REQUIRED" else e.diagnostic ?: if (e.code == SyncApi.FULL_SYNC) "FULL_SYNC" else null,
         ).joinToString("-").ifEmpty { null },
     )
 

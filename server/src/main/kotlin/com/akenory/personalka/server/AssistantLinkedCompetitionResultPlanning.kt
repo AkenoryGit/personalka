@@ -19,7 +19,7 @@ internal class AssistantLinkedCompetitionResultPlanning(private val owner:String
     }
     internal sealed interface Outcome {
         data class Ready(val plan:Plan):Outcome
-        data class Refused(val reason:AssistantCompetitionResultBrowserRefusal):Outcome
+        data class Refused(val reason:AssistantCompetitionResultBrowserRefusal,val canonicalTitle:String?=null):Outcome
     }
     private fun JsonObject.str(k:String)=(this[k]as? JsonPrimitive)?.takeIf{it.isString}?.contentOrNull
     private fun JsonObject.num(k:String)=(this[k]as? JsonPrimitive)?.takeUnless{it.isString}?.longOrNull
@@ -70,11 +70,11 @@ internal class AssistantLinkedCompetitionResultPlanning(private val owner:String
         if(start.data["resultCs"]==null||start.data["resultId"]==null)return refuse(AssistantCompetitionResultBrowserRefusal.START_INCONSISTENT)
         if(start.data["resultCs"]!=JsonNull||start.data["resultId"]!=JsonNull)return refuse(AssistantCompetitionResultBrowserRefusal.RESULT_DUPLICATE)
         val officialTitle=comp.data.str("name")?.takeIf{it.isNotBlank()}?:return refuse(AssistantCompetitionResultBrowserRefusal.START_INCONSISTENT)
-        if(officialTitle!=title)return refuse(AssistantCompetitionResultBrowserRefusal.TITLE_CONFLICT)
         // Do not silently attach to one of duplicate competition entries.
         val entryCount=c.queryOne("""SELECT count(*) FROM sync_row WHERE owner=? AND entity='competition_entry' AND deleted_at IS NULL
             AND data->>'competitionId'=? AND data->>'clientId'=?""",owner,comp.id,client.id){it.getInt(1)}
         if(entryCount!=1)return refuse(AssistantCompetitionResultBrowserRefusal.START_AMBIGUOUS)
+        if(officialTitle!=title)return Outcome.Refused(AssistantCompetitionResultBrowserRefusal.TITLE_CONFLICT,officialTitle.takeIf{it.length<=256&&!it.any{ch->ch.isISOControl()}})
         val r=AssistantLinkedCompetitionResultCreateRequest(command,epoch,client.localCoachId,client.id,own.seq,own.revision,
             comp.id,comp.seq,comp.revision,entry.id,entry.seq,entry.revision,start.id,start.seq,start.revision,
             resultId,date,event,timeCs,officialTitle,issued,issued+AssistantCompetitionResultCreateRules.MAX_TTL_MS)

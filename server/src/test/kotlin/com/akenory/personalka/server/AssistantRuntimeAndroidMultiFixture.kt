@@ -22,6 +22,9 @@ object AssistantRuntimeAndroidMultiFixture{
         require(env["TRENER_DB_USER"]=="assistant_fixture")
         require(env["TRENER_DOMAIN"]=="assistant.example.test"&&env["TRENER_HOST"]=="127.0.0.1"&&env["TRENER_PORT"]=="8090")
         val owner="0193a1b2-0000-7000-8000-00000000000a"
+        val linkedFixture=env["ASSISTANT_LINKED_RESULT_FIXTURE"]=="yes"
+        require(env["ASSISTANT_LINKED_RESULT_FIXTURE"]==null||linkedFixture)
+        require(!linkedFixture||env["ASSISTANT_RESULT_FIXTURE"]=="yes")
         require(env["TRENER_ASSISTANT_COACH_ID"]==owner)
         val config=ServerConfig.fromEnv(env).copy(adminEmails=setOf("a@example.test"))
         val access=requireNotNull(AssistantAccess.fromEnv(config.domain,env));require(access.mode==AssistantMode.DURABLE_OTP)
@@ -44,6 +47,18 @@ object AssistantRuntimeAndroidMultiFixture{
             val other="0193a1b2-0000-7000-8000-00000000000b"
             c.update("INSERT INTO coach (id,email,display_name,password_hash,email_confirmed_at) VALUES (?,?,?,?,now())",other,"b@example.test","Fixture B",passwords.hash("Fixture-only-password-123"))
             c.update("INSERT INTO coach_feature (coach_id,feature) VALUES (?,'server_copy') ON CONFLICT DO NOTHING",other)
+            if(linkedFixture){
+                // Only synthetic unrelated-owner data, never read by owner A. Exact digest is checked by workflow.
+                val stamp=System.currentTimeMillis()
+                val bClient="0193a1b2-0000-7000-8000-0000000000b1"
+                val bResult="0193a1b2-0000-7000-8000-0000000000b2"
+                fun common(id:String)=buildJsonObject{put("id",id);put("coachId",other);put("version",1);put("createdAt",stamp);put("updatedAt",stamp);put("deletedAt",JsonNull)}
+                val client=JsonObject(common(bClient)+buildJsonObject{put("lastName","Runtime");put("firstName","Diary");put("status","ACTIVE")})
+                val result=JsonObject(common(bResult)+buildJsonObject{put("clientId",bClient);put("date","2025-09-10");put("style","BACKSTROKE");put("distanceM",50);put("poolM",25);put("timeCs",4411);put("kind","COMPETITION");put("eventName","Fixture B independent meet");put("note",JsonNull)})
+                for((entity,id,data)in listOf(Triple("client",bClient,client),Triple("result",bResult,result))){
+                    check(c.update("INSERT INTO sync_row(owner,entity,id,version,updated_at,device_id,data,seq,coach_id) VALUES(?,?,?,1,?,'fixture-b',?::jsonb,nextval('sync_seq'),?)",other,entity,id,stamp,data.toString(),other)==1)
+                }
+            }
             check(grants.save(c,auth.accounts,0,true,true))
         }}
 
@@ -56,7 +71,8 @@ object AssistantRuntimeAndroidMultiFixture{
             Files.writeString(keyFile,buildJsonObject{put("active","fixture-online");put("keys",buildJsonObject{put("fixture-online",Base64.getEncoder().encodeToString(key))})}.toString())
         }finally{key.fill(0)}
         val flags=mapOf(AssistantWriteRuntime.PROFILE to "scoped",AssistantWriteRuntime.KEY_FILE to keyFile.toString())+
-            if(resultFixture)mapOf(AssistantWriteRuntime.RESULT_PROFILE to "enabled")else emptyMap()
+            (if(resultFixture)mapOf(AssistantWriteRuntime.RESULT_PROFILE to "enabled")else emptyMap())+
+            (if(linkedFixture)mapOf("TRENER_ASSISTANT_LINKED_RESULT_PROFILE" to "enabled")else emptyMap())
         val runtime=requireNotNull(runBlocking{AssistantWriteRuntime.prepare(db,auth,access,config,System::currentTimeMillis,flags)})
         check((runtime.result!=null)==resultFixture)
         val engine=embeddedServer(Netty,port=config.port,host=config.host){

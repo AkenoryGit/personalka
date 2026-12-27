@@ -94,7 +94,7 @@ internal fun copyOpen(account: Account?, now: LocalDateTime): Boolean =
 private fun showSyncProblem(sync: SyncRepository, messages: MessageState) {
     val state = sync.state.value
     val problem = state.problem ?: return
-    messages.show(SyncFormat.problem(problem) + "\n" + SyncFormat.diagnostic(problem, state.error))
+    messages.show(SyncFormat.problem(problem,state.error) + "\n" + SyncFormat.diagnostic(problem, state.error))
 }
 
 /**
@@ -227,7 +227,7 @@ internal fun SyncSection(
             }
             state.problem?.let {
                 Text(
-                    SyncFormat.problem(it),
+                    SyncFormat.problem(it,state.error),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.error,
                     modifier = Modifier.padding(top = Dimens.space1).testTag(SYNC_PROBLEM_TAG),

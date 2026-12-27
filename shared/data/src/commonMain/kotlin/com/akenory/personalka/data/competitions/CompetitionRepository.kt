@@ -8,6 +8,9 @@ import com.akenory.personalka.data.db.entity.CompetitionStartEntity
 import com.akenory.personalka.data.db.entity.ResultEntity
 import androidx.room3.withWriteTransaction
 import com.akenory.personalka.data.results.toItem
+import com.akenory.personalka.data.sync.LinkedEditTarget
+import com.akenory.personalka.data.sync.requireNoProtectedLinked
+import com.akenory.personalka.data.sync.requireNoProtectedResultTuple
 import com.akenory.personalka.domain.Ids
 import com.akenory.personalka.domain.client.ClientName
 import com.akenory.personalka.domain.competition.Competition
@@ -104,6 +107,8 @@ class CompetitionRepository(private val db: PersonalkaDatabase, private val cloc
         val now = clock()
         db.withWriteTransaction {
             val before = dao.competition(id) ?: return@withWriteTransaction
+            if(before.name!=draft.name||before.date!=draft.date||before.poolM!=draft.poolM)
+                db.requireNoProtectedLinked(LinkedEditTarget.COMPETITION,id)
             dao.upsertCompetition(
                 before.copy(
                     name = draft.name,
@@ -135,6 +140,7 @@ class CompetitionRepository(private val db: PersonalkaDatabase, private val cloc
         var done = false
         db.withWriteTransaction {
             val c = dao.competition(id)?.takeIf { it.sync.deletedAt == null } ?: return@withWriteTransaction
+            db.requireNoProtectedLinked(LinkedEditTarget.COMPETITION,id)
             dao.upsertCompetition(c.copy(sync = c.sync.deleted(now)))
             dao.entryRowsOf(id).filter { it.sync.deletedAt == null }.forEach { dao.upsertEntry(it.copy(sync = it.sync.deleted(now))) }
             dao.startRowsOfCompetition(id).filter { it.sync.deletedAt == null }.forEach { dao.upsertStart(it.copy(sync = it.sync.deleted(now))) }
@@ -147,6 +153,7 @@ class CompetitionRepository(private val db: PersonalkaDatabase, private val cloc
     suspend fun undoDelete(undo: CompetitionUndo) {
         val now = clock()
         db.withWriteTransaction {
+            db.requireNoProtectedLinked(LinkedEditTarget.COMPETITION,undo.id)
             dao.competition(undo.id)?.takeIf { it.sync.deletedAt == undo.at }?.let { dao.upsertCompetition(it.copy(sync = it.sync.restored(now))) }
             dao.entryRowsOf(undo.id).filter { it.sync.deletedAt == undo.at }.forEach { dao.upsertEntry(it.copy(sync = it.sync.restored(now))) }
             dao.startRowsOfCompetition(undo.id).filter { it.sync.deletedAt == undo.at }.forEach { dao.upsertStart(it.copy(sync = it.sync.restored(now))) }
@@ -164,6 +171,12 @@ class CompetitionRepository(private val db: PersonalkaDatabase, private val cloc
         db.withWriteTransaction {
             if (dao.competition(competitionId)?.sync?.deletedAt != null) return@withWriteTransaction
             val rows = dao.entryRowsOf(competitionId).groupBy { it.clientId }
+            // Check every restored entry before adding any participants in this batch.
+            for(clientId in clientIds.distinct()){
+                val old=rows[clientId].orEmpty()
+                if(old.isNotEmpty()&&old.none{it.sync.deletedAt==null})
+                    db.requireNoProtectedLinked(LinkedEditTarget.ENTRY,old.maxBy{it.sync.updatedAt}.id)
+            }
             clientIds.distinct().forEach { clientId ->
                 val old = rows[clientId].orEmpty()
                 when {
@@ -194,6 +207,7 @@ class CompetitionRepository(private val db: PersonalkaDatabase, private val cloc
         var done = false
         db.withWriteTransaction {
             val e = dao.entry(entryId)?.takeIf { it.sync.deletedAt == null } ?: return@withWriteTransaction
+            db.requireNoProtectedLinked(LinkedEditTarget.ENTRY,entryId)
             dao.upsertEntry(e.copy(sync = e.sync.deleted(now)))
             dao.startRowsOf(entryId).filter { it.sync.deletedAt == null }.forEach { dao.upsertStart(it.copy(sync = it.sync.deleted(now))) }
             done = true
@@ -205,6 +219,7 @@ class CompetitionRepository(private val db: PersonalkaDatabase, private val cloc
     suspend fun undoRemove(undo: CompetitionUndo) {
         val now = clock()
         db.withWriteTransaction {
+            db.requireNoProtectedLinked(LinkedEditTarget.ENTRY,undo.id)
             dao.entry(undo.id)?.takeIf { it.sync.deletedAt == undo.at }?.let { dao.upsertEntry(it.copy(sync = it.sync.restored(now))) }
             dao.startRowsOf(undo.id).filter { it.sync.deletedAt == undo.at }.forEach { dao.upsertStart(it.copy(sync = it.sync.restored(now))) }
         }
@@ -254,6 +269,10 @@ class CompetitionRepository(private val db: PersonalkaDatabase, private val cloc
         db.withWriteTransaction {
             val entry = dao.entry(entryId) ?: return@withWriteTransaction
             val c = dao.competition(entry.competitionId) ?: return@withWriteTransaction
+            if(reservedResultId==null){
+                startId?.let{db.requireNoProtectedLinked(LinkedEditTarget.START,it)}
+                if(resultCs!=null)db.requireNoProtectedResultTuple(entry.clientId,c.date,style,distanceM,c.poolM)
+            }
             val before = startId?.let { dao.start(it) }
             val linked = before?.resultId?.let { trainings.result(it) }
             var resultId: String? = null
@@ -300,17 +319,21 @@ class CompetitionRepository(private val db: PersonalkaDatabase, private val cloc
     }
 
     /** «Удалить старт»; результат в карточке клиента остаётся. */
-    suspend fun deleteStart(startId: String): CompetitionUndo? {
-        val s = dao.start(startId)?.takeIf { it.sync.deletedAt == null } ?: return null
+    suspend fun deleteStart(startId: String): CompetitionUndo? = db.withWriteTransaction {
+        val s = dao.start(startId)?.takeIf { it.sync.deletedAt == null } ?: return@withWriteTransaction null
+        db.requireNoProtectedLinked(LinkedEditTarget.START,startId)
         val now = clock()
         dao.upsertStart(s.copy(sync = s.sync.deleted(now)))
-        return CompetitionUndo(startId, now)
+        CompetitionUndo(startId, now)
     }
 
     /** «Отменить» после «Удалить старт». */
     suspend fun undoDeleteStart(undo: CompetitionUndo) {
-        val s = dao.start(undo.id)?.takeIf { it.sync.deletedAt == undo.at } ?: return
-        dao.upsertStart(s.copy(sync = s.sync.restored(clock())))
+        db.withWriteTransaction {
+            val s = dao.start(undo.id)?.takeIf { it.sync.deletedAt == undo.at } ?: return@withWriteTransaction
+            db.requireNoProtectedLinked(LinkedEditTarget.START,undo.id)
+            dao.upsertStart(s.copy(sync = s.sync.restored(clock())))
+        }
     }
 
     private suspend fun coachId(): String = db.coachDao().currentCoach()?.id ?: error("Соревнования появляются после первого запуска")

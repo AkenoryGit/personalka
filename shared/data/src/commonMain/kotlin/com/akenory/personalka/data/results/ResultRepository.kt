@@ -1,6 +1,9 @@
 package com.akenory.personalka.data.results
 
+import androidx.room3.withWriteTransaction
 import com.akenory.personalka.data.db.PersonalkaDatabase
+import com.akenory.personalka.data.sync.LinkedEditTarget
+import com.akenory.personalka.data.sync.requireNoProtectedLinked
 import com.akenory.personalka.data.db.SyncFields
 import com.akenory.personalka.data.db.entity.ResultEntity
 import com.akenory.personalka.domain.Ids
@@ -46,7 +49,10 @@ class ResultRepository(private val db: PersonalkaDatabase, private val clock: ()
      * Новый результат ([id] = `null`) или правка. Сообщение — «Личный рекорд, − 7,00», если результат быстрее
      * прежнего лучшего на этой дистанции (5.11), иначе «Результат сохранён».
      */
-    suspend fun save(draft: ResultDraft, id: String? = null): ResultSaved = saveInternal(draft, id, null)
+    suspend fun save(draft: ResultDraft, id: String? = null): ResultSaved = db.withWriteTransaction {
+        id?.let { db.requireNoProtectedLinked(LinkedEditTarget.RESULT,it) }
+        saveInternal(draft,id,null)
+    }
 
     /**
      * Trusted typed proof only: caller has checked ownership, revision and absence within its outer write transaction.
@@ -81,20 +87,24 @@ class ResultRepository(private val db: PersonalkaDatabase, private val clock: ()
     }
 
     /** «Удалить» в форме результата; «Отменить» возвращает его. Нет такого — `null`. */
-    suspend fun delete(id: String): ResultUndo? {
-        val result = trainings.result(id)?.takeIf { it.sync.deletedAt == null } ?: return null
+    suspend fun delete(id: String): ResultUndo? = db.withWriteTransaction {
+        val result = trainings.result(id)?.takeIf { it.sync.deletedAt == null } ?: return@withWriteTransaction null
+        db.requireNoProtectedLinked(LinkedEditTarget.RESULT,id)
         trainings.upsertResult(result.copy(sync = result.sync.deleted(clock())))
-        return ResultUndo(id, result)
+        ResultUndo(id, result)
     }
 
     /** «Отменить»: запись становится такой, какой была до действия; новая — удаляется. */
     suspend fun undo(undo: ResultUndo) {
-        val now = clock()
-        val current = trainings.result(undo.id) ?: return
-        val before = undo.before
-        trainings.upsertResult(
-            if (before == null) current.copy(sync = current.sync.deleted(now)) else before.copy(sync = current.sync.touched(now).copy(deletedAt = before.sync.deletedAt)),
-        )
+        db.withWriteTransaction {
+            val now = clock()
+            val current = trainings.result(undo.id) ?: return@withWriteTransaction
+            db.requireNoProtectedLinked(LinkedEditTarget.RESULT,undo.id)
+            val before = undo.before
+            trainings.upsertResult(
+                if (before == null) current.copy(sync = current.sync.deleted(now)) else before.copy(sync = current.sync.touched(now).copy(deletedAt = before.sync.deletedAt)),
+            )
+        }
     }
 
     private suspend fun coachId(): String = db.coachDao().currentCoach()?.id ?: error("Результаты появляются после первого запуска")

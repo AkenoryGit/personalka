@@ -111,7 +111,9 @@ class AssistantLinkedCompetitionResultCreateClient(
             var intent=ledger.prepared(r)
             if(intent!=null&&state=="QUEUED")return@exclusiveProtectedResult Outcome(r.commandId,"PROTECTED_PENDING")
             if(intent==null){
-                if(state=="COMMITTED"||!clean||db.syncDao().pending()!=0||(state=="QUEUED"&&!ready))
+                if(state=="QUEUED"&&clean&&db.syncDao().pending()==0&&!ready)
+                    return@exclusiveProtectedResult Outcome(r.commandId,"QUEUED")
+                if(state=="COMMITTED"||!clean||db.syncDao().pending()!=0)
                     return@exclusiveProtectedResult Outcome(r.commandId,"PROTECTED_PENDING")
                 if(AssistantLinkedCompetitionResultCreateProof(db){r.issuedAt}.preview(r) !is AssistantLinkedCompetitionResultCreateLocalResult.Ready)
                     return@exclusiveProtectedResult Outcome(r.commandId,"LOCAL_REFUSED")

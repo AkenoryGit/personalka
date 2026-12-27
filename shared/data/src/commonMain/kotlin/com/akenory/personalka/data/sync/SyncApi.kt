@@ -2,6 +2,8 @@ package com.akenory.personalka.data.sync
 
 import com.akenory.personalka.data.account.AccountException
 import com.akenory.personalka.data.account.serverCall
+import com.akenory.personalka.data.assistant.AssistantMobileCredential
+import com.akenory.personalka.data.assistant.assistantOrigin
 import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.delete
@@ -47,6 +49,23 @@ class SyncApi(private val client: HttpClient,private val protectedHeaders:suspen
         }
     }
 
+    /** Existing ordinary payload/proof headers, but exact HTTPS bound installation uses the secure client.
+     * Only the new linked-safe owner path calls this; old/ordinary clients keep push() unchanged. */
+    internal suspend fun pushLinked(token:String,schemaVersion:Int,device:String,changes:List<JsonObject>,
+        origin:String,installation:AssistantMobileCredential,secure:HttpClient):JsonObject{
+        check(assistantOrigin(baseUrl())==origin){"Protected ordinary origin changed"}
+        val body=JsonObject(mapOf("schema_version" to JsonPrimitive(schemaVersion),"device_id" to JsonPrimitive(device),
+            "changes" to JsonArray(changes)))
+        val headers=protectedHeaders()
+        return serverCall{secure.post(origin+"/api/v1/sync/push"){
+            bearerAuth(token);proof(headers)
+            header("X-Personalka-Linked-Ordinary-Capability","protected_linked_ordinary_v1")
+            header("X-Personalka-Installation",installation.installation)
+            header("X-Personalka-Installation-Secret",installation.secret)
+            setBody(TextContent(body.toString(),ContentType.Application.Json))
+        }}
+    }
+
     /** Изменения после номера [since]: `changes`, `last_seq`, `has_more`. */
     suspend fun pull(token: String, schemaVersion: Int, since: Long, limit: Int, purged: Long? = null): JsonObject {
         val headers=protectedHeaders()
@@ -70,6 +89,7 @@ class SyncApi(private val client: HttpClient,private val protectedHeaders:suspen
         const val UPDATE_REQUIRED = "update_required"
         const val SERVER_OUTDATED = "server_outdated"
         const val FULL_SYNC = "full_sync"
+        const val LINKED_UPGRADE_REQUIRED = "linked_upgrade_required"
         const val FEATURE_CLOSED = "feature_closed"
         const val SUSPENDED = "suspended"
     }

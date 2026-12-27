@@ -130,7 +130,8 @@ class AssistantLinkedCompetitionResultCreateWireTest{
                 assertTrue(grants.status(c,auth.accounts).competitionResult)
                 browserOpen(c)
             }
-            assertEquals(HttpStatusCode.Conflict,preview("Synthetic Athlete","Different meet").status)
+            val wrongTitle=preview("Synthetic Athlete","Different meet")
+            assertEquals(HttpStatusCode.Conflict,wrongTitle.status);assertTrue("Fixture meet" in wrongTitle.bodyAsText())
             val p=preview("Athlete Synthetic");assertEquals(HttpStatusCode.OK,p.status)
             val html=p.bodyAsText();val command=hidden(html,"command");val secret=hidden(html,"preview")
             assertEquals(0,db.tx{c->c.queryOne("SELECT count(*) FROM assistant_linked_result_create_intent"){it.getInt(1)}})

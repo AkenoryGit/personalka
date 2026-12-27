@@ -62,6 +62,7 @@ import com.akenory.personalka.ui.components.EmptyState
 import com.akenory.personalka.ui.components.Field
 import com.akenory.personalka.ui.components.ListCard
 import com.akenory.personalka.ui.components.MessageState
+import com.akenory.personalka.ui.components.protectedEdit
 import com.akenory.personalka.ui.components.Panel
 import com.akenory.personalka.ui.components.PlaceBadge
 import com.akenory.personalka.ui.components.RowDivider
@@ -185,14 +186,16 @@ fun CompetitionsScreen(
                 today = today,
                 now = now,
                 onSave = { draft ->
-                    scope.launch { repo.update(screen.id, draft) }
-                    close()
+                    scope.launch {
+                        messages.protectedEdit { repo.update(screen.id, draft) } ?: return@launch
+                        close()
+                    }
                 },
                 onDelete = {
-                    shell.reset(CompetitionRoute.LIST)
                     scope.launch {
-                        val undo = repo.delete(screen.id) ?: return@launch
-                        messages.showUndo(CompetitionFormat.DELETED) { scope.launch { repo.undoDelete(undo) } }
+                        val undo = messages.protectedEdit { repo.delete(screen.id) } ?: return@launch
+                        shell.reset(CompetitionRoute.LIST)
+                        messages.showUndo(CompetitionFormat.DELETED) { scope.launch { messages.protectedEdit { repo.undoDelete(undo) } } }
                     }
                 },
                 onClose = close,

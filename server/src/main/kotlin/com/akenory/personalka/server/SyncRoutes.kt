@@ -64,8 +64,12 @@ fun Route.sync(database: Database, auth: Auth, sync: Sync, fenceProof: OwnerSync
                 if (device.isEmpty() || device.length > ID_MAX) throw Errors.badRequest("Нет идентификатора устройства")
                 val changes = changes(body)
                 if(ordinary)fenceProof?.rejectReservedPush(c,coach,changes)
+                val linkedCapability=call.request.headers["X-Personalka-Linked-Ordinary-Capability"]
+                val admission=if(linkedCapability=="protected_linked_ordinary_v1")LinkedOrdinaryAdmission(
+                    token?.let{accounts.session(c,it)}?.second,call.installationProofCredential(),linkedCapability)else null
+                val results=protectedCasProof?.ordinary(c,coach,device,changes,sync,admission)?:sync.push(c, coach, device, changes)
                 sync.synced(c, coach.id)
-                changes to (protectedCasProof?.ordinary(c,coach,device,changes,sync)?:sync.push(c, coach, device, changes))
+                changes to results
             }
             call.respondJson(
                 buildJsonObject {
@@ -162,7 +166,7 @@ fun Route.sync(database: Database, auth: Auth, sync: Sync, fenceProof: OwnerSync
             val result=database.tx{c->
                 val coach=syncCoach(c,token,schemaVersion)
                 val session=token?.let{accounts.session(c,it)}?.second?:throw Errors.unauthorized()
-                protectedCasProof.write(c,coach,session,call.installationProofCredential(),body)
+                protectedCasProof.write(c,coach,session,call.installationProofCredential(),body,call.request.headers["X-Personalka-Linked-Ordinary-Capability"])
             }
             call.respondJson(result)
         }
@@ -174,7 +178,7 @@ fun Route.sync(database: Database, auth: Auth, sync: Sync, fenceProof: OwnerSync
             val result=database.tx{c->
                 val coach=syncCoach(c,token,schemaVersion)
                 val session=token?.let{accounts.session(c,it)}?.second?:throw Errors.unauthorized()
-                protectedCasProof.acknowledge(c,coach,session,call.installationProofCredential(),body)
+                protectedCasProof.acknowledge(c,coach,session,call.installationProofCredential(),body,call.request.headers["X-Personalka-Linked-Ordinary-Capability"])
             }
             call.respondJson(result)
         }

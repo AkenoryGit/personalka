@@ -5,14 +5,17 @@ import kotlinx.serialization.json.*
 import java.security.MessageDigest
 import java.sql.Connection
 
+/** A linked-aware ordinary client authenticates exact bearer session and installation, not model/version alone. */
+data class LinkedOrdinaryAdmission(val session:Long?,val credential:AssistantInstallationLeaseProof.Credential?,val capability:String?)
+
 /** Ordinary-sync protection, independent of assistant write issue/admission. */
 interface ProtectedOrdinaryGuard{
     fun protectedEpoch(c:Connection,coachId:String,entity:String,rowId:String):String?
     fun hasRows(c:Connection,coachId:String):Boolean
     fun protectedEpochs(c:Connection,coachId:String,rows:List<Pair<String,String>>):Map<Pair<String,String>,String>
-    fun ordinary(c:Connection,coach:Coach,device:String,changes:List<Change>,sync:Sync):List<Pair<PushResult,Long?>>
-    fun write(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,body:JsonObject):JsonObject
-    fun acknowledge(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,body:JsonObject):JsonObject
+    fun ordinary(c:Connection,coach:Coach,device:String,changes:List<Change>,sync:Sync,admission:LinkedOrdinaryAdmission?=null):List<Pair<PushResult,Long?>>
+    fun write(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,body:JsonObject,linkedCapability:String?=null):JsonObject
+    fun acknowledge(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,body:JsonObject,linkedCapability:String?=null):JsonObject
 }
 /** Guard-only composition: every authenticated coach is checked only against its own persisted registry.
  * It remains active if assistant grants, flags, cohort, browser and worker issue routes are disabled.
@@ -22,16 +25,16 @@ class ProtectedRegistryGuard(private val now:()->Long):ProtectedOrdinaryGuard{
     override fun protectedEpoch(c:Connection,coachId:String,entity:String,rowId:String)=forOwner(coachId).protectedEpoch(c,coachId,entity,rowId)
     override fun hasRows(c:Connection,coachId:String)=forOwner(coachId).hasRows(c,coachId)
     override fun protectedEpochs(c:Connection,coachId:String,rows:List<Pair<String,String>>)=forOwner(coachId).protectedEpochs(c,coachId,rows)
-    override fun ordinary(c:Connection,coach:Coach,device:String,changes:List<Change>,sync:Sync)=forOwner(coach.id).ordinary(c,coach,device,changes,sync)
-    override fun write(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,body:JsonObject):JsonObject{
+    override fun ordinary(c:Connection,coach:Coach,device:String,changes:List<Change>,sync:Sync,admission:LinkedOrdinaryAdmission?)=forOwner(coach.id).ordinary(c,coach,device,changes,sync,admission)
+    override fun write(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,body:JsonObject,linkedCapability:String?):JsonObject{
         val guard=forOwner(coach.id)
         if(!guard.hasRows(c,coach.id))throw ApiException(HttpStatusCode.NotFound,"not_found","Недоступно")
-        return guard.write(c,coach,session,credential,body)
+        return guard.write(c,coach,session,credential,body,linkedCapability)
     }
-    override fun acknowledge(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,body:JsonObject):JsonObject{
+    override fun acknowledge(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,body:JsonObject,linkedCapability:String?):JsonObject{
         val guard=forOwner(coach.id)
         if(!guard.hasRows(c,coach.id))throw ApiException(HttpStatusCode.NotFound,"not_found","Недоступно")
-        return guard.acknowledge(c,coach,session,credential,body)
+        return guard.acknowledge(c,coach,session,credential,body,linkedCapability)
     }
 }
 /** Owner-only ordinary mobile CAS; registry outlives command reservation. */
@@ -72,10 +75,28 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
         lock(c)
         return c.queryOne("SELECT 1 FROM owner_protected_row_proof WHERE coach_id=? UNION ALL SELECT 1 FROM owner_result_reservation_proof WHERE coach_id=? LIMIT 1",owner,owner){true}==true
     }
+
+    /** After a linked reservation/evidence exists, an old unrecognized installation cannot split an
+     * ordinary erase/merge/competition cascade across sync batches. Whole request denied; no ACK.
+     * Current compatible bound clients use durable exact linked readiness (not its short issuance TTL).
+     * Read-only pulls remain available; unrelated coaches and all pre-link ordinary behavior are unchanged. */
+    private fun requireLinkedOrdinary(c:Connection,coach:Coach,device:String,admission:LinkedOrdinaryAdmission?){
+        if(c.queryOne("SELECT 1 FROM owner_linked_competition_result_proof WHERE coach_id=? LIMIT 1",owner){true}!=true)return
+        val session=admission?.session
+        val credential=admission?.credential
+        val ready=session!=null&&credential!=null&&admission?.capability=="protected_linked_ordinary_v1"&&
+            lease.boundDevice(c,coach,session,credential,device)&&
+            c.queryOne("SELECT to_regclass('public.assistant_linked_result_device_ready_proof') IS NOT NULL"){it.getBoolean(1)}==true&&
+            c.queryOne("""SELECT 1 FROM assistant_linked_result_device_ready_proof
+                WHERE coach_id=? AND session_id=? AND installation_id=? AND device_id=?""",owner,session,credential.installation,device){true}==true
+        if(!ready)throw ApiException(HttpStatusCode.Conflict,"linked_upgrade_required","Для защищённых результатов требуется обновить устройство и сверить сохранённые изменения")
+    }
+
     /** Original LWW behavior retained for unrelated rows and every other coach. */
-    override fun ordinary(c:Connection,coach:Coach,device:String,changes:List<Change>,sync:Sync):List<Pair<PushResult,Long?>>{
+    override fun ordinary(c:Connection,coach:Coach,device:String,changes:List<Change>,sync:Sync,admission:LinkedOrdinaryAdmission?):List<Pair<PushResult,Long?>>{
         if(!applies(coach))return sync.push(c,coach,device,changes)
         lock(c)
+        requireLinkedOrdinary(c,coach,device,admission)
         val own=changes.filter{sync.owner(it,coach.id)==owner}.map{it.entity to it.id}
         val protection=protectedEpochs(c,owner,own)
         // Fast path: ordinary coaches with no result reservation incur no per-result lookup.
@@ -375,7 +396,7 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
     private fun forbidden():Nothing=throw ApiException(HttpStatusCode.Forbidden,"forbidden","Недоступно")
     private fun bad():Nothing=throw Errors.badRequest("Неверная защищённая запись")
     private fun JsonObject.n(key:String)=(this[key]as? JsonPrimitive)?.takeUnless{it.isString}?.longOrNull
-    override fun write(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,body:JsonObject):JsonObject{
+    override fun write(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,body:JsonObject,linkedCapability:String?):JsonObject{
         if(!applies(coach)||credential==null)forbidden()
         if(body.keys!=setOf("schema_version","device_id","capability","epoch","operation_id","entity","id","base_seq","version","updated_at","data"))bad()
         val device=body.text("device_id");val epoch=body.text("epoch");val op=body.text("operation_id")
@@ -388,6 +409,7 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
         val data=body["data"]as? JsonObject?:bad()
         if(data.toString().length>64*1024)bad()
         lock(c)
+        requireLinkedOrdinary(c,coach,device,LinkedOrdinaryAdmission(session,credential,linkedCapability))
         if(!lease.boundDevice(c,coach,session,credential,device)||protectedEpoch(c,owner,entity,rowId)!=epoch)forbidden()
         val normalized=buildJsonObject{put("entity",entity);put("id",rowId);put("epoch",epoch);put("operation_id",op);put("base_seq",base);put("device_id",device);put("version",version);put("updated_at",updated);put("data",data)}
         val hash=MessageDigest.getInstance("SHA-256").digest(normalized.toString().toByteArray(Charsets.UTF_8))
@@ -427,7 +449,7 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
     }
 
     /** Receipt ACK is independent of typed command enable/pause, and never deletes recovery metadata. */
-    override fun acknowledge(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,body:JsonObject):JsonObject{
+    override fun acknowledge(c:Connection,coach:Coach,session:Long,credential:AssistantInstallationLeaseProof.Credential?,body:JsonObject,linkedCapability:String?):JsonObject{
         if(!applies(coach)||credential==null)forbidden()
         if(body.keys!=setOf("schema_version","device_id","capability","epoch","operation_id","entity","id","seq","version","updated_at"))bad()
         val device=body.text("device_id");val epoch=body.text("epoch");val op=body.text("operation_id")
@@ -436,6 +458,7 @@ class OwnerProtectedCasProof internal constructor(private val owner:String,priva
             body.text("capability")!=(if(entity=="result")"protected_ordinary_cas_result_v1" else "protected_ordinary_cas_v1"))bad()
         val seq=body.n("seq")?.takeIf{it>0}?:bad();val version=body.n("version")?.takeIf{it>0}?:bad();val updated=body.n("updated_at")?.takeIf{it>0}?:bad()
         lock(c)
+        requireLinkedOrdinary(c,coach,device,LinkedOrdinaryAdmission(session,credential,linkedCapability))
         if(!lease.boundDevice(c,coach,session,credential,device)||protectedEpoch(c,owner,entity,rowId)!=epoch)forbidden()
         val matched=c.queryOne("""SELECT 1 FROM owner_protected_ordinary_receipt_proof WHERE coach_id=? AND entity=? AND row_id=? AND operation_id=?
             AND installation_id=? AND session_id=? AND device_id=? AND canonical_seq=? AND canonical_version=? AND canonical_updated_at=? FOR UPDATE""",

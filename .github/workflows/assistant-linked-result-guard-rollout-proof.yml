@@ -104,6 +104,15 @@ jobs:
           health | grep -qx "версия 0.1.$CANDIDATE"
           health | grep -qx 'схема 30'
           python3 .github/scripts/assistant-linked-result-guard-rollout.py verify-current
+          # Separate grant only is sufficient linked evidence; prior standalone grant remains allowed.
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d trener -qc "UPDATE assistant_grant SET result_linked_create=true WHERE coach_id='0193a1b2-0000-7000-8000-00000000000a'"
+          grant_pid=$(systemctl show -p MainPID --value trener)
+          if sudo /opt/trener/bin/server.sh rollback; then echo 'Linked grant admitted unguarded rollback'; exit 1; fi
+          test "$(systemctl show -p MainPID --value trener)" = "$grant_pid"
+          test "$(readlink -f /opt/trener/current)" = "/opt/trener/releases/$CANDIDATE"
+          # Synthetic fixture only: restore grant false before exercising evidence-empty rollback.
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d trener -qc "UPDATE assistant_grant SET result_linked_create=false WHERE coach_id='0193a1b2-0000-7000-8000-00000000000a'"
+          echo 'PASS: separate linked permission blocks old 824 fallback even before a command'
           # Wrong-kind/orphan prefixed lease, even acknowledged, is not old recognized evidence.
           sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d trener -qc "INSERT INTO assistant_execution_lease_proof(coach_id,command_id,installation_id,epoch,acknowledged) VALUES ('0193a1b2-0000-7000-8000-00000000000a','diary:fixture-old-move-command','0193a1b2-0000-7000-8000-0000000000cc',2,true)"
           before_pid=$(systemctl show -p MainPID --value trener)

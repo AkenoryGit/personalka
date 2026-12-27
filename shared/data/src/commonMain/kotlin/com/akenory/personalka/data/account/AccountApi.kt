@@ -113,6 +113,15 @@ class AccountApi(private val client: HttpClient,private val assistantClient:Http
             setBody(TextContent(body.toString(),ContentType.Application.Json))
         }}
     }
+    /** Separate linked capability; old server 404 does not change move/diary/card permit shapes. */
+    suspend fun linkedResultPermit(token:String,record:StoredAssistantInstallation,device:String,epoch:String):JsonObject{
+        val secure=bindingClient(record)
+        val body=buildJsonObject{put("device_id",device);put("epoch",epoch);put("capability","assistant_linked_competition_result_create_v1")}
+        return call{secure.post(record.origin+"/api/v1/assistant/linked-competition-result-create/permit"){
+            bearerAuth(token);header("X-Personalka-Installation",record.installation);header("X-Personalka-Installation-Secret",record.secret)
+            setBody(TextContent(body.toString(),ContentType.Application.Json))
+        }}
+    }
     suspend fun workerPermit(token:String,record:StoredAssistantInstallation,device:String):JsonObject{
         val secure=bindingClient(record)
         val body=JsonObject(mapOf("request_id" to JsonPrimitive(record.requestId),"device_id" to JsonPrimitive(device)))

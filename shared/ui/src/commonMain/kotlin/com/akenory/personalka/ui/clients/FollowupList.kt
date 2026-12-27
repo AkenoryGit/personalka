@@ -68,6 +68,7 @@ import com.akenory.personalka.domain.format.TrainingFormat
 import com.akenory.personalka.domain.format.WaitFormat
 import com.akenory.personalka.ui.components.Field
 import com.akenory.personalka.ui.components.MessageState
+import com.akenory.personalka.ui.components.protectedEdit
 import com.akenory.personalka.ui.components.OutlineButton
 import com.akenory.personalka.ui.components.Panel
 import com.akenory.personalka.ui.components.PanelActions
@@ -272,7 +273,7 @@ internal fun FollowupList(
                     primary = WaitFormat.ERASE,
                     onPrimary = {
                         erasing = null
-                        scope.launch { clients.erase(erased) }
+                        scope.launch { messages.protectedEdit { clients.erase(erased) } }
                     },
                     secondary = WaitFormat.KEEP,
                     onSecondary = { erasing = null },

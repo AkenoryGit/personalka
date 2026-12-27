@@ -1,5 +1,7 @@
 package com.akenory.personalka.data.clients
 
+import com.akenory.personalka.data.sync.LinkedEditTarget
+import com.akenory.personalka.data.sync.requireNoProtectedLinked
 import com.akenory.personalka.domain.model.Owner
 import com.akenory.personalka.domain.client.AutoArchiveRules
 import com.akenory.personalka.domain.client.ArchiveInput
@@ -388,6 +390,8 @@ class ClientRepository(private val db: PersonalkaDatabase, private val clock: ()
         db.withWriteTransaction {
             val keep = clients.client(keepId) ?: return@withWriteTransaction
             val gone = clients.client(goneId) ?: return@withWriteTransaction
+            db.requireNoProtectedLinked(LinkedEditTarget.CLIENT,keepId)
+            db.requireNoProtectedLinked(LinkedEditTarget.CLIENT,goneId)
             clients.upsertClient(keep.mergedWith(gone, ClubTime.today(now)).copy(sync = keep.sync.touched(now)))
 
             // Переносим только действующие пары. Старая запись с другого телефона не должна перекрыть более новый выбор.
@@ -475,6 +479,7 @@ class ClientRepository(private val db: PersonalkaDatabase, private val clock: ()
         val now = clock()
         val local = ClubTime.now(now)
         db.withWriteTransaction {
+            db.requireNoProtectedLinked(LinkedEditTarget.CLIENT,id)
             trainings.participationRowsOf(id).forEach { p ->
                 val training = trainings.training(p.trainingId)
                 if (training == null || training.sync.deletedAt != null) {

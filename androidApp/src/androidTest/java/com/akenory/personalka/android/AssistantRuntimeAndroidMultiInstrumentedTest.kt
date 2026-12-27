@@ -10,6 +10,9 @@ import com.akenory.personalka.data.sync.ProtectedPlanLedgerProof
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.android.Android
 import com.akenory.personalka.data.training.SaveResult
+import com.akenory.personalka.data.competitions.CompetitionRepository
+import com.akenory.personalka.domain.competition.CompetitionDraft
+import com.akenory.personalka.domain.competition.CollectItem
 import com.akenory.personalka.domain.ClubTime
 import com.akenory.personalka.domain.client.ClientDraft
 import com.akenory.personalka.domain.model.ResultKind
@@ -164,6 +167,112 @@ class AssistantRuntimeAndroidMultiInstrumentedTest{
     @Test fun verifyStandaloneResultAfterRestart():Unit=runBlocking{
         fixture()
         verifyStandaloneResult(argument("result_id"),argument("result_seq").toLong())
+    }
+
+    /** Create ordinary competition/entry/blank start through the real repository before protected baseline. */
+    @Test fun configureLinkedCompetition():Unit=runBlocking{
+        fixture()
+        val repo=CompetitionRepository(app.database,System::currentTimeMillis)
+        val client=resultFixtureClient()
+        val other=app.database.clientDao().allClients().single{it.lastName=="Runtime"&&it.firstName=="Move"}.id
+        val id=repo.create(CompetitionDraft("Fixture linked online meet",LocalDate(2025,9,10),25,"Fixture pool",
+            items=listOf(CollectItem("fixture-document","Fixture document"))))
+        assertEquals(2,repo.add(id,listOf(client,other)))
+        val participants=assertNotNull(repo.row(id).first()).participants
+        val target=participants.single{it.clientId==client}
+        val untouched=participants.single{it.clientId==other}
+        repo.setHanded(target.id,"fixture-document",true)
+        repo.saveStart(target.id,null,SwimStyle.BACKSTROKE,50,4123,null,7)
+        repo.saveStart(untouched.id,null,SwimStyle.BREASTSTROKE,50,6088,null,null)
+        val actual=assertNotNull(repo.row(id).first())
+        val blank=actual.participants.single{it.clientId==client}.starts.single()
+        assertNull(blank.resultId);assertNull(blank.resultCs);assertEquals(4123,blank.entryCs);assertEquals(7,blank.place)
+        assertTrue(app.sync.sync())
+        assertEquals(0,app.database.syncDao().pending())
+    }
+
+    @Test fun reportLinkedResultCapability():Unit=runBlocking{
+        fixture();app.account.refresh();assertTrue(app.sync.sync())
+        assertEquals(0,app.database.syncDao().pending())
+        assertEquals("ACTIVE",assertNotNull(app.account.assistantCohort(app.sync.device)).state)
+        // Actual lifecycle independently reports both standalone and linked capability with clean cursor.
+        assertEquals(AssistantWorkerLifecycle.State.IDLE,app.assistantWorker.runOnce())
+        assertEquals(0,app.database.syncDao().pending())
+        val repo=CompetitionRepository(app.database,System::currentTimeMillis)
+        val row=repo.rows.first().single{it.competition.name=="Fixture linked online meet"}
+        assertNull(row.participants.single{it.clientId==resultFixtureClient()}.starts.single().resultId)
+        assertTrue(app.clients.results.results(resultFixtureClient()).first().isEmpty())
+    }
+
+    /** Verify ordinary card/competition flows and local CAS shadows, not a local fake worker result. */
+    private suspend fun verifyLinkedResult(expectedResultId:String?=null,expectedStartId:String?=null,expectedResultSeq:Long?=null,expectedStartSeq:Long?=null){
+        val client=resultFixtureClient()
+        val result=app.clients.results.results(client).first().single()
+        if(expectedResultId!=null)assertEquals(expectedResultId,result.id)
+        assertEquals(LocalDate(2025,9,10),result.date)
+        assertEquals(SwimStyle.BACKSTROKE,result.event.style)
+        assertEquals(50,result.event.distanceM);assertEquals(25,result.event.poolM)
+        assertEquals(3721,result.timeCs);assertEquals(ResultKind.COMPETITION,result.kind)
+        assertEquals("Fixture linked online meet",result.eventName)
+        val rawResult=assertNotNull(app.database.trainingDao().result(result.id))
+        assertEquals(client,rawResult.clientId);assertNull(rawResult.note);assertNull(rawResult.sync.deletedAt);assertEquals(1,rawResult.sync.version)
+        val repo=CompetitionRepository(app.database,System::currentTimeMillis)
+        val row=repo.rows.first().single{it.competition.name=="Fixture linked online meet"}
+        assertEquals("Fixture pool",row.competition.place);assertEquals(LocalDate(2025,9,10),row.competition.date)
+        assertEquals(25,row.competition.poolM)
+        assertEquals("fixture-document",row.competition.items.single().id)
+        assertEquals(2,row.participants.size)
+        val participant=row.participants.single{it.clientId==client}
+        assertEquals(setOf("fixture-document"),participant.handedIn)
+        val start=participant.starts.single()
+        if(expectedStartId!=null)assertEquals(expectedStartId,start.id)
+        assertEquals(result.id,start.resultId);assertEquals(3721,start.resultCs);assertEquals(result.event,start.event)
+        assertEquals(4123,start.entryCs);assertEquals(7,start.place)
+        val untouched=row.participants.single{it.clientId!=client}
+        assertTrue(untouched.handedIn.isEmpty())
+        val other=untouched.starts.single()
+        assertEquals(SwimStyle.BREASTSTROKE,other.event.style);assertEquals(6088,other.entryCs);assertNull(other.resultCs);assertNull(other.resultId);assertNull(other.place)
+        assertTrue(app.clients.results.results(untouched.clientId).first().isEmpty())
+        val rawStart=assertNotNull(app.database.competitionDao().start(start.id))
+        assertEquals(2,rawStart.sync.version);assertNull(rawStart.sync.deletedAt)
+        assertEquals(result.id,rawStart.resultId);assertEquals(3721,rawStart.resultCs)
+        assertEquals(4123,rawStart.entryCs);assertEquals(7,rawStart.place)
+        assertEquals(0,app.database.syncDao().pending())
+        suspend fun checkShadow(entity:String,id:String,expected:Long?,fields:Map<String,String>){
+            app.database.useReaderConnection{connection->
+                connection.usePrepared("SELECT seq,canonicalJson FROM sync_cas_shadow WHERE entity=? AND rowId=?"){s->
+                    s.bindText(1,entity);s.bindText(2,id)
+                    assertTrue(s.step(),"authoritative linked shadow")
+                    val seq=s.getLong(0);assertTrue(seq>0)
+                    if(expected!=null)assertEquals(expected,seq)
+                    val canonical=Json.parseToJsonElement(s.getText(1)).jsonObject
+                    assertEquals(id,canonical["id"]?.jsonPrimitive?.content)
+                    fields.forEach{(field,value)->assertEquals(value,canonical[field]?.jsonPrimitive?.content)}
+                    assertFalse(s.step())
+                }
+            }
+        }
+        checkShadow("result",result.id,expectedResultSeq,mapOf("clientId" to client,"timeCs" to "3721"))
+        checkShadow("competition_start",start.id,expectedStartSeq,mapOf("resultId" to result.id,"resultCs" to "3721","entryCs" to "4123","place" to "7"))
+    }
+
+    @Test fun runLinkedResult():Unit=runBlocking{
+        fixture();app.account.refresh()
+        assertEquals(AssistantWorkerLifecycle.State.ACKNOWLEDGED,app.assistantWorker.runOnce())
+        verifyLinkedResult()
+    }
+    @Test fun pullLinkedResult():Unit=runBlocking{
+        fixture();app.account.refresh();assertTrue(app.sync.sync())
+        verifyLinkedResult(argument("result_id"),argument("start_id"),argument("result_seq").toLong(),argument("start_seq").toLong())
+    }
+    @Test fun verifyLinkedResultAfterRestart():Unit=runBlocking{
+        fixture()
+        verifyLinkedResult(argument("result_id"),argument("start_id"),argument("result_seq").toLong(),argument("start_seq").toLong())
+        if(argument("selected")=="yes"){
+            app.account.refresh()
+            assertEquals(AssistantWorkerLifecycle.State.IDLE,app.assistantWorker.runOnce())
+            verifyLinkedResult(argument("result_id"),argument("start_id"),argument("result_seq").toLong(),argument("start_seq").toLong())
+        }
     }
 
     private fun argument(key:String)=assertNotNull(InstrumentationRegistry.getArguments().getString(key))

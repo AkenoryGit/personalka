@@ -21,6 +21,15 @@ import com.akenory.personalka.domain.reference.ReferenceRules
 import com.akenory.personalka.domain.result.SwimEvent
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.HttpHeaders
+import io.ktor.http.headersOf
+import com.akenory.personalka.data.account.MemoryTokens
+import com.akenory.personalka.data.prefs.MemoryPrefs
+import com.akenory.personalka.domain.sync.SyncRules
+import com.akenory.personalka.domain.sync.SyncProblem
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
@@ -83,6 +92,7 @@ class ProtectedLinkedCompetitionResultLedgerTest{
             assertNull(ledger().create(r,bases.dropLast(1)));assertEquals(0,db.syncDao().pending())
             val intent=assertNotNull(ledger().create(r,bases))
             assertEquals(2,db.syncDao().pending());assertTrue(db.syncDao().nextUnreserved(50).isEmpty())
+            assertTrue(ordinary.linkedOrdinaryPendingSafe())
             assertEquals(r.resultId,db.competitionDao().start(r.startId)?.resultId)
             val actual=canonical(intent)
             val stamps=stamps()
@@ -106,8 +116,17 @@ class ProtectedLinkedCompetitionResultLedgerTest{
             assertFalse(ordinary.primeProtectedLinkedResults(r.epoch,current.dropLast(1)))
             // Ordinary card/start correction of linked result is NOT standalone result CAS.
             now+=1000
-            clients.competitions.saveStart(r.entryId,r.startId,r.event.style,r.event.distanceM,9900,r.timeCs+10,3)
+            assertFailsWith<ProtectedLinkedEditConflict>{
+                clients.competitions.saveStart(r.entryId,r.startId,r.event.style,r.event.distanceM,9900,r.timeCs+10,3)
+            }
+            assertEquals(0,db.syncDao().pending())
+            // Synthetic historical old-app pending edit already on disk: new protection must preserve, not erase it.
+            val oldStart=assertNotNull(db.competitionDao().start(r.startId))
+            val oldResult=assertNotNull(db.trainingDao().result(r.resultId))
+            db.competitionDao().upsertStart(oldStart.copy(resultCs=r.timeCs+10,sync=oldStart.sync.touched(now)))
+            db.trainingDao().upsertResult(oldResult.copy(timeCs=r.timeCs+10,sync=oldResult.sync.touched(now)))
             assertEquals(2,db.syncDao().pending());assertTrue(db.syncDao().nextUnreserved(50).isEmpty())
+            assertFalse(ordinary.linkedOrdinaryPendingSafe())
             ordinary.flush("fixture_token","fixture_device")
             assertEquals(2,ordinary.conflictCount());assertEquals(2,db.syncDao().pending())
             assertEquals(r.timeCs+10,db.trainingDao().result(r.resultId)?.timeCs)
@@ -121,7 +140,11 @@ class ProtectedLinkedCompetitionResultLedgerTest{
         try{
             val intent=assertNotNull(ledger().create(r,bases));val canonical=canonical(intent)
             now+=100
-            clients.results.save(ResultDraft(r.clientId,r.date,r.event,r.timeCs+20,ResultKind.COMPETITION,r.eventName),r.resultId)
+            assertFailsWith<ProtectedLinkedEditConflict>{
+                clients.results.save(ResultDraft(r.clientId,r.date,r.event,r.timeCs+20,ResultKind.COMPETITION,r.eventName),r.resultId)
+            }
+            val old=assertNotNull(db.trainingDao().result(r.resultId))
+            db.trainingDao().upsertResult(old.copy(timeCs=r.timeCs+20,sync=old.sync.touched(now)))
             assertNull(ledger().acknowledge(r,intent,stamps(),canonical,digest(canonical)))
             assertEquals(r.timeCs+20,db.trainingDao().result(r.resultId)?.timeCs)
             assertEquals(r.timeCs,db.competitionDao().start(r.startId)?.resultCs)
@@ -139,7 +162,16 @@ class ProtectedLinkedCompetitionResultLedgerTest{
             assertNotNull(ledger().acknowledge(r,intent,stamps(),canonical,digest(canonical)))
             val parentBase=bases.single{it.ref.entity=="competition"}.row
             now+=1000
-            clients.competitions.update(r.competitionId,CompetitionDraft("Edited synthetic race",r.date,r.event.poolM))
+            assertFailsWith<ProtectedLinkedEditConflict>{
+                clients.competitions.update(r.competitionId,CompetitionDraft("Edited synthetic race",r.date,r.event.poolM))
+            }
+            assertEquals(0,db.syncDao().pending())
+            // Synthetic already-pending legacy compound edit, not a bypass in an ordinary repository.
+            val parent=assertNotNull(db.competitionDao().competition(r.competitionId))
+            val result=assertNotNull(db.trainingDao().result(r.resultId))
+            db.competitionDao().upsertCompetition(parent.copy(name="Edited synthetic race",sync=parent.sync.touched(now)))
+            db.trainingDao().upsertResult(result.copy(eventName="Edited synthetic race",sync=result.sync.touched(now)))
+            assertFalse(ordinary.linkedOrdinaryPendingSafe())
             // Server protected_conflict on dependency's ordinary push: retain local pending, no fake base.
             db.useWriterConnection{conn->conn.immediateTransaction{
                 val change=buildJsonObject{put("entity","competition");put("id",r.competitionId);put("seq",8);put("data",parentBase)}
@@ -171,5 +203,85 @@ class ProtectedLinkedCompetitionResultLedgerTest{
             assertTrue(ordinary.matchesProtectedLinkedResultStamp(r.epoch,13,2,"13|competition_start:${r.startId}:12|result:$linked:13"))
             assertEquals(0,db.syncDao().pending())
         }finally{http.close();db.close()}
+    }
+
+    @Test fun ordinaryStructuralGuardBlocksWholeDomainBeforeMutationButBenignOtherOperationsWork():Unit=runBlocking{
+        setup()
+        try{
+            val intent=assertNotNull(ledger().create(r,bases));val canonical=canonical(intent)
+            assertNotNull(ledger().acknowledge(r,intent,stamps(),canonical,digest(canonical)))
+            val other=clients.create(ClientDraft("Другой","Тест"));clean();now+=1000
+            val start=assertNotNull(db.competitionDao().start(r.startId))
+            val result=assertNotNull(db.trainingDao().result(r.resultId))
+            val competition=assertNotNull(db.competitionDao().competition(r.competitionId))
+            val entry=assertNotNull(db.competitionDao().entry(r.entryId))
+            val client=assertNotNull(db.clientDao().client(r.clientId))
+            val otherClient=assertNotNull(db.clientDao().client(other))
+            assertFailsWith<ProtectedLinkedEditConflict>{clients.competitions.update(r.competitionId,CompetitionDraft("Different synthetic title",r.date,r.event.poolM))}
+            assertFailsWith<ProtectedLinkedEditConflict>{clients.competitions.delete(r.competitionId)}
+            assertFailsWith<ProtectedLinkedEditConflict>{clients.competitions.remove(r.entryId)}
+            assertFailsWith<ProtectedLinkedEditConflict>{clients.competitions.deleteStart(r.startId)}
+            assertFailsWith<ProtectedLinkedEditConflict>{clients.competitions.saveStart(r.entryId,r.startId,r.event.style,r.event.distanceM,9900,r.timeCs+1,3)}
+            assertFailsWith<ProtectedLinkedEditConflict>{clients.competitions.saveStart(r.entryId,null,r.event.style,r.event.distanceM,null,r.timeCs+2,null)}
+            assertFailsWith<ProtectedLinkedEditConflict>{clients.results.save(ResultDraft(r.clientId,r.date,r.event,r.timeCs+1,ResultKind.COMPETITION,r.eventName),r.resultId)}
+            assertFailsWith<ProtectedLinkedEditConflict>{clients.results.delete(r.resultId)}
+            assertFailsWith<ProtectedLinkedEditConflict>{clients.erase(r.clientId)}
+            assertFailsWith<ProtectedLinkedEditConflict>{clients.merge(r.clientId,other)}
+            assertFailsWith<ProtectedLinkedEditConflict>{clients.merge(other,r.clientId)}
+            assertEquals(start,db.competitionDao().start(r.startId));assertEquals(result,db.trainingDao().result(r.resultId))
+            assertEquals(competition,db.competitionDao().competition(r.competitionId));assertEquals(entry,db.competitionDao().entry(r.entryId))
+            assertEquals(client,db.clientDao().client(r.clientId));assertEquals(otherClient,db.clientDao().client(other))
+            assertEquals(0,db.syncDao().pending())
+            assertEquals(1,db.competitionDao().startRowsOf(r.entryId).size)
+            // Benign venue update and unrelated client deletion are ordinary, not blanket owner lock.
+            clients.competitions.update(r.competitionId,CompetitionDraft(r.eventName,r.date,r.event.poolM,"Synthetic venue"))
+            assertEquals("Synthetic venue",db.competitionDao().competition(r.competitionId)?.place)
+            assertEquals(result,db.trainingDao().result(r.resultId))
+            clients.erase(other)
+            assertNull(db.clientDao().client(other))
+            assertNotNull(db.clientDao().client(r.clientId))
+        }finally{db.close()}
+    }
+
+    @Test fun wholePushUpgradeRefusalRetainsUntouchedOrdinaryPendingAndExactSecureHeader():Unit=runBlocking{
+        setup()
+        var admitted=false
+        var pulls=0
+        val safeClient=clients.create(ClientDraft("Новый","Тест"))
+        val before=db.syncDao().next(20)
+        assertEquals(1,before.size)
+        val secure=HttpClient(MockEngine { request ->
+            assertTrue(request.url.toString().endsWith("/api/v1/sync/push"))
+            assertEquals("protected_linked_ordinary_v1",request.headers["X-Personalka-Linked-Ordinary-Capability"])
+            assertEquals("fixture_installation",request.headers["X-Personalka-Installation"])
+            assertEquals("fixture_secret",request.headers["X-Personalka-Installation-Secret"])
+            val headers=headersOf(HttpHeaders.ContentType,"application/json")
+            if(!admitted)respond("""{"code":"linked_upgrade_required","message":"Synthetic recovery required"}""",HttpStatusCode.Conflict,headers)
+            else respond("""{"results":[{"status":"accepted"}]}""",HttpStatusCode.OK,headers)
+        })
+        val normal=HttpClient(MockEngine { request ->
+            assertTrue(request.url.toString().contains("/api/v1/sync/pull"))
+            assertNull(request.headers["X-Personalka-Installation-Secret"])
+            pulls++
+            respond("""{"changes":[],"last_seq":0,"has_more":false,"purged_seq":0}""",HttpStatusCode.OK,headersOf(HttpHeaders.ContentType,"application/json"))
+        })
+        try{
+            val ordinary=ordinary(secure)
+            val prefs=MemoryPrefs().apply{
+                putBoolean(SyncRepository.CONNECTED,true);putString(SyncRepository.OWNER,"fixture@example.invalid")
+                putString(SyncRepository.SINCE,"0");putString(SyncRepository.SCHEMA,SyncRules.SCHEMA_VERSION.toString())
+            }
+            val sync=SyncRepository(db,SyncApi(normal){"https://fixture.invalid"},MemoryTokens("fixture_token"),prefs,
+                owner={"fixture@example.invalid"},protectedOrdinary=ordinary){now}
+            assertFalse(sync.sync())
+            assertEquals(SyncProblem.UPDATE_REQUIRED,sync.state.value.problem)
+            assertTrue(sync.state.value.error.orEmpty().contains("LINKED_UPGRADE_REQUIRED"))
+            assertEquals(before,db.syncDao().next(20));assertEquals(0,ordinary.conflictCount());assertEquals(0,pulls)
+            // Model explicit server admission of same bound updated device; no local queue rewrite/re-admission hack.
+            admitted=true
+            assertTrue(sync.sync())
+            assertEquals(0,db.syncDao().pending());assertEquals(1,pulls)
+            assertNotNull(db.clientDao().client(safeClient))
+        }finally{normal.close();secure.close();db.close()}
     }
 }

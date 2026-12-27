@@ -243,6 +243,68 @@ class OwnerProtectedOrdinaryLedgerProof(
         put("entity",i.pending.ref.entity);put("id",i.pending.ref.id);put("version",requireNotNull(i.snapshot.n("version")))
         put("updated_at",requireNotNull(i.snapshot.n("updatedAt")));put("deleted_at",i.snapshot["deletedAt"]?:JsonNull);put("data",if(i.snapshot["__hardDelete"]==JsonPrimitive(true))JsonObject(emptyMap())else i.snapshot)
     }
+    /** Existing persisted legacy/downgrade structural pending is not silently uploaded as a partial cascade.
+     * Exact linked command intent may remain pending; benign parent metadata is unaffected.
+     * Unknown old-returning-device recovery still requires explicit server admission/reconciliation. */
+    internal suspend fun linkedOrdinaryPendingSafe():Boolean=db.useWriterConnection{connection->connection.immediateTransaction{
+        if(mode()==null)return@immediateTransaction true
+        val starts=usePrepared("SELECT rowId,canonicalJson FROM sync_cas_shadow WHERE entity='competition_start' LIMIT 20001"){s->
+            buildList{while(s.step())add(DiaryRowRef("competition_start",s.getText(0)) to parse(s.getText(1)))}}
+        if(starts.size>20000)return@immediateTransaction false
+        if(starts.isEmpty())return@immediateTransaction true
+        // A protected keep-client changed together with a deleted client can be an old merge. Refuse all pending
+        // rather than applying the unrelated-looking half. Current guarded repo never generates this merge.
+        val clientOutbox=usePrepared("SELECT rowId FROM sync_outbox WHERE entity='client'"){s->buildList{while(s.step())add(s.getText(0))}}
+        val anyDeletedClient=clientOutbox.any{id->
+            val row=SyncOutbox.read(this,"client",id)
+            row==null||row["deletedAt"]!=JsonNull
+        }
+        for((ref,canonicalStart) in starts){
+            val p=pending(ref)
+            val linkedStart=if(p?.state=="LINKED_PREPARED")p.request?:return@immediateTransaction false else canonicalStart
+            val resultId=linkedStart.text("resultId")?:return@immediateTransaction false
+            val resultRef=DiaryRowRef("result",resultId)
+            val resultPending=pending(resultRef)
+            val startQueued=SyncOutbox.pending(this,ref.entity,ref.id)
+            val resultQueued=SyncOutbox.pending(this,resultRef.entity,resultRef.id)
+            if(startQueued||resultQueued||p!=null||resultPending!=null){
+                // Only exact immutable in-flight pair is eligible to remain while ordinary sync runs.
+                if(!startQueued||!resultQueued||p?.state!="LINKED_PREPARED"||resultPending?.state!="LINKED_PREPARED"||
+                    p.op==null||p.op!=resultPending.op||p.request!=SyncOutbox.read(this,ref.entity,ref.id)||
+                    resultPending.request!=SyncOutbox.read(this,resultRef.entity,resultRef.id))return@immediateTransaction false
+            }
+            val resultRow=if(resultPending?.state=="LINKED_PREPARED")resultPending.request else shadow(resultRef)?.row
+            val competitionId=linkedStart.text("competitionId")?:return@immediateTransaction false
+            val entryId=linkedStart.text("entryId")?:return@immediateTransaction false
+            val clientId=linkedStart.text("clientId")?:return@immediateTransaction false
+            val cmpRef=DiaryRowRef("competition",competitionId)
+            if(SyncOutbox.pending(this,cmpRef.entity,cmpRef.id)||pending(cmpRef)!=null){
+                val local=SyncOutbox.read(this,cmpRef.entity,cmpRef.id)?:return@immediateTransaction false
+                val result=resultRow?:return@immediateTransaction false
+                if(pending(cmpRef)!=null||local["deletedAt"]!=JsonNull||local.text("name")!=result.text("eventName")||
+                    local.text("date")!=result.text("date")||local.n("poolM")!=result.n("poolM"))return@immediateTransaction false
+            }
+            val entryRef=DiaryRowRef("competition_entry",entryId)
+            if(SyncOutbox.pending(this,entryRef.entity,entryRef.id)||pending(entryRef)!=null){
+                val local=SyncOutbox.read(this,entryRef.entity,entryRef.id)?:return@immediateTransaction false
+                if(pending(entryRef)!=null||local["deletedAt"]!=JsonNull||local.text("competitionId")!=competitionId||local.text("clientId")!=clientId)
+                    return@immediateTransaction false
+            }
+            if(clientId in clientOutbox){
+                val local=SyncOutbox.read(this,"client",clientId)?:return@immediateTransaction false
+                if(local["deletedAt"]!=JsonNull||anyDeletedClient)return@immediateTransaction false
+            }
+        }
+        true
+    }}
+
+    /** New linked-safe active multi owner ordinary upload: exact same bound HTTPS installation credential. */
+    internal suspend fun pushOrdinary(token:String,device:String,changes:List<JsonObject>):JsonObject{
+        val origin=assistantOrigin(url())?:error("protected ordinary origin unavailable")
+        val key=credential(token,origin)?:error("protected ordinary installation unavailable")
+        return api.pushLinked(token,SyncRules.SCHEMA_VERSION,device,changes,origin,key,secure)
+    }
+
     private suspend fun cas(token:String,device:String,i:Intent):JsonObject{
         val origin=assistantOrigin(url())?:error("protected ordinary origin unavailable")
         val key=credential(token,origin)?:error("protected ordinary installation unavailable")
@@ -252,7 +314,8 @@ class OwnerProtectedOrdinaryLedgerProof(
             put("base_seq",requireNotNull(i.pending.seq));put("version",requireNotNull(i.snapshot.n("version")));put("updated_at",requireNotNull(i.snapshot.n("updatedAt")));put("data",i.snapshot)
         }
         return serverCall{secure.post(origin+"/api/v1/sync/protected-cas-proof/write"){
-            bearerAuth(token);header("X-Personalka-Installation",key.installation);header("X-Personalka-Installation-Secret",key.secret)
+            bearerAuth(token);header("X-Personalka-Linked-Ordinary-Capability","protected_linked_ordinary_v1")
+            header("X-Personalka-Installation",key.installation);header("X-Personalka-Installation-Secret",key.secret)
             setBody(TextContent(body.toString(),ContentType.Application.Json))
         }}
     }
@@ -283,7 +346,8 @@ class OwnerProtectedOrdinaryLedgerProof(
                 put("operation_id",a.op);put("entity",a.ref.entity);put("id",a.ref.id);put("seq",a.seq);put("version",a.version);put("updated_at",a.updated)
             }
             val result=try{serverCall{secure.post(origin+"/api/v1/sync/protected-cas-proof/ack"){
-                bearerAuth(token);header("X-Personalka-Installation",key.installation);header("X-Personalka-Installation-Secret",key.secret)
+                bearerAuth(token);header("X-Personalka-Linked-Ordinary-Capability","protected_linked_ordinary_v1")
+            header("X-Personalka-Installation",key.installation);header("X-Personalka-Installation-Secret",key.secret)
                 setBody(TextContent(body.toString(),ContentType.Application.Json))
             }}}catch(e:CancellationException){throw e}catch(_:Exception){return}
             if(result.keys!=setOf("status","operation_id","seq")||result.text("status")!="acknowledged"||result.text("operation_id")!=a.op||result.n("seq")!=a.seq)return
@@ -323,7 +387,7 @@ class OwnerProtectedOrdinaryLedgerProof(
                         }
                         return@repeat
                     }
-                    val result=(api.push(token,SyncRules.SCHEMA_VERSION,device,listOf(change(i)))["results"]as? JsonArray)?.singleOrNull()as? JsonObject
+                    val result=(pushOrdinary(token,device,listOf(change(i)))["results"]as? JsonArray)?.singleOrNull()as? JsonObject
                         ?:error("ordinary protected response unavailable")
                     if(result.text("entity")!=i.pending.ref.entity||result.text("id")!=i.pending.ref.id||result.n("version")!=i.snapshot.n("version"))error("ordinary protected response mismatch")
                     when(result.text("status")){
