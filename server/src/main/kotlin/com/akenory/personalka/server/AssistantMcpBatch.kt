@@ -190,21 +190,23 @@ internal class McpBatches(
         }
     }
 
-    class Review(val connection:String,val revision:Long,val data:JsonObject,val move:Boolean,val outcomes:List<String>)
+    class Review(val connection:String,val revision:Long,val data:JsonObject,val move:Boolean,val label:String,val outcomes:List<String>)
     fun review(c:Connection,id:String,state:String="PREVIEW"):Review? {
         val p=a.policy(c)?.takeIf{it.linkedResult} ?: return null
         c.syncLock()
         expire(c)
-        val (user,data)=c.queryOne("""SELECT b.connection_id,b.key_id,b.nonce,b.cipher FROM assistant_mcp_batch b
+        val (user,data,label)=c.queryOne("""SELECT b.connection_id,b.key_id,b.nonce,b.cipher,x.client_id,x.redirect_uri FROM assistant_mcp_batch b
             JOIN assistant_mcp_connection x ON x.id=b.connection_id AND x.coach_id=b.coach_id
             WHERE b.id=? AND b.coach_id=? AND b.state=? AND x.grant_revision=? AND x.scope='work'
-            AND x.revoked_ms IS NULL AND x.client_id=? AND x.redirect_uri=? AND x.audience=? AND x.created_ms>?""",
-            id,owner,state,p.revision,a.config.client,a.config.redirect,a.resource,now()-30L*86_400_000){rs->
+            AND x.revoked_ms IS NULL AND x.audience=? AND x.created_ms>?""",
+            id,owner,state,p.revision,a.resource,now()-30L*86_400_000){rs->
+            val client=a.resolve(c,rs.getString(5)) ?: return@queryOne null
+            if(rs.getString(6) !in client.redirects) return@queryOne null
             val user=rs.getString(1)
             val plain=stage.keys.open(aad(id,user),rs.getString(2),rs.getBytes(3),rs.getBytes(4))
-            user to try { Json.parseToJsonElement(plain.decodeToString()).jsonObject } finally { plain.fill(0) }
+            Triple(user,try { Json.parseToJsonElement(plain.decodeToString()).jsonObject } finally { plain.fill(0) },client.name)
         } ?: return null
-        return Review(user,p.revision,data,p.move,c.query("SELECT outcome FROM assistant_mcp_row WHERE batch_id=? ORDER BY line",id){it.getString(1)})
+        return Review(user,p.revision,data,p.move,label,c.query("SELECT outcome FROM assistant_mcp_row WHERE batch_id=? ORDER BY line",id){it.getString(1)})
     }
 
     /** Only a separate owner POST may defer a sealed result proposal. No device intent or lock yet. */

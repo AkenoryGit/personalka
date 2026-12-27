@@ -164,7 +164,7 @@ private class McpTools(private val a:McpAccess,private val batches:McpBatches) {
     }
 }
 
-private fun boundedNesting(text:String):Boolean {
+internal fun boundedNesting(text:String):Boolean {
     var level=0
     var quoted=false
     var escape=false

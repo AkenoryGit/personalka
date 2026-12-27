@@ -19,7 +19,7 @@ class ProtectedGuardMigrationProofTest{
                 VALUES (?,true,true,true,22)""",owner)
         }
         Database.connect(config).use{db->
-            assertEquals("31",db.schemaVersion)
+            assertEquals("32",db.schemaVersion)
             db.tx{c->
                 assertEquals(true,c.queryOne("""SELECT enabled AND schedule_read AND result_linked_create AND revision=22
                     FROM assistant_grant WHERE coach_id=?""",owner){it.getBoolean(1)})
@@ -48,7 +48,7 @@ class ProtectedGuardMigrationProofTest{
             assertNotNull(c.queryOne("SELECT md5(string_agg(to_jsonb(sync_row)::text,',' ORDER BY owner,entity,id)) FROM sync_row"){it.getString(1)})
         }
         Database.connect(config).use{db->
-            assertEquals("31",db.schemaVersion)
+            assertEquals("32",db.schemaVersion)
             db.tx{c->
                 assertEquals(before,c.queryOne("SELECT md5(string_agg(to_jsonb(sync_row)::text,',' ORDER BY owner,entity,id)) FROM sync_row"){it.getString(1)})
                 assertEquals(2,c.queryOne("SELECT count(*) FROM coach_feature WHERE feature='server_copy'"){it.getInt(1)})
@@ -74,7 +74,7 @@ class ProtectedGuardMigrationProofTest{
             c.update("INSERT INTO owner_sync_reserved_row(coach_id,epoch,entity,row_id,command_id) VALUES (?,'old-epoch','training','old-training','old-command')",owner)
         }
         Database.connect(config).use{db->
-            assertEquals("31",db.schemaVersion)
+            assertEquals("32",db.schemaVersion)
             db.tx{c->
                 assertEquals(12L,c.queryOne("SELECT initial_seq FROM owner_protected_row_proof WHERE coach_id=? AND row_id='old-training'",owner){it.getLong(1)})
                 assertEquals("old-command",c.queryOne("SELECT command_id FROM owner_sync_reserved_row WHERE coach_id=? AND row_id='old-training'",owner){it.getString(1)})
@@ -97,7 +97,7 @@ class ProtectedGuardMigrationProofTest{
             c.update("INSERT INTO owner_sync_reserved_row(coach_id,epoch,entity,row_id,command_id) VALUES (?,'old-result-epoch','result','old-result','old-command')",owner)
         }
         Database.connect(config).use{db->
-            assertEquals("31",db.schemaVersion)
+            assertEquals("32",db.schemaVersion)
             db.tx{c->
                 assertEquals(12L,c.queryOne("SELECT committed_seq FROM owner_result_reservation_proof WHERE coach_id=? AND row_id='old-result'",owner){it.getLong(1)})
                 assertEquals(12L,c.queryOne("SELECT initial_seq FROM owner_protected_row_proof WHERE coach_id=? AND row_id='old-result'",owner){it.getLong(1)})

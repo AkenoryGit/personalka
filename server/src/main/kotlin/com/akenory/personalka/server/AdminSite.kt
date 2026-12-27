@@ -116,7 +116,7 @@ class AdminSessions(private val accounts: Accounts, private val random: SecureRa
  * Администратор — только почта из `TRENER_ADMIN_EMAIL` (отметка в базе её не заменит). Пароль и код считаются
  * попытками входа (5 в минуту на почту и на IP), у кода — 5 попыток. Каждый вход и действие пишутся в журнал.
  */
-fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: ServerState, cabinets: Cabinets, assistant: AssistantAccess? = null, assistantEnrollment: AssistantEnrollmentRequestProof?=null,writeRuntime:AssistantWriteRuntime?=null) {
+fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: ServerState, cabinets: Cabinets, assistant: AssistantAccess? = null, assistantEnrollment: AssistantEnrollmentRequestProof?=null,writeRuntime:AssistantWriteRuntime?=null, mcpAvailable:Boolean=false) {
     val accounts = auth.accounts
     val codes = auth.codes
     val sessions = AdminSessions(accounts)
@@ -139,7 +139,7 @@ fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: Se
             writeRuntime?.takeIf{it.owner==session.coach.id&&summary.coach.id==session.coach.id&&assistantGrants?.ownerId==it.owner}?.scopesAvailable==true,
             writeRuntime?.takeIf{it.owner==session.coach.id&&summary.coach.id==session.coach.id&&assistantGrants?.ownerId==it.owner}?.ready(c,accounts)==true,
             writeRuntime?.takeIf{it.owner==session.coach.id&&summary.coach.id==session.coach.id&&assistantGrants?.ownerId==it.owner}?.resultScopeAvailable==true,
-            writeRuntime?.takeIf{it.owner==session.coach.id&&summary.coach.id==session.coach.id&&assistantGrants?.ownerId==it.owner}?.linkedResultScopeAvailable==true)
+            writeRuntime?.takeIf{it.owner==session.coach.id&&summary.coach.id==session.coach.id&&assistantGrants?.ownerId==it.owner}?.linkedResultScopeAvailable==true, mcpAvailable && session.coach.id==assistantGrants?.ownerId && session.coach.id==summary.coach.id)
 
     get(AdminHtml.CSS_PATH) {
         val css = ADMIN_CSS ?: return@get call.respondText("", ContentType.Text.CSS, HttpStatusCode.NotFound)
@@ -156,7 +156,7 @@ fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: Se
             val usage = cabinets.visits(c, null).mapValues { (_, list) -> CabinetVisitRules.usage(list, today) }
             AdminPage(
                 session, coaches, sessions.recent(c), coaches.associate { it.coach.id to accounts.grants(c, it.coach) }, accounts.defaults(c), server.read(),
-                usage,
+                usage, mcpAvailable && session.coach.id==assistantGrants?.ownerId,
             )
         }
         if (page == null) call.adminHtml { AdminHtml.login(this, null) } else call.adminHtml { AdminHtml.coaches(this, page, ClubTime.now(System.currentTimeMillis())) }
@@ -453,6 +453,7 @@ data class AdminPage(
     val server: ServerStatus,
     /** Кабинеты каждого тренера — только числа (шаг 5.35); нет ссылок — тренера нет в словаре. */
     val usage: Map<String, CabinetUsage> = emptyMap(),
+    val mcpAvailable:Boolean=false,
 )
 
 /** Страница тренера: его возможности и кабинеты клиентов; [error] — что не так с формой. */
@@ -467,6 +468,7 @@ data class AdminCoachPage(
     val assistantBindingRoster:AssistantInstallationBindingProof.Roster?=null,
     val assistantCohort:OwnerProtectedCohortProof.Status?=null,
     val assistantWriteScopesAvailable:Boolean=false,val assistantWriteReady:Boolean=false,val assistantResultScopeAvailable:Boolean=false,val assistantLinkedResultScopeAvailable:Boolean=false,
+    val mcpAvailable:Boolean=false,
 )
 
 /**

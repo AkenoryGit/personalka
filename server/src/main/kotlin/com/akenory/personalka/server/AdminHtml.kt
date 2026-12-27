@@ -27,6 +27,8 @@ import kotlinx.html.h3
 import kotlinx.html.head
 import kotlinx.html.header
 import kotlinx.html.id
+import kotlinx.html.details
+import kotlinx.html.summary
 import kotlinx.html.input
 import kotlinx.html.label
 import kotlinx.html.lang
@@ -96,6 +98,7 @@ object AdminHtml {
                 button(type = ButtonType.submit, classes = "btn sec adm-small") { +AdminFormat.SIGN_OUT }
             }
         }
+        if(page.mcpAvailable) p { a(href=MCP_ADMIN,classes="btn"){+"AI-помощники"} }
         p(if (AdminFormat.serverAlarm(page.server, now)) "adm-srv msg" else "adm-srv mut num") { +AdminFormat.server(page.server, now) }
         section("sec") {
             p("mut") { +ClubFormat.PRIVATE }
@@ -196,9 +199,21 @@ object AdminHtml {
             button(type = ButtonType.submit, classes = "btn") { +AdminFormat.SAVE }
             p("mut") { +AdminFormat.APPLIES }
         }
-        page.assistantGrant?.let { assistantGrant(page, it) }
-        page.assistantEnrollmentRequests?.let{ assistantEnrollment(page,it) }
-        page.assistantCohort?.let{assistantCohort(page,it)}
+        fun FlowContent.permissions() {
+            page.assistantGrant?.let { assistantGrant(page, it) }
+            page.assistantEnrollmentRequests?.let{ assistantEnrollment(page,it) }
+            page.assistantCohort?.let{assistantCohort(page,it)}
+        }
+        if(page.mcpAvailable) {
+            section("sec") {
+                a(href=MCP_ADMIN,classes="btn"){+"AI-помощники"}
+                details {
+                    id="assistant-options"
+                    summary { +"Дополнительно · права, устройства и прежний вход" }
+                    permissions()
+                }
+            }
+        } else permissions()
         cabinets(page.cabinets)
     }
 
@@ -290,7 +305,7 @@ object AdminHtml {
                 input(InputType.checkBox, name = "schedule_read") { checked = grant.scheduleRead }
                 +"Чтение расписания"
             }
-            p("mut") { +"Для чтения нужны оба переключателя. Изменение прав отзывает прежний браузер. Подтверждение почтой действует до 30 дней." }
+            p("mut") { +"Для чтения нужны оба переключателя. Изменение прав потребует заново подключить браузер и AI-помощников. Подтверждение почтой действует до 30 дней." }
             button(type = ButtonType.submit, classes = "btn") { +"Сохранить доступ" }
         }
         form(action = endpoint, method = FormMethod.post, classes = "frm cf") {

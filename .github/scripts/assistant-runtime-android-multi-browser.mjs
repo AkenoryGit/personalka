@@ -26,6 +26,8 @@ try{
 
  if(["assert-no-write","grant","revoke-write"].includes(phase)){
    assert.equal((await page.goto(origin+ownerPath)).status(),200);
+   const more=page.locator("#assistant-options:not([open]) > summary");
+   if(await more.count()) await more.click();
    const form=page.locator('form[action="'+ownerPath+'/assistant-write-scopes"]');
    assert.equal(await form.count(),1);
    const move=form.locator('input[name="schedule_move"]'),diary=form.locator('input[name="diary_create"]');
@@ -39,6 +41,8 @@ try{
  const label=({review:"Это мой запрос",approve:"Подтвердить готовность и привязку",prepare:"Подготовить совместную работу",activate:"Подтвердить защищённую работу",pause:"Остановить новые команды"})[phase];
  for(let i=0;i<(["review","approve"].includes(phase)?2:1);i++){
    assert.equal((await page.goto(origin+ownerPath)).status(),200);
+   const more=page.locator("#assistant-options:not([open]) > summary");
+   if(await more.count()) await more.click();
    let button=page.getByRole("button",{name:label,exact:true}).first();
    if(phase==="prepare"){assert.ok(fixture.selectedRequest);button=page.locator('#assistant-protected-cohort form').filter({has:page.locator('input[name="request_id"][value="'+fixture.selectedRequest+'"]')}).getByRole("button",{name:label,exact:true});}
    const [response]=await Promise.all([page.waitForResponse(r=>r.request().method()==="POST"&&r.url().startsWith(origin+ownerPath)),button.click()]);

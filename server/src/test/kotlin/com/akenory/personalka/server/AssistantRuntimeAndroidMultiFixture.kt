@@ -76,7 +76,7 @@ object AssistantRuntimeAndroidMultiFixture{
         val runtime=requireNotNull(runBlocking{AssistantWriteRuntime.prepare(db,auth,access,config,System::currentTimeMillis,flags)})
         check((runtime.result!=null)==resultFixture)
         val engine=embeddedServer(Netty,port=config.port,host=config.host){
-            trener(db,auth=auth,assistant=access,assistantWriteRuntime=runtime)
+            trener(db,auth=auth,assistant=access,assistantWriteRuntime=runtime,mcpClient=if(linkedFixture)McpClientConfig.managed() else null)
         }.start(wait=false)
         try{runBlocking{
             Files.writeString(temp.resolve("assistant-multi-ready"),"ready")

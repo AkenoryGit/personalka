@@ -25,6 +25,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_error(400)
             return
         if not (parsed.path == "/health" or parsed.path == "/assistant"
+                or parsed.path == "/mcp" or parsed.path.startswith(("/mcp/","/.well-known/"))
                 or parsed.path.startswith("/assistant/") or parsed.path.startswith("/api/v1/")
                 or parsed.path in {"/admin", "/admin.css", "/cabinet.css"} or parsed.path.startswith("/admin/")):
             self.send_error(404)

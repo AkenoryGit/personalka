@@ -1,8 +1,10 @@
 name: 'Actual linked competition start result: Chromium and two Android devices'
 on:
   push:
-    branches: ['feature/linked-result-actual-ui-proof', 'feature/assistant-linked-competition-result-create']
+    branches: ['feature/assistant-mcp-batch', 'feature/linked-result-actual-ui-proof', 'feature/assistant-linked-competition-result-create']
     paths:
+      - '.github/scripts/assistant-mcp-android-browser.mjs'
+      - 'server/src/main/kotlin/com/akenory/personalka/server/AssistantMcp*'
       - '.github/workflows/assistant-linked-result-actual-ui.yml'
       - '.github/scripts/assistant-linked-result-android-browser.mjs'
       - '.github/scripts/assistant-result-android-browser.mjs'
@@ -22,7 +24,7 @@ permissions:
   contents: read
 jobs:
   online:
-    if: github.ref == 'refs/heads/feature/linked-result-actual-ui-proof' || github.ref == 'refs/heads/feature/assistant-linked-competition-result-create'
+    if: github.ref == 'refs/heads/feature/assistant-mcp-batch' || github.ref == 'refs/heads/feature/linked-result-actual-ui-proof' || github.ref == 'refs/heads/feature/assistant-linked-competition-result-create'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     services:
@@ -91,7 +93,7 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/runtime-browser" --no-audit --no-fund playwright@1.58.2
           "$RUNNER_TEMP/runtime-browser/node_modules/.bin/playwright" install --with-deps chromium
-          cp .github/scripts/assistant-runtime-android-multi-browser.mjs .github/scripts/assistant-result-android-browser.mjs .github/scripts/assistant-linked-result-android-browser.mjs "$RUNNER_TEMP/runtime-browser/"
+          cp .github/scripts/assistant-mcp-android-browser.mjs .github/scripts/assistant-runtime-android-multi-browser.mjs .github/scripts/assistant-result-android-browser.mjs .github/scripts/assistant-linked-result-android-browser.mjs "$RUNNER_TEMP/runtime-browser/"
           command -v psql || { sudo apt-get update && sudo apt-get install -y postgresql-client; }
       - name: 'Actual linked result: native Android vault, Chromium preview, real worker and paired canonical read-back'
         shell: bash
@@ -117,7 +119,7 @@ jobs:
           sudo -n python3 .github/scripts/assistant-runtime-fixture-proxy.py "$RUNNER_TEMP/assistant-runtime.crt" "$RUNNER_TEMP/assistant-runtime.key" > "$RUNNER_TEMP/runtime-proxy.log" 2>&1 &
           proxy_pid=$!
           for i in {1..20}; do curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health >/dev/null && break; sleep 1; done
-          curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health | grep -qx 'схема 30'
+          curl --noproxy '*' --cacert "$RUNNER_TEMP/assistant-runtime.crt" --fail --silent https://assistant.example.test/health | grep -qx 'схема 32'
           SDK="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           AVD="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
           image="$( timeout 45 "$SDK" --list_installed | awk -F'|' '/system-images;android-.*;google_apis;x86_64/{gsub(/ /,"",$1);print $1;exit}' )"
@@ -200,7 +202,12 @@ jobs:
           untouched_digest(){ psql -Atc "SELECT md5(COALESCE(string_agg(owner||':'||entity||':'||id||':'||seq::text||':'||version::text||':'||updated_at::text||':'||COALESCE(deleted_at::text,'null')||':'||data::text,',' ORDER BY owner,entity,id),'')) FROM sync_row WHERE NOT (owner='$owner' AND (entity='result' OR (entity='competition_start' AND id='$start_id')))"; }
           start_before="$(immutable_start)"; untouched_before="$(untouched_digest)"; before="$(all_digest)"
           rows_before="$(psql -Atc "SELECT count(*) FROM sync_row")"
-          linked_browser create-linked > "$RUNNER_TEMP/runtime-linked-browser.log" 2>&1 &
+          if [[ "$GITHUB_REF_NAME" == feature/assistant-mcp-batch ]]; then
+            create_linked(){ node "$RUNNER_TEMP/runtime-browser/assistant-mcp-android-browser.mjs"; }
+          else
+            create_linked(){ linked_browser create-linked; }
+          fi
+          create_linked > "$RUNNER_TEMP/runtime-linked-browser.log" 2>&1 &
           browser_pid=$!
           until_marker(){
             local marker="$1" found=0

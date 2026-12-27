@@ -56,7 +56,8 @@ fun Application.trener(
         sync(database, auth, sync, syncFenceProof,protectedCasProof?:ProtectedRegistryGuard(sync.now))
         cabinets(database, auth, cabinets, limit)
         admin(database, auth)
-        adminSite(database, auth, limit, server, cabinets, assistant, enrollment,assistantWriteRuntime)
+        adminSite(database, auth, limit, server, cabinets, assistant, enrollment,assistantWriteRuntime,
+            mcpClient!=null && result?.linked!=null && assistant?.mode==AssistantMode.DURABLE_OTP)
         assistant?.let {
             assistantSite(database, auth, it, sync.now,assistantWriteRuntime)
             if (assistantValidation != null && it.mode == AssistantMode.DURABLE_OTP)
@@ -124,7 +125,8 @@ fun main() {
         catch(_:Exception){log.warn("Assistant write profile unavailable; ordinary guard and existing read-only access remain active");null}
     embeddedServer(Netty, port = config.port, host = config.host) {
         trener(database, auth = auth, sync = sync, server = ServerState(serverVersion, java.io.File(config.backupStatus)),
-            assistant = access,assistantWriteRuntime=writeRuntime,mcpClient=McpClientConfig.fromEnv(System.getenv()))
+            assistant = access,assistantWriteRuntime=writeRuntime,mcpClient=if(System.getenv("TRENER_ASSISTANT_MCP")==null && writeRuntime?.linkedResultScopeAvailable==true)
+                McpClientConfig.managed() else McpClientConfig.fromEnv(System.getenv()))
         purgeDaily(database, sync)
     }.start(wait = true)
 }
