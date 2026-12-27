@@ -15,8 +15,9 @@ class SyncTablesTest {
 
     @Test
     fun syncRulesKnowEveryTableAndTheSchemaVersion(): Unit = runBlocking {
-        assertEquals(31, PersonalkaDatabase.VERSION)
-        assertEquals(30, SyncRules.SCHEMA_VERSION, "Только local-only sync ledger; wire 30/29 remains compatible")
+        // 31 и 32 синхронизируемых таблиц не меняли (Migration31To32), поэтому на сервер телефон по-прежнему ходит с версией 30.
+        assertEquals(32, PersonalkaDatabase.VERSION, "Новая версия базы — поднять SyncRules.SCHEMA_VERSION")
+        assertEquals(30, SyncRules.SCHEMA_VERSION)
         val db = inMemoryPersonalkaDatabase()
         try {
             val tables = db.useReaderConnection { connection ->

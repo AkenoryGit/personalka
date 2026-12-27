@@ -27,8 +27,6 @@ import kotlinx.html.h3
 import kotlinx.html.head
 import kotlinx.html.header
 import kotlinx.html.id
-import kotlinx.html.details
-import kotlinx.html.summary
 import kotlinx.html.input
 import kotlinx.html.label
 import kotlinx.html.lang
@@ -98,7 +96,6 @@ object AdminHtml {
                 button(type = ButtonType.submit, classes = "btn sec adm-small") { +AdminFormat.SIGN_OUT }
             }
         }
-        if(page.mcpAvailable) p { a(href=MCP_ADMIN,classes="btn"){+"AI-помощники"} }
         p(if (AdminFormat.serverAlarm(page.server, now)) "adm-srv msg" else "adm-srv mut num") { +AdminFormat.server(page.server, now) }
         section("sec") {
             p("mut") { +ClubFormat.PRIVATE }
@@ -199,97 +196,14 @@ object AdminHtml {
             button(type = ButtonType.submit, classes = "btn") { +AdminFormat.SAVE }
             p("mut") { +AdminFormat.APPLIES }
         }
-        fun FlowContent.permissions() {
-            page.assistantGrant?.let { assistantGrant(page, it) }
-            page.assistantEnrollmentRequests?.let{ assistantEnrollment(page,it) }
-            page.assistantCohort?.let{assistantCohort(page,it)}
-        }
-        if(page.mcpAvailable) {
-            section("sec") {
-                a(href=MCP_ADMIN,classes="btn"){+"AI-помощники"}
-                details {
-                    id="assistant-options"
-                    summary { +"Дополнительно · права, устройства и прежний вход" }
-                    permissions()
-                }
-            }
-        } else permissions()
+        page.assistantGrant?.let { assistantGrant(page, it) }
         cabinets(page.cabinets)
-    }
-
-    private fun FlowContent.assistantEnrollment(page:AdminCoachPage,requests:List<AssistantEnrollmentReview>)=section("sec"){
-        id="assistant-enrollment-review"
-        h2{+"Запросы устройств помощника"}
-        p("mut"){+"Опознание запроса не даёт прав записи и не ограничивает обычную синхронизацию. Перед подключением нужна сверка всех устройств и несинхронизированных изменений."}
-        val roster=page.assistantBindingRoster
-        if(roster!=null)p("mut"){+"Готовность подтверждена: ${roster.ready} из ${roster.active} действующих входов. Если устройство неизвестно или есть несинхронизированные данные, подключение отложено."}
-        if(requests.isEmpty())p("mut"){+"Нет ожидающих запросов."}
-        for(r in requests){
-            p{+r.deviceName;+" · ";+r.requestedAt.club().toString();+" · код ";+r.requestId.take(8)}
-            if(r.reviewedAt!=null)p("mut"){+when(r.bindingState){
-                "reported"->"Устройство сообщило о готовности; запись выключена."
-                "approved"->"Привязка одобрена; завершите на устройстве. Запись выключена."
-                "bound"->"Устройство привязано. Права записи не выданы."
-                "revoked"->"Привязка отозвана. Запись выключена."
-                "recovery_required"->"Требуется восстановление; новую привязку нельзя создать."
-                else->"Запрос опознан. Изменения через помощника выключены."
-            }}
-            else form(action="/admin/coaches/${page.coach.coach.id}/assistant-device-review-proof",method=FormMethod.post,classes="frm"){
-                csrf(page.session.csrf)
-                input(InputType.hidden,name="request_id"){value=r.requestId}
-                button(type=ButtonType.submit,classes="btn"){+"Это мой запрос"}
-            }
-            if(r.bindingState=="reported"&&roster?.snapshot!=null){
-                form(action="/admin/coaches/${page.coach.coach.id}/assistant-device-binding-proof",method=FormMethod.post,classes="frm"){
-                    csrf(page.session.csrf);input(InputType.hidden,name="request_id"){value=r.requestId}
-                    input(InputType.hidden,name="action"){value="approve"};input(InputType.hidden,name="snapshot"){value=requireNotNull(roster.snapshot)}
-                    p("mut"){+"Подтвердите, что проверили все действующие устройства и несинхронизированные изменения. Это только разрешение привязать устройство, не право записи."}
-                    button(type=ButtonType.submit,classes="btn"){+"Подтвердить готовность и привязку"}
-                }
-            }
-            if(r.bindingState=="bound")form(action="/admin/coaches/${page.coach.coach.id}/assistant-device-binding-proof",method=FormMethod.post,classes="frm"){
-                csrf(page.session.csrf);input(InputType.hidden,name="request_id"){value=r.requestId};input(InputType.hidden,name="action"){value="revoke"}
-                button(type=ButtonType.submit,classes="btn"){+"Отозвать привязку устройства"}
-            }
-        }
-    }
-
-    private fun FlowContent.assistantCohort(page:AdminCoachPage,status:OwnerProtectedCohortProof.Status)=section("sec"){
-        id="assistant-protected-cohort"
-        h2{+"Совместная защищённая работа устройств (изолированный тест)"}
-        p("mut"){+"Действующих входов: ${status.active}. Привязано: ${status.bound}. Подготовлено: ${status.ready}. Обычная синхронизация других записей не отключается."}
-        val endpoint="/admin/coaches/${page.coach.coach.id}/assistant-cohort-proof"
-        when(status.state){
-            "OFF"->if(page.assistantBindingRoster?.snapshot!=null&&status.bound==status.active){
-                for(r in page.assistantEnrollmentRequests.orEmpty().filter{it.bindingState=="bound"})
-                    form(action=endpoint,method=FormMethod.post,classes="frm"){
-                        csrf(page.session.csrf);input(InputType.hidden,name="action"){value="prepare"};input(InputType.hidden,name="request_id"){value=r.requestId}
-                        input(InputType.hidden,name="snapshot"){value=requireNotNull(page.assistantBindingRoster?.snapshot)}
-                        p("mut"){+"Выбор исполнителя проверенных команд: ${r.deviceName}, код ${r.requestId.take(8)}. Сначала подготовка всех устройств, без прав записи."}
-                        button(type=ButtonType.submit,classes="btn"){+"Подготовить совместную работу"}
-                    }
-            }
-            "PREPARING"->{
-                p("mut"){+"На каждом устройстве нужно полностью сверить локальную базу. Новые команды ещё запрещены."}
-                status.snapshot?.let{snapshot->form(action=endpoint,method=FormMethod.post,classes="frm"){
-                    csrf(page.session.csrf);input(InputType.hidden,name="action"){value="activate"};input(InputType.hidden,name="snapshot"){value=snapshot}
-                    p("mut"){+"Подтвердите проверку всех действующих устройств. Новые или неизвестные входы будут останавливать только новые команды помощника."}
-                    button(type=ButtonType.submit,classes="btn"){+"Подтвердить защищённую работу"}
-                }}
-            }
-            "ACTIVE"->p("mut"){+"Защищённая работа подготовлена. Отдельные права записи и проверка исполнителя остаются обязательными."}
-            else->p("mut"){+"Новые команды остановлены. Незавершённые изменения и блокировки сохранены для точной сверки."}
-        }
-        if(status.state in setOf("PREPARING","ACTIVE"))form(action=endpoint,method=FormMethod.post,classes="frm"){
-            csrf(page.session.csrf);input(InputType.hidden,name="action"){value="pause"}
-            button(type=ButtonType.submit,classes="btn"){+"Остановить новые команды"}
-        }
     }
 
     private fun FlowContent.assistantGrant(page: AdminCoachPage, grant: AssistantGrantStatus) = section("sec") {
         id = "assistant-grant"
         h2 { +"Доступ ассистента" }
-        p("mut") { +(if(page.assistantWriteScopesAvailable) "Отдельный доступ только к этому аккаунту. Чтение расписания и узкие подтверждаемые операции управляются отдельно. Нет входа в приложение, админку или чужие записи." else "Отдельный доступ только к расписанию этого аккаунта. Не даёт входа в приложение, админку, чужие записи или права записи.") }
+        p("mut") { +"Отдельный доступ только к расписанию этого аккаунта. Не даёт входа в приложение, админку, чужие записи или права записи." }
         if (!grant.eligible) p("mut") { +"Аккаунт или серверная копия сейчас недоступны; чтение запрещено." }
         p("mut") { +(if (grant.expiresAt != null) "Браузер подтверждён до: " + grant.expiresAt.club() else "Нет действующего подтверждённого браузера.") }
         val endpoint = "/admin/coaches/${page.coach.coach.id}/assistant"
@@ -305,7 +219,7 @@ object AdminHtml {
                 input(InputType.checkBox, name = "schedule_read") { checked = grant.scheduleRead }
                 +"Чтение расписания"
             }
-            p("mut") { +"Для чтения нужны оба переключателя. Изменение прав потребует заново подключить браузер и AI-помощников. Подтверждение почтой действует до 30 дней." }
+            p("mut") { +"Для чтения нужны оба переключателя. Изменение прав отзывает прежний браузер. Подтверждение почтой действует до 30 дней." }
             button(type = ButtonType.submit, classes = "btn") { +"Сохранить доступ" }
         }
         form(action = endpoint, method = FormMethod.post, classes = "frm cf") {
@@ -314,29 +228,6 @@ object AdminHtml {
             input(InputType.hidden, name = "action") { value = "revoke" }
             button(type = ButtonType.submit, classes = "btn") { +"Отозвать браузер" }
             p("mut") { +"Если разрешение оставлено включённым, для следующего входа снова потребуется почтовый код." }
-        }
-
-        if(page.assistantWriteScopesAvailable){
-            h3{+"Отдельные права изменений"}
-            p("mut"){+(if(page.assistantWriteReady) "Все действующие устройства проверены. Выберите только нужные права." else "Новые права можно включить после проверки всех действующих устройств. Существующие права можно отозвать здесь.")}
-            form(action="/admin/coaches/${page.coach.coach.id}/assistant-write-scopes",method=FormMethod.post,classes="frm cf"){
-                csrf(page.session.csrf)
-                input(InputType.hidden,name="revision"){value=grant.revision.toString()}
-                label("chk"){input(InputType.checkBox,name="schedule_move"){checked=grant.move};+"Перенос одной запланированной тренировки"}
-                label("chk"){input(InputType.checkBox,name="diary_create"){checked=grant.diary};+"Найти своего клиента и конкретное проведённое занятие, записать дневник"}
-                p("mut"){+"Для выполнения нужен выбранный подключённый телефон или планшет с открытым приложением. Удаление, произвольные правки и данные коллег недоступны. Каждая команда требует отдельного подтверждения. Отзыв останавливает новые операции; незавершённые данные не стираются."}
-                button(type=ButtonType.submit,classes="btn"){+"Сохранить права изменений"}
-            }
-        }
-        if(page.assistantResultScopeAvailable){
-            h3{+"Результаты соревнований"}
-            p("mut"){+(if(grant.competitionResult)"Отдельное право включено." else "Отдельное право пока выключено. Нужна проверка всех устройств." )}
-            p{a(href="/admin/coaches/${page.coach.coach.id}/assistant-competition-result-scope-proof"){+"Настроить право записи результата в карточку"}}
-        }
-        if(page.assistantLinkedResultScopeAvailable){
-            h3{+"Результат существующего старта"}
-            p("mut"){+(if(grant.linkedResult)"Право записи результата существующего старта включено." else "Отдельное право пока выключено. Нужна проверка всех устройств.")}
-            p{a(href="/admin/coaches/"+page.coach.coach.id+LINKED_RESULT_SCOPE_SUFFIX){+"Настроить право записи результата существующего старта"}}
         }
         if (grant.events.isNotEmpty()) {
             h3 { +"Последние действия" }
@@ -348,7 +239,6 @@ object AdminHtml {
                         "device_paired" -> "Браузер подтверждён"
                         "device_revoked" -> "Браузер отозван"
                         "device_logout" -> "Выход браузера"
-                        "write_scopes_changed" -> "Изменены отдельные права записи"
                         else -> "Изменение доступа"
                     })
                 }

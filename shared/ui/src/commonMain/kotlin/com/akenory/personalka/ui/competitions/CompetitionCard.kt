@@ -53,7 +53,6 @@ import com.akenory.personalka.ui.components.ChoiceChip
 import com.akenory.personalka.ui.components.Field
 import com.akenory.personalka.ui.components.ListCard
 import com.akenory.personalka.ui.components.MessageState
-import com.akenory.personalka.ui.components.protectedEdit
 import com.akenory.personalka.ui.components.NavRow
 import com.akenory.personalka.ui.components.Panel
 import com.akenory.personalka.ui.components.PanelActions
@@ -223,10 +222,10 @@ internal fun CompetitionCard(
                 onHanded = { itemId, handed -> scope.launch { repo.setHanded(entry.id, itemId, handed) } },
                 onStart = { openStart = it ?: NEW_START },
                 onRemove = {
+                    openEntry = null
                     scope.launch {
-                        val undo = messages.protectedEdit { repo.remove(entry.id) } ?: return@launch
-                        openEntry = null
-                        messages.showUndo(CompetitionFormat.REMOVED) { scope.launch { messages.protectedEdit { repo.undoRemove(undo) } } }
+                        val undo = repo.remove(entry.id) ?: return@launch
+                        messages.showUndo(CompetitionFormat.REMOVED) { scope.launch { repo.undoRemove(undo) } }
                     }
                 },
                 onClose = { openEntry = null },
@@ -421,9 +420,9 @@ private fun StartPanel(
                 val stored = if (entryTouched) CompetitionRules.storedEntry(ResultTime.parse(entryDigits), auto.best) else null
                 val resultCs = if (finish) ResultTime.parse(resultDigits) else start?.resultCs
                 val place = if (finish) CompetitionRules.place(placeText) else start?.place
+                onClose()
                 scope.launch {
-                    val message = messages.protectedEdit { repo.saveStart(participant.id, start?.id, event.style, event.distanceM, stored, resultCs, place) } ?: return@launch
-                    onClose()
+                    val message = repo.saveStart(participant.id, start?.id, event.style, event.distanceM, stored, resultCs, place)
                     messages.show(message)
                 }
             },
@@ -434,10 +433,10 @@ private fun StartPanel(
         if (start != null) {
             TextButton(
                 onClick = {
+                    onClose()
                     scope.launch {
-                        val undo = messages.protectedEdit { repo.deleteStart(start.id) } ?: return@launch
-                        onClose()
-                        messages.showUndo(CompetitionFormat.START_DELETED) { scope.launch { messages.protectedEdit { repo.undoDeleteStart(undo) } } }
+                        val undo = repo.deleteStart(start.id) ?: return@launch
+                        messages.showUndo(CompetitionFormat.START_DELETED) { scope.launch { repo.undoDeleteStart(undo) } }
                     }
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = Dimens.button).testTag(START_DELETE_TAG),

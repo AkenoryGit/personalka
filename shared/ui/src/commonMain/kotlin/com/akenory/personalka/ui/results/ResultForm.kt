@@ -39,7 +39,6 @@ import com.akenory.personalka.domain.result.SwimEvent
 import com.akenory.personalka.ui.components.ChoiceChip
 import com.akenory.personalka.ui.components.Field
 import com.akenory.personalka.ui.components.MessageState
-import com.akenory.personalka.ui.components.protectedEdit
 import com.akenory.personalka.ui.components.Panel
 import com.akenory.personalka.ui.components.PanelActions
 import com.akenory.personalka.ui.components.Segmented
@@ -179,10 +178,10 @@ fun ResultFormPanel(
                     val id = chosen ?: return@PanelActions
                     val cs = timeCs ?: return@PanelActions
                     onSaved()
+                    onClose()
                     scope.launch {
-                        val saved = messages.protectedEdit { results.save(ResultDraft(id, picked, event, cs, kind, eventName), editing?.id) } ?: return@launch
-                        onClose()
-                        messages.showUndo(saved.message) { scope.launch { messages.protectedEdit { results.undo(saved.undo) } } }
+                        val saved = results.save(ResultDraft(id, picked, event, cs, kind, eventName), editing?.id)
+                        messages.showUndo(saved.message) { scope.launch { results.undo(saved.undo) } }
                     }
                 },
                 secondary = ResultFormat.CANCEL,
@@ -215,10 +214,10 @@ fun ResultFormPanel(
                     TextButton(
                         onClick = {
                             confirmingDelete = false
+                            onClose()
                             scope.launch {
-                                val undo = messages.protectedEdit { results.delete(editing.id) } ?: return@launch
-                                onClose()
-                                messages.showUndo(ResultFormat.DELETED) { scope.launch { messages.protectedEdit { results.undo(undo) } } }
+                                val undo = results.delete(editing.id) ?: return@launch
+                                messages.showUndo(ResultFormat.DELETED) { scope.launch { results.undo(undo) } }
                             }
                         },
                         modifier = Modifier.fillMaxWidth().heightIn(min = Dimens.button).testTag(RESULT_DELETE_CONFIRM_TAG),

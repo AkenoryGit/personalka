@@ -34,7 +34,7 @@ import java.sql.Connection
  *
  * Версия схемы: старше предыдущей — 426 `update_required`, новее сервера — 503 `server_outdated`.
  */
-fun Route.sync(database: Database, auth: Auth, sync: Sync, fenceProof: OwnerSyncFenceProof? = null, protectedCasProof:ProtectedOrdinaryGuard?=null) {
+fun Route.sync(database: Database, auth: Auth, sync: Sync) {
     val accounts = auth.accounts
 
     /** Тренер, которому открыта синхронизация. */
@@ -58,18 +58,10 @@ fun Route.sync(database: Database, auth: Auth, sync: Sync, fenceProof: OwnerSync
             val device = body.text("device_id").trim()
             val (changes, results) = database.tx { c ->
                 val coach = syncCoach(c, token, schemaVersion)
-                val ordinary=fenceProof?.ordinary(c,coach,token?.let{accounts.session(c,it)}?.second,
-                    call.request.headers["X-Personalka-Proof-Device"]?.takeIf{it==device},
-                    call.request.headers["X-Personalka-Proof-Capability"],call.request.headers["X-Personalka-Proof-Epoch"])==true
                 if (device.isEmpty() || device.length > ID_MAX) throw Errors.badRequest("Нет идентификатора устройства")
                 val changes = changes(body)
-                if(ordinary)fenceProof?.rejectReservedPush(c,coach,changes)
-                val linkedCapability=call.request.headers["X-Personalka-Linked-Ordinary-Capability"]
-                val admission=if(linkedCapability=="protected_linked_ordinary_v1")LinkedOrdinaryAdmission(
-                    token?.let{accounts.session(c,it)}?.second,call.installationProofCredential(),linkedCapability)else null
-                val results=protectedCasProof?.ordinary(c,coach,device,changes,sync,admission)?:sync.push(c, coach, device, changes)
                 sync.synced(c, coach.id)
-                changes to results
+                changes to sync.push(c, coach, device, changes)
             }
             call.respondJson(
                 buildJsonObject {
@@ -96,15 +88,10 @@ fun Route.sync(database: Database, auth: Auth, sync: Sync, fenceProof: OwnerSync
                 ?.coerceAtMost(SyncRules.PULL_MAX) ?: SyncRules.PULL_DEFAULT
             val schemaVersion = params["schema_version"]?.toIntOrNull()
             val afterPurge = params["purged_seq"]?.toLongOrNull()
-            val (rows, purged, protected) = database.tx { c ->
+            val (rows, purged) = database.tx { c ->
                 val coach = syncCoach(c, token, schemaVersion)
-                fenceProof?.ordinary(c,coach,token?.let{accounts.session(c,it)}?.second,
-                    call.request.headers["X-Personalka-Proof-Device"],call.request.headers["X-Personalka-Proof-Capability"],
-                    call.request.headers["X-Personalka-Proof-Epoch"])
                 sync.synced(c, coach.id)
-                val page=sync.pull(c, coach.id, since, limit + 1, afterPurge) ?: throw Errors.fullSync()
-                val epochs=protectedCasProof?.protectedEpochs(c,coach.id,page.rows.filter{it.owner==coach.id}.map{it.entity to it.id}).orEmpty()
-                Triple(page.rows,page.purged,epochs)
+                sync.pull(c, coach.id, since, limit + 1, afterPurge) ?: throw Errors.fullSync()
             }
             val page = rows.take(limit)
             call.respondJson(
@@ -120,7 +107,6 @@ fun Route.sync(database: Database, auth: Auth, sync: Sync, fenceProof: OwnerSync
                                 put("device_id", row.device)
                                 put("data", row.data)
                                 put("seq", row.seq)
-                                protected[row.entity to row.id]?.let{put("protected_epoch",it)}
                             }
                         }
                     }
@@ -134,61 +120,11 @@ fun Route.sync(database: Database, auth: Auth, sync: Sync, fenceProof: OwnerSync
             )
         }
 
-        // Synthetic test-only: no production composition injects the stage.
-        if (fenceProof != null) post("/sync/cas-proof/plan") {
-            val token=call.bearer()
-            val body=call.receiveObject()
-            val schemaVersion=(body["schema_version"] as? JsonPrimitive)?.intOrNull
-            val result=database.tx { c ->
-                val coach=syncCoach(c,token,schemaVersion)
-                val session=token?.let{accounts.session(c,it)}?.second?:throw Errors.unauthorized()
-                fenceProof.plan(c,coach,session,body)
-            }
-            call.respondJson(result)
-        }
-
-        if (fenceProof != null) post("/sync/cas-proof/read") {
-            val token=call.bearer()
-            val body=call.receiveObject()
-            val schemaVersion=(body["schema_version"] as? JsonPrimitive)?.intOrNull
-            val result=database.tx { c ->
-                val coach=syncCoach(c,token,schemaVersion)
-                val session=token?.let{accounts.session(c,it)}?.second?:throw Errors.unauthorized()
-                fenceProof.read(c,coach,session,body)
-            }
-            call.respondJson(result)
-        }
-
-        if(protectedCasProof!=null)post("/sync/protected-cas-proof/write"){
-            val token=call.bearer()
-            val body=call.receiveObject()
-            val schemaVersion=(body["schema_version"]as? JsonPrimitive)?.intOrNull
-            val result=database.tx{c->
-                val coach=syncCoach(c,token,schemaVersion)
-                val session=token?.let{accounts.session(c,it)}?.second?:throw Errors.unauthorized()
-                protectedCasProof.write(c,coach,session,call.installationProofCredential(),body,call.request.headers["X-Personalka-Linked-Ordinary-Capability"])
-            }
-            call.respondJson(result)
-        }
-
-        if(protectedCasProof!=null)post("/sync/protected-cas-proof/ack"){
-            val token=call.bearer()
-            val body=call.receiveObject()
-            val schemaVersion=(body["schema_version"]as? JsonPrimitive)?.intOrNull
-            val result=database.tx{c->
-                val coach=syncCoach(c,token,schemaVersion)
-                val session=token?.let{accounts.session(c,it)}?.second?:throw Errors.unauthorized()
-                protectedCasProof.acknowledge(c,coach,session,call.installationProofCredential(),body,call.request.headers["X-Personalka-Linked-Ordinary-Capability"])
-            }
-            call.respondJson(result)
-        }
-
         delete("/account/data") {
             val token = call.bearer() ?: throw Errors.unauthorized()
             // Стереть свои данные можно всегда — и без открытой копии, и приостановленному (право на удаление, 152-ФЗ).
             database.tx { c ->
                 val (coach, _) = accounts.session(c, token) ?: throw Errors.unauthorized()
-                if(protectedCasProof?.hasRows(c,coach.id)==true)throw ApiException(io.ktor.http.HttpStatusCode.Conflict,"protected_recovery","Сначала завершите защищённое восстановление")
                 sync.deleteCoachData(c, coach.id)
             }
             call.respondJson(buildJsonObject { put("status", "ok") })

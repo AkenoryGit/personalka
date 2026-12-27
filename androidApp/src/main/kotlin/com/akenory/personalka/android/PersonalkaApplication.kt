@@ -22,7 +22,6 @@ import com.akenory.personalka.data.settings.SettingsRepository
 import com.akenory.personalka.data.sync.SyncRepository
 import com.akenory.personalka.data.sync.SyncRunner
 import com.akenory.personalka.data.sync.androidSync
-import com.akenory.personalka.data.sync.androidAssistantWorker
 import com.akenory.personalka.ui.reminders.Reminders
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -77,9 +76,8 @@ class PersonalkaApplication : Application() {
      * Синхронизация (шаг 2.10а): адрес сервера — из базы, токен и аккаунт — те же, что у [account]. Обмен, пока процесс жив, —
      * [syncRunner]; при закрытом приложении — [SyncJob].
      */
-    val sync: SyncRepository by lazy { androidSync(this, database, prefs, owner = { account.account.value?.email },assistantAccount=account,assistantCalendar=calendar) { settings.coach.first()?.serverUrl } }
+    val sync: SyncRepository by lazy { androidSync(this, database, prefs, owner = { account.account.value?.email }) { settings.coach.first()?.serverUrl } }
     val syncRunner: SyncRunner by lazy { SyncRunner(sync) }
-    val assistantWorker by lazy { androidAssistantWorker(account,database,calendar,sync) }
 
     /** Ссылки кабинетов (шаг 2.13): тот же сервер и токен, что у [account]; токены ссылок — в Android Keystore. */
     val cabinets: CabinetRepository by lazy { androidCabinets(this, database) { settings.coach.first()?.serverUrl } }

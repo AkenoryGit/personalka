@@ -217,7 +217,6 @@ internal fun DataSettingsScreen(
                     val syncState = sync?.repository?.state?.collectAsState()?.value
                     if (sync != null && now != null && syncState != null && syncVisible(syncState.connected, signedIn, now)) {
                         SyncSection(sync.repository, now, messages, scope, onPanel = { sync.panel = it }, onSyncNow = sync.now)
-                        if(signedIn?.admin == true && syncState.connected) AssistantEnrollmentSection(account, sync.repository)
                     }
                 }
                 if (part == DataPart.BACKUP) {

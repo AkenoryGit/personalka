@@ -28,9 +28,6 @@ enum class PushResult(val code: String) {
 
     /** Данные клуба меняет только администратор (7.1). */
     CLUB_ONLY("club_only"),
-
-    /** Isolated protected row: maintain pending; legacy does not recognize this as an acknowledgement. */
-    PROTECTED_CONFLICT("protected_conflict"),
 }
 
 /** Записанная на сервере строка — для выдачи. */
@@ -43,7 +40,6 @@ data class StoredRow(
     val device: String,
     val data: JsonObject,
     val seq: Long,
-    val owner: String? = null,
 )
 
 /**
@@ -105,7 +101,7 @@ class Sync(val now: () -> Long = System::currentTimeMillis) {
         if (since in 1 until purged && afterPurge != purged) return null
         val rows = c.query(
             """
-            SELECT entity, id, version, updated_at, deleted_at, device_id, data::text, seq, owner FROM sync_row
+            SELECT entity, id, version, updated_at, deleted_at, device_id, data::text, seq FROM sync_row
             WHERE owner IN (?, ?) AND seq > ? ORDER BY seq LIMIT ?
             """.trimIndent(),
             coachId, CLUB, since, limit,
@@ -119,17 +115,9 @@ class Sync(val now: () -> Long = System::currentTimeMillis) {
                 device = rs.getString(6),
                 data = Json.parseToJsonElement(rs.getString(7)) as JsonObject,
                 seq = rs.getLong(8),
-                owner = rs.getString(9),
             )
         }
-        // Only a coach with an existing reviewed cohort/registry receives the legacy compatibility
-        // representation, and only for own live participation rows. Ordinary other coaches and
-        // club records retain byte-equivalent JSON. Keep raw storage unchanged on reads.
-        val projected=if(rows.any{it.owner==coachId&&it.deletedAt==null&&LegacyParticipationCanonical.project(it.entity,it.data)!=it.data}&&
-            c.queryOne("SELECT 1 FROM owner_protected_cohort_proof WHERE coach_id=? UNION ALL SELECT 1 FROM owner_protected_row_proof WHERE coach_id=? LIMIT 1",coachId,coachId){true}==true)
-            rows.map{if(it.owner==coachId&&it.deletedAt==null)it.copy(data=LegacyParticipationCanonical.project(it.entity,it.data))else it}
-            else rows
-        return Page(projected, purged)
+        return Page(rows, purged)
     }
 
     /**

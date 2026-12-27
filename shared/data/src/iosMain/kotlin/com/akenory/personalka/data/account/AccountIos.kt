@@ -3,8 +3,6 @@ package com.akenory.personalka.data.account
 import com.akenory.personalka.data.backup.toByteArray
 import com.akenory.personalka.data.backup.toNSData
 import com.akenory.personalka.data.prefs.DevicePrefs
-import com.akenory.personalka.data.assistant.AssistantInstallationStore
-import com.akenory.personalka.data.assistant.IosInstallationVault
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.darwin.Darwin
 import io.ktor.client.plugins.HttpTimeout
@@ -112,13 +110,12 @@ fun iosAccount(
     coachId: suspend () -> String?,
     serverUrl: suspend () -> String?,
 ): AccountRepository {
-    val api = AccountApi(serverClient(),serverClient(redirects=false)) { serverUrl()?.takeIf { it.isNotBlank() } ?: AccountApi.DEFAULT_URL }
-    return AccountRepository(api, KeychainTokens(), prefs, deviceName(), AssistantInstallationStore(IosInstallationVault()), coachId)
+    val api = AccountApi(serverClient()) { serverUrl()?.takeIf { it.isNotBlank() } ?: AccountApi.DEFAULT_URL }
+    return AccountRepository(api, KeychainTokens(), prefs, deviceName(), coachId)
 }
 
 /** Клиент Ktor для сервера: движок Darwin (NSURLSession), таймауты 15/30 с — как на Android. */
-internal fun serverClient(redirects:Boolean=true): HttpClient = HttpClient(Darwin) {
-    followRedirects=redirects
+internal fun serverClient(): HttpClient = HttpClient(Darwin) {
     install(HttpTimeout) {
         connectTimeoutMillis = 15_000
         requestTimeoutMillis = 30_000

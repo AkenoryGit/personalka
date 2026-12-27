@@ -37,7 +37,6 @@ dependencies {
     testImplementation(project(":shared:data"))
     testImplementation(libs.kotlin.test)
     testImplementation(libs.ktor.server.test.host)
-    testImplementation("io.ktor:ktor-client-cio:${libs.versions.ktor.get()}")
 }
 
 // Списки служб (META-INF/services) в библиотеках совпадают по имени: у Flyway поддержка PostgreSQL — отдельной
@@ -71,7 +70,6 @@ tasks.register<Jar>("serverJar") {
         attributes(
             "Main-Class" to application.mainClass.get(),
             "Implementation-Version" to project.version,
-            "Personalka-Result-Guard" to "v2",
         )
     }
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
@@ -104,44 +102,4 @@ tasks.register<JavaExec>("assistantGrantBrowserFixture") {
     dependsOn("testClasses")
     classpath = sourceSets.test.get().runtimeClasspath
     mainClass.set("com.akenory.personalka.server.AssistantGrantBrowserFixture")
-}
-
-// CI-only synthetic browser validation stage, never called by main().
-tasks.register<JavaExec>("assistantMoveStageBrowserFixture") {
-    group = "verification"
-    dependsOn("testClasses")
-    classpath = sourceSets.test.get().runtimeClasspath
-    mainClass.set("com.akenory.personalka.server.AssistantMoveStageBrowserFixture")
-}
-
-
-// CI-only actual Chromium and Kotlin Room diary worker, never included in server jar.
-tasks.register<JavaExec>("assistantDiaryChromiumFixture") {
-    group = "verification"
-    dependsOn("testClasses")
-    classpath = sourceSets.test.get().runtimeClasspath
-    mainClass.set("com.akenory.personalka.server.AssistantDiaryChromiumFixture")
-}
-
-
-// CI-only actual online Android fixture, never included in server jar.
-tasks.register<JavaExec>("assistantRuntimeAndroidFixture") {
-    group = "verification"
-    dependsOn("testClasses")
-    classpath = sourceSets.test.get().runtimeClasspath
-    mainClass.set("com.akenory.personalka.server.AssistantRuntimeAndroidFixture")
-}
-
-
-// CI-only actual two-phone online cohort, never included in server jar.
-tasks.register<JavaExec>("assistantRuntimeAndroidMultiFixture") {
-    group = "verification"
-    dependsOn("testClasses")
-    classpath = sourceSets.test.get().runtimeClasspath
-    mainClass.set("com.akenory.personalka.server.AssistantRuntimeAndroidMultiFixture")
-}
-
-// A Python MCP SDK run must not reuse a result from the default JVM-only checks.
-tasks.test {
-    inputs.property("mcpSdkPilot", providers.environmentVariable("PERSONALKA_MCP_SDK_TEST").orElse("0"))
 }

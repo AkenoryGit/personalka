@@ -82,11 +82,7 @@ object SyncFormat {
     }
 
     /** Почему обмен не идёт — строкой под состоянием. */
-    fun problem(problem: SyncProblem): String = problem(problem,null)
-    fun problem(problem: SyncProblem,error:String?): String =
-        if(error?.contains("LINKED_UPGRADE_REQUIRED")==true)"Для безопасного обмена обновите и подтвердите это устройство. Несинхронизированные изменения сохранены; не удаляйте приложение."
-        else if(error?.contains("LINKED_RECONCILE_REQUIRED")==true)"Есть несинхронизированные изменения связанных записей соревнования. Нужна сверка; данные не потеряны. Не удаляйте приложение."
-        else when (problem) {
+    fun problem(problem: SyncProblem): String = when (problem) {
         SyncProblem.OFFLINE -> "Нет связи с сервером — обмен повторится сам"
         SyncProblem.SERVER_ERROR -> "Не удалось получить данные с сервера"
         SyncProblem.SERVER_OUTDATED -> "Сервер обновляется — обмен повторится сам"

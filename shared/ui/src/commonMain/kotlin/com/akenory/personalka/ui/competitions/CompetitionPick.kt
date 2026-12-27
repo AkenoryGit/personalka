@@ -59,7 +59,6 @@ import com.akenory.personalka.ui.components.ChoiceChip
 import com.akenory.personalka.ui.components.Field
 import com.akenory.personalka.ui.components.ListCard
 import com.akenory.personalka.ui.components.MessageState
-import com.akenory.personalka.ui.components.protectedEdit
 import com.akenory.personalka.ui.components.Note
 import com.akenory.personalka.ui.components.Panel
 import com.akenory.personalka.ui.components.PanelActions
@@ -185,9 +184,9 @@ internal fun CompetitionPick(
                 CompetitionFormat.addButton(fresh.size),
                 onClick = {
                     val ids = fresh.toList()
+                    close()
                     scope.launch {
-                        val added = messages.protectedEdit { clients.competitions.add(id, ids) } ?: return@launch
-                        close()
+                        val added = clients.competitions.add(id, ids)
                         if (added > 0) messages.show(CompetitionFormat.added(added))
                     }
                 },

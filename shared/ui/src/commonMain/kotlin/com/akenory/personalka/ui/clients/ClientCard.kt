@@ -101,7 +101,6 @@ import com.akenory.personalka.ui.components.EditableAvatar
 import com.akenory.personalka.ui.components.Field
 import com.akenory.personalka.ui.components.ListCard
 import com.akenory.personalka.ui.components.MessageState
-import com.akenory.personalka.ui.components.protectedEdit
 import com.akenory.personalka.ui.components.Note
 import com.akenory.personalka.ui.components.OutlineButton
 import com.akenory.personalka.ui.components.Panel
@@ -491,11 +490,9 @@ fun ClientCard(
                     primary = "Удалить навсегда",
                     onPrimary = {
                         deleteStep = 0
-                        scope.launch {
-                            messages.protectedEdit { clients.erase(clientId) } ?: return@launch
-                            nav.back()
-                            messages.show(RuText.bySex(client.sex, "$name удалён", "$name удалена", "Клиент удалён"))
-                        }
+                        scope.launch { clients.erase(clientId) }
+                        nav.back()
+                        messages.show(RuText.bySex(client.sex, "$name удалён", "$name удалена", "Клиент удалён"))
                     },
                     secondary = "Отмена",
                     onSecondary = { deleteStep = 0 },

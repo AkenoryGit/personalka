@@ -5,9 +5,6 @@ import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
-import io.ktor.client.request.header
-import com.akenory.personalka.data.assistant.assistantOrigin
-import com.akenory.personalka.data.assistant.StoredAssistantInstallation
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
@@ -19,8 +16,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import kotlinx.serialization.json.contentOrNull
 
 /**
@@ -46,8 +41,7 @@ class AccountException(
  * [baseUrl] — адрес сервера тренера (`coach.server_url`, 1.5), читается перед каждым запросом: переезд сервера
  * не требует перезапуска. Любой сбой — [AccountException] с текстом для показа.
  */
-class AccountApi(private val client: HttpClient,private val assistantClient:HttpClient?, private val baseUrl: suspend () -> String) {
-    constructor(client:HttpClient,baseUrl:suspend ()->String):this(client,null,baseUrl)
+class AccountApi(private val client: HttpClient, private val baseUrl: suspend () -> String) {
     suspend fun register(email: String, password: String, name: String, coachId: String?): JsonObject =
         post("/auth/register", "email" to email, "password" to password, "display_name" to name, "coach_id" to coachId)
 
@@ -63,73 +57,6 @@ class AccountApi(private val client: HttpClient,private val assistantClient:Http
         post("/auth/reset", "email" to email, "code" to code, "password" to password, "device_name" to device)
 
     suspend fun me(token: String): JsonObject = call { client.get(url("/me")) { bearerAuth(token) } }
-
-    suspend fun assistantEnrollment(token: String, action: String? = null): JsonObject =
-        if (action == null) call { client.get(url("/assistant-enrollment-proof")) { bearerAuth(token) } }
-        else {
-            require(action == "request" || action == "cancel")
-            call { client.post(url("/assistant-enrollment-proof/$action")) { bearerAuth(token) } }
-        }
-
-    suspend fun bindingOrigin():String?=assistantOrigin(baseUrl())
-    private suspend fun bindingClient(record:StoredAssistantInstallation):HttpClient{
-        if(bindingOrigin()!=record.origin||assistantClient==null)throw AccountException(AccountException.SERVER,"Привязка требует защищённого соединения")
-        return assistantClient
-    }
-    suspend fun reportInstallation(token:String,record:StoredAssistantInstallation,fingerprint:String,device:String,cursor:Long):JsonObject{
-        val secure=bindingClient(record)
-        val body=kotlinx.serialization.json.buildJsonObject{
-            put("request_id",JsonPrimitive(record.requestId));put("installation_id",JsonPrimitive(record.installation));put("credential_hash",JsonPrimitive(fingerprint))
-            put("device_id",JsonPrimitive(device));put("cursor",JsonPrimitive(cursor));put("pending",JsonPrimitive(0));put("capability",JsonPrimitive("protected_v1"))
-        }
-        return call{secure.post(record.origin+"/api/v1/assistant-enrollment-proof/report"){
-            bearerAuth(token);setBody(TextContent(body.toString(),ContentType.Application.Json))
-        }}
-    }
-    suspend fun bindInstallation(token:String,record:StoredAssistantInstallation):JsonObject{
-        val secure=bindingClient(record)
-        val body=JsonObject(mapOf("request_id" to JsonPrimitive(record.requestId)))
-        return call{secure.post(record.origin+"/api/v1/assistant-enrollment-proof/bind"){
-            bearerAuth(token);header("X-Personalka-Installation",record.installation);header("X-Personalka-Installation-Secret",record.secret)
-            setBody(TextContent(body.toString(),ContentType.Application.Json))
-        }}
-    }
-
-    suspend fun cohort(token:String,record:StoredAssistantInstallation,device:String,report:Map<String,JsonPrimitive>?=null):JsonObject{
-        val secure=bindingClient(record)
-        val body=JsonObject(mapOf("request_id" to JsonPrimitive(record.requestId),"device_id" to JsonPrimitive(device))+(report?:emptyMap()))
-        val action=if(report==null)"status"else "report"
-        return call{secure.post(record.origin+"/api/v1/assistant-enrollment-proof/cohort/"+action){
-            bearerAuth(token);header("X-Personalka-Installation",record.installation);header("X-Personalka-Installation-Secret",record.secret)
-            setBody(TextContent(body.toString(),ContentType.Application.Json))
-        }}
-    }
-    /** Separate opt-in result capability; older server returns 404, never changes legacy worker shape. */
-    suspend fun resultPermit(token:String,record:StoredAssistantInstallation,device:String,epoch:String):JsonObject{
-        val secure=bindingClient(record)
-        val body=buildJsonObject{put("device_id",device);put("epoch",epoch);put("capability","assistant_competition_result_create_v1")}
-        return call{secure.post(record.origin+"/api/v1/assistant/competition-result-create/permit"){
-            bearerAuth(token);header("X-Personalka-Installation",record.installation);header("X-Personalka-Installation-Secret",record.secret)
-            setBody(TextContent(body.toString(),ContentType.Application.Json))
-        }}
-    }
-    /** Separate linked capability; old server 404 does not change move/diary/card permit shapes. */
-    suspend fun linkedResultPermit(token:String,record:StoredAssistantInstallation,device:String,epoch:String):JsonObject{
-        val secure=bindingClient(record)
-        val body=buildJsonObject{put("device_id",device);put("epoch",epoch);put("capability","assistant_linked_competition_result_create_v1")}
-        return call{secure.post(record.origin+"/api/v1/assistant/linked-competition-result-create/permit"){
-            bearerAuth(token);header("X-Personalka-Installation",record.installation);header("X-Personalka-Installation-Secret",record.secret)
-            setBody(TextContent(body.toString(),ContentType.Application.Json))
-        }}
-    }
-    suspend fun workerPermit(token:String,record:StoredAssistantInstallation,device:String):JsonObject{
-        val secure=bindingClient(record)
-        val body=JsonObject(mapOf("request_id" to JsonPrimitive(record.requestId),"device_id" to JsonPrimitive(device)))
-        return call{secure.post(record.origin+"/api/v1/assistant-enrollment-proof/worker"){
-            bearerAuth(token);header("X-Personalka-Installation",record.installation);header("X-Personalka-Installation-Secret",record.secret)
-            setBody(TextContent(body.toString(),ContentType.Application.Json))
-        }}
-    }
 
     suspend fun logout(token: String) {
         call { client.post(url("/auth/logout")) { bearerAuth(token) } }

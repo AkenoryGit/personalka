@@ -19,12 +19,11 @@ struct iOSApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView().onAppear { if scenePhase == .active { MainViewControllerKt.onAppActive() } }
+            ContentView()
         }
         .onChange(of: scenePhase) { phase in
             // Возврат в приложение: обмен сразу, прошедшие закрываются, уведомления ставятся заново.
             if phase == .active { MainViewControllerKt.onAppActive() }
-            else { MainViewControllerKt.onAppInactive() }
         }
     }
 }

@@ -153,14 +153,14 @@ class SyncRepositoryTest {
         assertTrue(a.sync.sync())
         // Планшет «уже получил» эту строку, но пропустил её.
         b.prefs.putString(SyncRepository.SINCE, server.rows.values.maxOf { it.seq }.toString())
-        b.prefs.putString(SyncRepository.SCHEMA, SyncRules.SCHEMA_VERSION.toString())
+        b.prefs.putString(SyncRepository.SCHEMA, SyncRepository.PULL_MARK)
         assertTrue(b.sync.sync())
         assertNull(b.clients.client(skipped.id), "Та же версия — получение не начинается заново")
-        // Приложение обновилось: версия, с которой получали, старше — один раз с начала.
-        b.prefs.putString(SyncRepository.SCHEMA, (SyncRules.SCHEMA_VERSION - 1).toString())
+        // Приложение обновилось: метка прежней версии («30») — один раз с начала.
+        b.prefs.putString(SyncRepository.SCHEMA, SyncRules.SCHEMA_VERSION.toString())
         assertTrue(b.sync.sync())
         assertEquals("Ева", b.clients.client(skipped.id)?.firstName, "После обновления пропущенное пришло")
-        assertEquals(SyncRules.SCHEMA_VERSION.toString(), b.prefs.string(SyncRepository.SCHEMA))
+        assertEquals(SyncRepository.PULL_MARK, b.prefs.string(SyncRepository.SCHEMA))
         assertEquals(0, b.db.syncDao().pending(), "Пришедшее заново назад не отправляется")
     }
 

@@ -116,7 +116,7 @@ class AdminSessions(private val accounts: Accounts, private val random: SecureRa
  * Администратор — только почта из `TRENER_ADMIN_EMAIL` (отметка в базе её не заменит). Пароль и код считаются
  * попытками входа (5 в минуту на почту и на IP), у кода — 5 попыток. Каждый вход и действие пишутся в журнал.
  */
-fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: ServerState, cabinets: Cabinets, assistant: AssistantAccess? = null, assistantEnrollment: AssistantEnrollmentRequestProof?=null,writeRuntime:AssistantWriteRuntime?=null, mcpAvailable:Boolean=false) {
+fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: ServerState, cabinets: Cabinets, assistant: AssistantAccess? = null) {
     val accounts = auth.accounts
     val codes = auth.codes
     val sessions = AdminSessions(accounts)
@@ -132,14 +132,7 @@ fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: Se
     fun coachPage(c: Connection, session: AdminSession, summary: CoachSummary, grants: List<FeatureGrant>, error: String? = null) =
         AdminCoachPage(session, summary, grants, error, cabinetsOf(c, session, summary.coach.id),
             assistantGrants?.takeIf { it.ownerId == session.coach.id && summary.coach.id == session.coach.id }
-                ?.status(c, accounts),
-            assistantEnrollment?.takeIf{assistantGrants?.ownerId==it.owner && it.owner==session.coach.id && summary.coach.id==session.coach.id}?.requests(c),
-            assistantEnrollment?.takeIf{assistantGrants?.ownerId==it.owner && it.owner==session.coach.id && summary.coach.id==session.coach.id}?.binding?.roster(c),
-            assistantEnrollment?.takeIf{assistantGrants?.ownerId==it.owner && it.owner==session.coach.id && summary.coach.id==session.coach.id}?.cohort?.status(c),
-            writeRuntime?.takeIf{it.owner==session.coach.id&&summary.coach.id==session.coach.id&&assistantGrants?.ownerId==it.owner}?.scopesAvailable==true,
-            writeRuntime?.takeIf{it.owner==session.coach.id&&summary.coach.id==session.coach.id&&assistantGrants?.ownerId==it.owner}?.ready(c,accounts)==true,
-            writeRuntime?.takeIf{it.owner==session.coach.id&&summary.coach.id==session.coach.id&&assistantGrants?.ownerId==it.owner}?.resultScopeAvailable==true,
-            writeRuntime?.takeIf{it.owner==session.coach.id&&summary.coach.id==session.coach.id&&assistantGrants?.ownerId==it.owner}?.linkedResultScopeAvailable==true, mcpAvailable && session.coach.id==assistantGrants?.ownerId && session.coach.id==summary.coach.id)
+                ?.status(c, accounts))
 
     get(AdminHtml.CSS_PATH) {
         val css = ADMIN_CSS ?: return@get call.respondText("", ContentType.Text.CSS, HttpStatusCode.NotFound)
@@ -156,7 +149,7 @@ fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: Se
             val usage = cabinets.visits(c, null).mapValues { (_, list) -> CabinetVisitRules.usage(list, today) }
             AdminPage(
                 session, coaches, sessions.recent(c), coaches.associate { it.coach.id to accounts.grants(c, it.coach) }, accounts.defaults(c), server.read(),
-                usage, mcpAvailable && session.coach.id==assistantGrants?.ownerId,
+                usage,
             )
         }
         if (page == null) call.adminHtml { AdminHtml.login(this, null) } else call.adminHtml { AdminHtml.coaches(this, page, ClubTime.now(System.currentTimeMillis())) }
@@ -337,88 +330,6 @@ fun Route.adminSite(database: Database, auth: Auth, limit: RateLimit, server: Se
         call.respond(HttpStatusCode.SeeOther)
     }
 
-    // Recognize pending exact live request only. No installation credential, execution scope, fence or command is issued.
-
-    if(assistantGrants!=null&&writeRuntime!=null&&writeRuntime.scopesAvailable&&assistantGrants.ownerId==writeRuntime.owner)post("/admin/coaches/{id}/assistant-write-scopes"){
-        if(!call.adminLimit(limit))return@post
-        if(call.request.headers["Origin"]!=assistantGrants.origin)return@post call.respond(HttpStatusCode.Forbidden)
-        val form=call.form()
-        val required=setOf("csrf","revision")
-        if(!form.names().containsAll(required)||form.names().any{it !in required+setOf("schedule_move","diary_create")}||
-            form.names().any{form.getAll(it)?.size!=1})return@post call.respond(HttpStatusCode.BadRequest)
-        val revision=form["revision"]?.toLongOrNull()?.takeIf{it>=0}?:return@post call.respond(HttpStatusCode.BadRequest)
-        val id=call.parameters["id"].orEmpty()
-        val ok=database.tx{c->
-            val session=sessions.find(c,call.request.cookies[AdminSessions.COOKIE])?:return@tx false
-            if(id!=writeRuntime.owner||session.coach.id!=id||!session.coach.confirmed||session.coach.suspended||!sameText(session.csrf,form["csrf"]))return@tx false
-            assistantGrants.saveWriteScopes(c,accounts,revision,"schedule_move" in form.names(),"diary_create" in form.names()){writeRuntime.ready(c,accounts)}
-        }
-        if(!ok)return@post call.respond(HttpStatusCode.Forbidden)
-        call.cabinetHeaders();call.response.header(HttpHeaders.Location,"/admin/coaches/"+writeRuntime.owner)
-        call.respond(HttpStatusCode.SeeOther)
-    }
-
-    if(assistantGrants!=null&&assistantEnrollment!=null&&assistantGrants.ownerId==assistantEnrollment.owner)post("/admin/coaches/{id}/assistant-device-review-proof"){
-        if(!call.adminLimit(limit))return@post
-        if(call.request.headers["Origin"]!=assistantGrants.origin)return@post call.respond(HttpStatusCode.Forbidden)
-        val form=call.form()
-        if(form.names()!=setOf("csrf","request_id")||form.names().any{form.getAll(it)?.size!=1})return@post call.respond(HttpStatusCode.BadRequest)
-        val id=call.parameters["id"].orEmpty()
-        val ok=database.tx{c->
-            val session=sessions.find(c,call.request.cookies[AdminSessions.COOKIE])?:return@tx false
-            if(id!=assistantEnrollment.owner||session.coach.id!=id||!session.coach.confirmed||session.coach.suspended||
-                !sameText(session.csrf,form["csrf"])||!assistantGrants.status(c,accounts).eligible)return@tx false
-            assistantEnrollment.reviewed(c,form["request_id"].orEmpty())
-        }
-        if(!ok)return@post call.respond(HttpStatusCode.Forbidden)
-        call.cabinetHeaders()
-        call.response.header(HttpHeaders.Location,"/admin/coaches/"+assistantEnrollment.owner)
-        call.respond(HttpStatusCode.SeeOther)
-    }
-
-    // Optional real lifecycle gate, isolated injection: approval is for installation binding only, never write scope.
-    val installationBinding=assistantEnrollment?.binding
-    if(assistantGrants!=null&&assistantEnrollment!=null&&installationBinding!=null&&assistantGrants.ownerId==assistantEnrollment.owner)post("/admin/coaches/{id}/assistant-device-binding-proof"){
-        if(!call.adminLimit(limit))return@post
-        if(call.request.headers["Origin"]!=assistantGrants.origin)return@post call.respond(HttpStatusCode.Forbidden)
-        val form=call.form();val action=form["action"]
-        val expected=setOf("csrf","request_id","action")+(if(action=="approve")setOf("snapshot")else emptySet())
-        if(action !in setOf("approve","revoke")||form.names()!=expected||form.names().any{form.getAll(it)?.size!=1})return@post call.respond(HttpStatusCode.BadRequest)
-        val id=call.parameters["id"].orEmpty()
-        val ok=database.tx{c->
-            val session=sessions.find(c,call.request.cookies[AdminSessions.COOKIE])?:return@tx false
-            if(id!=assistantEnrollment.owner||session.coach.id!=id||!session.coach.confirmed||session.coach.suspended||!sameText(session.csrf,form["csrf"]))return@tx false
-            if(action=="approve"){
-                if(!assistantGrants.status(c,accounts).eligible)return@tx false
-                installationBinding.approve(c,form["request_id"].orEmpty(),form["snapshot"].orEmpty())
-            }else installationBinding.revoke(c,form["request_id"].orEmpty())
-        }
-        if(!ok)return@post call.respond(HttpStatusCode.Forbidden)
-        call.cabinetHeaders()
-        call.response.header(HttpHeaders.Location,"/admin/coaches/"+assistantEnrollment.owner)
-        call.respond(HttpStatusCode.SeeOther)
-    }
-
-    val cohort=assistantEnrollment?.cohort
-    if(assistantGrants!=null&&assistantEnrollment!=null&&cohort!=null&&assistantGrants.ownerId==assistantEnrollment.owner)post("/admin/coaches/{id}/assistant-cohort-proof"){
-        if(!call.adminLimit(limit))return@post
-        if(call.request.headers["Origin"]!=assistantGrants.origin)return@post call.respond(HttpStatusCode.Forbidden)
-        val form=call.form();val action=form["action"]
-        val expected=setOf("csrf","action")+when(action){"prepare"->setOf("request_id","snapshot");"activate"->setOf("snapshot");"pause"->emptySet();else->return@post call.respond(HttpStatusCode.BadRequest)}
-        if(form.names()!=expected||form.names().any{form.getAll(it)?.size!=1})return@post call.respond(HttpStatusCode.BadRequest)
-        val id=call.parameters["id"].orEmpty()
-        val ok=database.tx{c->
-            val session=sessions.find(c,call.request.cookies[AdminSessions.COOKIE])?:return@tx false
-            if(id!=assistantEnrollment.owner||session.coach.id!=id||!session.coach.confirmed||session.coach.suspended||!sameText(session.csrf,form["csrf"]))return@tx false
-            if(action!="pause"&&!assistantGrants.status(c,accounts).eligible)return@tx false
-            when(action){"prepare"->cohort.prepare(c,form["request_id"].orEmpty(),form["snapshot"].orEmpty())
-                "activate"->cohort.activate(c,form["snapshot"].orEmpty());else->cohort.pause(c)}
-        }
-        if(!ok)return@post call.respond(HttpStatusCode.Forbidden)
-        call.cabinetHeaders();call.response.header(HttpHeaders.Location,"/admin/coaches/"+assistantEnrollment.owner)
-        call.respond(HttpStatusCode.SeeOther)
-    }
-
     post("/admin/defaults") {
         if (!call.adminLimit(limit)) return@post
         val form = call.form()
@@ -453,7 +364,6 @@ data class AdminPage(
     val server: ServerStatus,
     /** Кабинеты каждого тренера — только числа (шаг 5.35); нет ссылок — тренера нет в словаре. */
     val usage: Map<String, CabinetUsage> = emptyMap(),
-    val mcpAvailable:Boolean=false,
 )
 
 /** Страница тренера: его возможности и кабинеты клиентов; [error] — что не так с формой. */
@@ -464,11 +374,6 @@ data class AdminCoachPage(
     val error: String? = null,
     val cabinets: AdminCabinets,
     val assistantGrant: AssistantGrantStatus? = null,
-    val assistantEnrollmentRequests:List<AssistantEnrollmentReview>?=null,
-    val assistantBindingRoster:AssistantInstallationBindingProof.Roster?=null,
-    val assistantCohort:OwnerProtectedCohortProof.Status?=null,
-    val assistantWriteScopesAvailable:Boolean=false,val assistantWriteReady:Boolean=false,val assistantResultScopeAvailable:Boolean=false,val assistantLinkedResultScopeAvailable:Boolean=false,
-    val mcpAvailable:Boolean=false,
 )
 
 /**

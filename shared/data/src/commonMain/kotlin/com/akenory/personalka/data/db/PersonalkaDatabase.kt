@@ -47,10 +47,6 @@ import com.akenory.personalka.data.db.entity.SeriesEntity
 import com.akenory.personalka.data.db.entity.ServiceMapping1cEntity
 import com.akenory.personalka.data.db.entity.SptCaseEntity
 import com.akenory.personalka.data.db.entity.SyncOutboxEntity
-import com.akenory.personalka.data.db.entity.SyncCasModeEntity
-import com.akenory.personalka.data.db.entity.SyncCasShadowEntity
-import com.akenory.personalka.data.db.entity.SyncCasPendingEntity
-import com.akenory.personalka.data.db.entity.SyncCasReceiptEntity
 import com.akenory.personalka.data.db.entity.TierSchemeVersionEntity
 import com.akenory.personalka.data.db.entity.TrainingEntity
 import com.akenory.personalka.data.db.entity.TrainingTypeEntity
@@ -117,14 +113,10 @@ import kotlin.coroutines.CoroutineContext
         CompetitionStartEntity::class,
         // 3.8 — только для телефона
         SyncOutboxEntity::class,
-        SyncCasModeEntity::class,
-        SyncCasShadowEntity::class,
-        SyncCasPendingEntity::class,
-        SyncCasReceiptEntity::class,
     ],
     // Число, а не PersonalkaDatabase.VERSION: KSP не разбирает ссылку класса на свою же константу.
     // VERSION ниже должна совпадать — это проверяет тест.
-    version = 31,
+    version = 32,
     exportSchema = true,
 )
 @ColumnTypeConverters(Converters::class)
@@ -163,10 +155,10 @@ abstract class PersonalkaDatabase : RoomDatabase() {
          * 28 — «Не ходят в группу»: выключатели, срок и порог ([Migration27To28], шаг 5.46).
          * 29 — заметка и отметки «Сделано» у напоминаний ([Migration28To29], шаг 5.49а).
          * 30 — ступени любым списком и надбавка у ступеней и ставок ([Migration29To30], шаг 5.50).
-         * 31 — локальный proof базы ревизий CAS; wire schema остаётся 30, серверные таблицы не изменились.
+         * 31, 32 — таблицы «защищённого режима» из проверочных сборок появились и убраны ([Migration31To32]); записи те же, что в 30.
          * Перед переходом на новую версию — копия ([BeforeMigration], шаг 2.7б).
          */
-        const val VERSION = 31
+        const val VERSION = 32
         const val FILE_NAME = "personalka.db"
     }
 }

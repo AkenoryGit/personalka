@@ -109,7 +109,7 @@ internal class AssistantSessions(private val now: () -> Long, private val random
     }
 }
 
-internal data class AssistantRange(val from: LocalDate, val to: LocalDate) {
+private data class AssistantRange(val from: LocalDate, val to: LocalDate) {
     companion object {
         fun parse(from: String?, to: String?, today: LocalDate): AssistantRange? {
             val a = if (from == null) today else runCatching { LocalDate.parse(from) }.getOrNull() ?: return null
@@ -121,8 +121,8 @@ internal data class AssistantRange(val from: LocalDate, val to: LocalDate) {
 }
 
 private data class AssistantSnapshot(val syncedAt: OffsetDateTime?, val zone: ZoneId)
-internal data class AssistantSlot(val start: LocalDateTime, val duration: Int?, val type: String?, val location: String?, val status: String, val id:String, val seq:Long)
-internal data class AssistantSchedule(val slots: List<AssistantSlot>, val incomplete: Boolean)
+private data class AssistantSlot(val start: LocalDateTime, val duration: Int?, val type: String?, val location: String?, val status: String)
+private data class AssistantSchedule(val slots: List<AssistantSlot>, val incomplete: Boolean)
 
 /** Only authorized coach ID from server configuration is accepted. No client names, IDs, contacts, diary or salary.
  * Public club labels may be used for this coach's own entries; other private owners never appear in the query.
@@ -143,7 +143,7 @@ private fun snapshot(c: Connection, accounts: Accounts, access: AssistantAccess,
     return AssistantSnapshot(syncedAt, zone)
 }
 
-internal fun schedule(c: Connection, access: AssistantAccess, range: AssistantRange): AssistantSchedule {
+private fun schedule(c: Connection, access: AssistantAccess, range: AssistantRange): AssistantSchedule {
     // Limit bounds response and database work. Labels: project-owned rows first, then common club reference only.
     // Training rows always come from exactly the configured trainer, regardless of data.coachId or user input.
     val entries = c.query(
@@ -153,7 +153,7 @@ internal fun schedule(c: Connection, access: AssistantAccess, range: AssistantRa
              AND r.owner = t.owner AND r.id = t.data->>'typeId' LIMIT 1),
           (SELECT r.data->>'name' FROM sync_row r WHERE r.entity = 'location' AND r.deleted_at IS NULL
              AND r.owner IN (t.owner, '') AND r.id = t.data->>'locationId'
-             ORDER BY (r.owner = t.owner) DESC LIMIT 1), t.id, t.seq
+             ORDER BY (r.owner = t.owner) DESC LIMIT 1)
         FROM sync_row t WHERE t.owner = ? AND t.entity = 'training' AND t.deleted_at IS NULL
           AND substring(t.data->>'start', 1, 10) BETWEEN ? AND ?
         ORDER BY t.data->>'start', t.id LIMIT 501
@@ -168,13 +168,13 @@ internal fun schedule(c: Connection, access: AssistantAccess, range: AssistantRa
             "CANCELLED" -> "Отменено"
             else -> "Неизвестный статус"
         }
-        start?.let { AssistantSlot(it, duration, rs.getString(4)?.take(100), rs.getString(5)?.take(100), status,rs.getString(6),rs.getLong(7)) }
+        start?.let { AssistantSlot(it, duration, rs.getString(4)?.take(100), rs.getString(5)?.take(100), status) }
     }
     return AssistantSchedule(entries.take(500).filterNotNull(), entries.size > 500 || entries.any { it == null })
 }
 
 /** PostgreSQL itself rejects writes in these transactions. This never changes the pool's default for the other routes. */
-internal suspend fun <T> Database.assistantRead(block: (Connection) -> T): T = withContext(Dispatchers.IO) {
+private suspend fun <T> Database.assistantRead(block: (Connection) -> T): T = withContext(Dispatchers.IO) {
     dataSource.connection.use { c ->
         c.isReadOnly = true
         c.autoCommit = false
@@ -189,7 +189,7 @@ internal suspend fun <T> Database.assistantRead(block: (Connection) -> T): T = w
 }
 
 /** Disabled unless configured at installation. Independent routes, no database writes or existing auth side effects. */
-fun Route.assistantSite(database: Database, auth: Auth, access: AssistantAccess, now: () -> Long,writeRuntime:AssistantWriteRuntime?=null) {
+fun Route.assistantSite(database: Database, auth: Auth, access: AssistantAccess, now: () -> Long) {
     val sessions = AssistantSessions(now)
     val loginLimit = RateLimit(5, now) // independent global limit, not shared with application login
     val readLimit = RateLimit(30, now)
@@ -225,7 +225,7 @@ fun Route.assistantSite(database: Database, auth: Auth, access: AssistantAccess,
             val today = java.time.Instant.ofEpochMilli(now()).atZone(snapshot.zone).toLocalDate()
             val range = AssistantRange.parse(call.request.queryParameters["from"], call.request.queryParameters["to"], today)
             if (range == null) return@assistantRead View.Invalid
-            View.Schedule(snapshot, range, schedule(c, access, range),writeRuntime?.kinds(c,accounts).orEmpty())
+            View.Schedule(snapshot, range, schedule(c, access, range))
         }
         when (view) {
             null -> {
@@ -432,7 +432,7 @@ private suspend fun ApplicationCall.otpPrompt(
 
 private sealed interface View {
     data object Invalid : View
-    data class Schedule(val snapshot: AssistantSnapshot, val range: AssistantRange, val data: AssistantSchedule,val writeKinds:Set<String> = emptySet()) : View
+    data class Schedule(val snapshot: AssistantSnapshot, val range: AssistantRange, val data: AssistantSchedule) : View
 }
 
 private fun ApplicationCall.privateAssistantHeaders() {
@@ -477,12 +477,6 @@ private suspend fun ApplicationCall.assistantPage(view: View.Schedule, csrf: Str
         head { title { +"Персоналка — расписание" }; meta(charset = "utf-8"); meta(name = "viewport", content = "width=device-width, initial-scale=1") }
         body {
             h1 { +"Расписание: только чтение" }
-            if(view.writeKinds.isNotEmpty()){
-                p { +"Отдельные подтверждаемые операции. Для выполнения откройте приложение на выбранном устройстве." }
-                if("move" in view.writeKinds)p{a(href="/assistant/move-write-proof"){+"Перенести тренировку"}}
-                if("diary" in view.writeKinds)p{a(href="/assistant/diary-proof"){+"Записать дневник проведённой тренировки"}}
-                if("result" in view.writeKinds)p{a(href="/assistant/competition-result-proof"){+"Добавить результат соревнования в карточку клиента"}}
-            }
             p { +("Часовой пояс: " + snapshot.zone.id) }
             p { +("Последний обмен с сервером: " + (snapshot.syncedAt?.atZoneSameInstant(snapshot.zone)?.format(slotFormat) ?: "неизвестен")) }
             p { +"Показаны начала тренировок за выбранные даты, только записи, сохранённые на сервере. Изменения на телефоне могут ещё не прийти; отсутствие записи не гарантирует свободное время." }

@@ -29,7 +29,6 @@ import com.akenory.personalka.data.clients.ClientRow
 import com.akenory.personalka.domain.client.ClientRules
 import com.akenory.personalka.domain.model.ClientStatus
 import com.akenory.personalka.ui.components.MessageState
-import com.akenory.personalka.ui.components.protectedEdit
 import com.akenory.personalka.ui.components.Panel
 import com.akenory.personalka.ui.components.PanelActions
 import com.akenory.personalka.ui.icons.PIcons
@@ -133,13 +132,11 @@ fun MergeScreen(
                     onPrimary = {
                         val keep = if (keepMine) clientId else other.client.id
                         val gone = if (keepMine) other.client.id else clientId
-                        scope.launch {
-                            messages.protectedEdit { clients.merge(keep,gone) } ?: return@launch
-                            otherId = null
-                            nav.back()
-                            if (keep != clientId) nav.replace(ClientRoute.card(keep))
-                            messages.show("Карточки объединены")
-                        }
+                        otherId = null
+                        scope.launch { clients.merge(keep, gone) }
+                        nav.back()
+                        if (keep != clientId) nav.replace(ClientRoute.card(keep))
+                        messages.show("Карточки объединены")
                     },
                     secondary = "Отмена",
                     onSecondary = { otherId = null },

@@ -1,9 +1,6 @@
 package com.akenory.personalka.data.results
 
-import androidx.room3.withWriteTransaction
 import com.akenory.personalka.data.db.PersonalkaDatabase
-import com.akenory.personalka.data.sync.LinkedEditTarget
-import com.akenory.personalka.data.sync.requireNoProtectedLinked
 import com.akenory.personalka.data.db.SyncFields
 import com.akenory.personalka.data.db.entity.ResultEntity
 import com.akenory.personalka.domain.Ids
@@ -49,28 +46,14 @@ class ResultRepository(private val db: PersonalkaDatabase, private val clock: ()
      * Новый результат ([id] = `null`) или правка. Сообщение — «Личный рекорд, − 7,00», если результат быстрее
      * прежнего лучшего на этой дистанции (5.11), иначе «Результат сохранён».
      */
-    suspend fun save(draft: ResultDraft, id: String? = null): ResultSaved = db.withWriteTransaction {
-        id?.let { db.requireNoProtectedLinked(LinkedEditTarget.RESULT,it) }
-        saveInternal(draft,id,null)
-    }
-
-    /**
-     * Trusted typed proof only: caller has checked ownership, revision and absence within its outer write transaction.
-     * Same card result path, with a pre-reserved fresh UUID instead of generating another on retry.
-     */
-    internal suspend fun createWithReservedId(draft: ResultDraft, reservedId: String): ResultSaved {
-        require(Ids.V7_PATTERN.matches(reservedId) && trainings.result(reservedId) == null)
-        return saveInternal(draft, null, reservedId)
-    }
-
-    private suspend fun saveInternal(draft: ResultDraft, id: String?, reservedId: String?): ResultSaved {
+    suspend fun save(draft: ResultDraft, id: String? = null): ResultSaved {
         val now = clock()
         val others = trainings.resultsOf(draft.clientId).map { it.toItem() }
         val gain = ResultRules.recordGain(others, draft.event, draft.timeCs, exceptId = id)
         val before = id?.let { trainings.result(it) }
         val sync = before?.sync?.touched(now) ?: SyncFields.new(coachId(), now)
         val entity = ResultEntity(
-            id = before?.id ?: reservedId ?: Ids.newId(now),
+            id = before?.id ?: Ids.newId(now),
             sync = sync,
             clientId = draft.clientId,
             date = draft.date,
@@ -87,24 +70,20 @@ class ResultRepository(private val db: PersonalkaDatabase, private val clock: ()
     }
 
     /** «Удалить» в форме результата; «Отменить» возвращает его. Нет такого — `null`. */
-    suspend fun delete(id: String): ResultUndo? = db.withWriteTransaction {
-        val result = trainings.result(id)?.takeIf { it.sync.deletedAt == null } ?: return@withWriteTransaction null
-        db.requireNoProtectedLinked(LinkedEditTarget.RESULT,id)
+    suspend fun delete(id: String): ResultUndo? {
+        val result = trainings.result(id)?.takeIf { it.sync.deletedAt == null } ?: return null
         trainings.upsertResult(result.copy(sync = result.sync.deleted(clock())))
-        ResultUndo(id, result)
+        return ResultUndo(id, result)
     }
 
     /** «Отменить»: запись становится такой, какой была до действия; новая — удаляется. */
     suspend fun undo(undo: ResultUndo) {
-        db.withWriteTransaction {
-            val now = clock()
-            val current = trainings.result(undo.id) ?: return@withWriteTransaction
-            db.requireNoProtectedLinked(LinkedEditTarget.RESULT,undo.id)
-            val before = undo.before
-            trainings.upsertResult(
-                if (before == null) current.copy(sync = current.sync.deleted(now)) else before.copy(sync = current.sync.touched(now).copy(deletedAt = before.sync.deletedAt)),
-            )
-        }
+        val now = clock()
+        val current = trainings.result(undo.id) ?: return
+        val before = undo.before
+        trainings.upsertResult(
+            if (before == null) current.copy(sync = current.sync.deleted(now)) else before.copy(sync = current.sync.touched(now).copy(deletedAt = before.sync.deletedAt)),
+        )
     }
 
     private suspend fun coachId(): String = db.coachDao().currentCoach()?.id ?: error("Результаты появляются после первого запуска")

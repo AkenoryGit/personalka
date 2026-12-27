@@ -1018,32 +1018,70 @@ class MigrationTest {
     }
 
     @Test
-    fun version30PreservesPreUpgradeOutboxAndCreatesEmptyLocalLedger(): Unit = runBlocking {
-        val file=File.createTempFile("personalka-v30",".db")
-        file.delete()
-        val path=file.absolutePath
+    fun version30KeepsQueueAndGetsNoProtectedTables(): Unit = runBlocking {
+        val path = File.createTempFile("personalka-v30", ".db").also { it.delete() }.absolutePath
         try {
             BundledSQLiteDriver().open(path).useConnection { raw ->
-                createVersion(raw,30)
-                raw.exec("INSERT INTO sync_outbox(entity,rowId,updatedAt) VALUES('training','legacy-pending',123)")
+                createVersion(raw, 30)
+                raw.exec("INSERT INTO sync_outbox (entity, rowId, updatedAt) VALUES ('training', 'waiting', 123)")
             }
-            val db=personalkaDatabase(path)
+            val db = personalkaDatabase(path)
             try {
-                assertEquals("legacy-pending",db.syncDao().next(2).single().rowId)
-                assertEquals(123L,db.syncDao().next(2).single().updatedAt)
-            }finally{db.close()}
-            BundledSQLiteDriver().open(path).useConnection{raw->
-                assertEquals(31L,raw.long("PRAGMA user_version"))
-                for(table in listOf("sync_cas_mode","sync_cas_shadow","sync_cas_pending","sync_cas_receipt"))
-                    assertEquals(0L,raw.long("SELECT COUNT(*) FROM "+table))
-                assertEquals(1L,raw.long("SELECT COUNT(*) FROM sync_outbox"))
+                assertEquals(listOf("waiting" to 123L), db.syncDao().next(10).map { it.rowId to it.updatedAt })
+            } finally {
+                db.close()
             }
-        }finally{deleteDatabase(path)}
+            BundledSQLiteDriver().open(path).useConnection { raw ->
+                assertEquals(0L, raw.long("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'sync_cas_%'"))
+            }
+        } finally {
+            deleteDatabase(path)
+        }
+    }
+
+    /** Телефон из проверочной сборки с включённым «защищённым режимом»: записи на месте, неотправленное — в обычной очереди. */
+    @Test
+    fun version31LeavesProtectedModeWithoutLosingUnsentEdits(): Unit = runBlocking {
+        val path = File.createTempFile("personalka-v31", ".db").also { it.delete() }.absolutePath
+        try {
+            BundledSQLiteDriver().open(path).useConnection { raw ->
+                createVersion(raw, 31)
+                for ((id, name, at) in listOf(Triple("k1", "Борис", 500), Triple("k2", "Пётр", 600), Triple("k3", "Иван", 700))) {
+                    raw.exec("INSERT INTO client (id, lastName, firstName, isAdult, cabinetEnabled, status, source, coachId, createdAt, updatedAt, version) VALUES ('$id', 'Клёнов', '$name', 1, 1, 'ACTIVE', 'MANUAL', 'c1', 1, $at, 1)")
+                }
+                raw.exec("INSERT INTO sync_cas_mode (id, epoch) VALUES ('owner', 'e1')")
+                raw.exec("CREATE TABLE sync_cas_receipt_ack (entity TEXT NOT NULL, rowId TEXT NOT NULL)")
+                // k1 ждёт только в очереди режима, k2 — в обеих, k3 уже ушёл; строка «нет такой» — запись стёрта.
+                for (id in listOf("k1", "k2", "gone")) {
+                    raw.exec("INSERT INTO sync_cas_pending (entity, rowId, epoch, state) VALUES ('client', '$id', 'e1', 'PENDING')")
+                }
+                raw.exec("INSERT INTO sync_outbox (entity, rowId, updatedAt) VALUES ('client', 'k2', 601)")
+                raw.exec(
+                    "CREATE TRIGGER proof_cas_client_update AFTER UPDATE ON client BEGIN " +
+                        "INSERT OR REPLACE INTO sync_cas_pending (entity, rowId, epoch, state) VALUES ('client', NEW.id, 'e1', 'PENDING'); END",
+                )
+            }
+            val db = personalkaDatabase(path)
+            try {
+                assertEquals(setOf("k1" to 500L, "k2" to 601L), db.syncDao().next(10).map { it.rowId to it.updatedAt }.toSet())
+                val k3 = db.clientDao().client("k3")!!
+                assertEquals("Иван", k3.firstName)
+                db.clientDao().upsertClient(k3.copy(firstName = "Ваня", sync = k3.sync.touched(800)))
+                assertEquals(3, db.syncDao().pending(), "Правка после перехода пишется и встаёт в обычную очередь")
+            } finally {
+                db.close()
+            }
+            BundledSQLiteDriver().open(path).useConnection { raw ->
+                assertEquals(0L, raw.long("SELECT COUNT(*) FROM sqlite_master WHERE sql LIKE '%sync_cas_%'"))
+            }
+        } finally {
+            deleteDatabase(path)
+        }
     }
 
     @Test
-    fun newDatabaseIsVersion31() {
-        assertEquals(31, PersonalkaDatabase.VERSION)
+    fun newDatabaseIsVersion32() {
+        assertEquals(32, PersonalkaDatabase.VERSION)
         assertTrue((1..16).all { schemaFile(it).exists() }, "Схемы версий 1–16 хранятся: по ним строятся переходы")
     }
 }

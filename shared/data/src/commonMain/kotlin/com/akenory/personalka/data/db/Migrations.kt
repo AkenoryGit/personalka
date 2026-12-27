@@ -4,9 +4,10 @@ import androidx.room3.migration.Migration
 import androidx.sqlite.SQLiteConnection
 import com.akenory.personalka.domain.model.TrainingKind
 import com.akenory.personalka.domain.reference.ReferenceRules
+import com.akenory.personalka.domain.sync.SyncRules
 
 /** Переходы базы со старых версий: телефон с прежней сборкой открывает базу без потерь. */
-internal val PersonalkaMigrations: Array<Migration> = arrayOf(Migration1To2, Migration2To3, Migration3To4, Migration4To5, Migration5To6, Migration6To7, Migration7To8, Migration8To9, Migration9To10, Migration10To11, Migration11To12, Migration12To13, Migration13To14, Migration14To15, Migration15To16, Migration16To17, Migration17To18, Migration18To19, Migration19To20, Migration20To21, Migration21To22, Migration22To23, Migration23To24, Migration24To25, Migration25To26, Migration26To27, Migration27To28, Migration28To29, Migration29To30, Migration30To31)
+internal val PersonalkaMigrations: Array<Migration> = arrayOf(Migration1To2, Migration2To3, Migration3To4, Migration4To5, Migration5To6, Migration6To7, Migration7To8, Migration8To9, Migration9To10, Migration10To11, Migration11To12, Migration12To13, Migration13To14, Migration14To15, Migration15To16, Migration16To17, Migration17To18, Migration18To19, Migration19To20, Migration20To21, Migration21To22, Migration22To23, Migration23To24, Migration24To25, Migration25To26, Migration26To27, Migration27To28, Migration28To29, Migration29To30, Migration30To31, Migration31To32)
 
 /**
  * Что сделать с базой старой версии перед первым переходом (ТЗ 10.2): копия всех таблиц ([connection] — база ещё
@@ -433,13 +434,41 @@ internal object Migration29To30 : Migration(29, 30) {
     }
 }
 
-/** Версия 31: только локальные пустые служебные таблицы proof. Данные и существующая очередь не меняются. */
+/**
+ * Версия 31: таблицы «защищённого режима» прежнего помощника. Была только в сборках для проверки; в выпущенные версии
+ * не вошла. Переход остаётся, чтобы путь от версии 30 к 32 и от 31 к 32 был один ([Migration31To32]).
+ */
 internal object Migration30To31 : Migration(30, 31) {
     override suspend fun migrate(connection: SQLiteConnection) {
         connection.exec("CREATE TABLE IF NOT EXISTS `sync_cas_mode` (`id` TEXT NOT NULL, `epoch` TEXT NOT NULL, PRIMARY KEY(`id`))")
         connection.exec("CREATE TABLE IF NOT EXISTS `sync_cas_shadow` (`entity` TEXT NOT NULL, `rowId` TEXT NOT NULL, `epoch` TEXT NOT NULL, `seq` INTEGER NOT NULL, `canonicalJson` TEXT NOT NULL, PRIMARY KEY(`entity`, `rowId`))")
         connection.exec("CREATE TABLE IF NOT EXISTS `sync_cas_pending` (`entity` TEXT NOT NULL, `rowId` TEXT NOT NULL, `epoch` TEXT NOT NULL, `baseSeq` INTEGER, `baseJson` TEXT, `operationId` TEXT, `requestJson` TEXT, `state` TEXT NOT NULL, PRIMARY KEY(`entity`, `rowId`))")
         connection.exec("CREATE TABLE IF NOT EXISTS `sync_cas_receipt` (`operationId` TEXT NOT NULL, `entity` TEXT NOT NULL, `rowId` TEXT NOT NULL, `epoch` TEXT NOT NULL, `seq` INTEGER NOT NULL, `version` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`operationId`))")
+    }
+}
+
+/**
+ * Версия 32: «защищённый режим» убран, телефон снова обменивается обычной очередью (7.2). Ничего из записей тренера не
+ * стирается: правка, которая ждала отправки в прежней очереди режима, переходит в обычную, если её там ещё нет.
+ * Триггеры режима убираются до таблиц: оставшийся триггер на стёртую таблицу не дал бы записать ни одной правки.
+ */
+internal object Migration31To32 : Migration(31, 32) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        val tables = connection.rows("SELECT name FROM sqlite_master WHERE type = 'table'").map { it[0] }.toSet()
+        connection.rows("SELECT name FROM sqlite_master WHERE type = 'trigger' AND sql LIKE '%sync_cas_%'").forEach { (name) ->
+            connection.exec("DROP TRIGGER `$name`")
+        }
+        if ("sync_cas_pending" in tables && "sync_outbox" in tables) {
+            connection.rows("SELECT DISTINCT entity FROM sync_cas_pending").map { it[0] }
+                .filter { it in SyncRules.ENTITIES && it in tables }
+                .forEach { entity ->
+                    connection.exec(
+                        "INSERT OR IGNORE INTO sync_outbox (entity, rowId, updatedAt) SELECT '$entity', t.id, t.updatedAt FROM `$entity` t " +
+                            "JOIN sync_cas_pending p ON p.entity = '$entity' AND p.rowId = t.id",
+                    )
+                }
+        }
+        tables.filter { it.startsWith("sync_cas_") }.forEach { connection.exec("DROP TABLE `$it`") }
     }
 }
 
