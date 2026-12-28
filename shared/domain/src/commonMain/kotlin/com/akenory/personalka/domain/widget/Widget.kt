@@ -8,10 +8,8 @@ import com.akenory.personalka.domain.format.RuText
 import com.akenory.personalka.domain.format.RuText.NBSP
 import com.akenory.personalka.domain.home.HomeRules
 import com.akenory.personalka.domain.home.HomeSlot
-import com.akenory.personalka.domain.money.PlanPace
 import com.akenory.personalka.domain.money.Payout
 import com.akenory.personalka.domain.money.SalaryMonth
-import com.akenory.personalka.domain.money.SalaryPlan
 import com.akenory.personalka.domain.watch.WatchSlot
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
@@ -21,54 +19,59 @@ import kotlinx.datetime.daysUntil
 import kotlinx.datetime.plus
 
 /**
- * «Деньги» для виджета (шаг 5.9): готовые строки — те же функции, что у карточки «Деньги» на «Главной» (ТЗ 5.2), чтобы
- * цифры в виджете и в приложении не расходились. Полоса плана — в тысячных долях плана: [done] проведено, [forecast]
- * прогноз; плана нет — `null`, полосы и оценки нет.
+ * «Деньги» для виджетов (шаги 5.9 и 5.58): готовые строки — теми же расчётами, что карточка «Деньги» на «Главной»
+ * (ТЗ 5.2). Рисунки — без сумм: [curve] и [ahead] — точки графика «Зарплаты» (заработано с начала месяца по
+ * сегодня и прогноз с сегодня до конца), [planLevel] — линия плана, всё в тысячных долях высоты графика; [heat] — сила
+ * цвета дня в календаре, 0–4, с 1-го числа. [done] — сколько плана проведено, в тысячных. Плана нет — [done],
+ * [planPercent] и [planLevel] `null`. Суммы скрыты глазом «Главной» — [hidden], рисунки остаются.
+ *
+ * @param monthEnd «к концу ≈ 186 400 ₽»; суммы скрыты — «к концу ≈ 104 %»; всё проведено — `null`.
+ * @param todayGain «+6 900 ₽ сегодня», с утра — «сегодня ≈ 13 880 ₽»; тренировок сегодня нет — `null`.
+ * @param dayLabel [daySum] «Дня»: «Сегодня» и «+6 900 ₽», с утра — «Сегодня будет» и «≈ 13 880 ₽».
+ * @param planToday план выполнен именно сегодня.
  */
 data class WidgetMoney(
-    val title: String,
     val monthName: String,
-    val tierChip: String?,
-    val tier: Int,
-    val today: String,
-    val todayWill: String,
-    val todayPt: String,
-    val todayCancelled: String?,
     val month: String,
-    val monthWill: String,
-    val monthPt: String,
-    val monthCancelled: String?,
-    val done: Int?,
-    val forecast: Int?,
-    val pace: String?,
-    val paceShort: String?,
-    val behind: Boolean,
-    val ptTier: String,
-    val todaySigned: String = today,
+    val monthEnd: String? = null,
+    val todayGain: String? = null,
+    val dayLabel: String = WidgetRules.TODAY,
+    val daySum: String? = null,
+    val done: Int? = null,
     val planPercent: String? = null,
-    val poolNote: String? = null,
     val planDone: Boolean = false,
+    val planToday: Boolean = false,
+    val curve: List<Int> = emptyList(),
+    val ahead: List<Int> = emptyList(),
+    val planLevel: Int? = null,
+    val heat: List<Int> = emptyList(),
+    val tier: Int = 1,
     val ptCount: Int = 0,
     val tierNext: Int? = null,
     val tierToNext: Int? = null,
     val hasTiers: Boolean = false,
     val paydayDate: LocalDate? = null,
     val paydayAmount: String? = null,
-    val paydayFrom: LocalDate? = null,
     val hidden: Boolean = false,
 ) {
-    /** Оценка под полосой плана в маленьком «Месяце» (шаг 5.54): «прогноз 115 %» — «плана» там не помещается. */
-    val paceTiny: String? get() = paceShort?.removeSuffix(" плана")
+    /** «94 %» — в «Месяце», где слову «плана» тесно. */
+    val percent: String? get() = planPercent?.removeSuffix(" плана")
 }
 
-/** Настроение талисмана «Тюля» в ярком виджете (шаг 5.9б): машет ластой или спит. */
-enum class WidgetMood { WAVE, SLEEP }
+/** Настроение Тюли (шаг 5.58): утро до первой, тренировка, скоро следующая, перерыв, сон, план выполнен. */
+enum class WidgetMood { HELLO, TRAIN, SOON, REST, SLEEP, WIN }
 
-/** Талисман: крупная фраза [title], строка [line] и плашка [pill] — имя следующей или заработок дня. */
-data class WidgetMascot(val mood: WidgetMood, val title: String, val line: String, val pill: String?)
+/** Талисман: крупная фраза [title], строка [line] и плашка [pill]; вместо плашки — отсчёт «через 9:42» до [until]. */
+data class WidgetMascot(val mood: WidgetMood, val title: String, val line: String, val pill: String?, val until: LocalDateTime? = null)
 
-/** Ближайшая выплата: [date], сумма [amount] в копейках, прошлая выплата [from]. */
-data class WidgetPayday(val date: LocalDate, val amount: Long, val from: LocalDate?)
+/** Ближайшая выплата: [date], сумма всех выплат этого дня [amount] в копейках. */
+data class WidgetPayday(val date: LocalDate, val amount: Long)
+
+/**
+ * «Бонус» (шаг 5.58): «ещё 14 ПТ» и «до ступени 3», на последней — «Ступень 3» и «максимум»; [part] — сколько до
+ * следующей пройдено, в тысячных. Тюля стоит на ступени [tier], золотая — следующая, на последней ([top]) — он сам на ней.
+ */
+data class WidgetBonus(val part: Int, val big: String, val small: String, val tier: Int, val top: Boolean)
 
 /**
  * Тренировка в виджете: то же, что на часах, плюс ключ цвета [color] — полоска слева, как в расписании «Главной».
@@ -86,126 +89,184 @@ data class WidgetDay(
     val todo: Int = 0,
 )
 
-/** Строка расписания под «Сейчас»: «12:00 ▍ Морозов Д. · ПТ · ББ». */
+/** Строка расписания: «12:00 ▍ Морозов Д. · ПТ · ББ». */
 data class WidgetRow(val id: String, val time: String, val name: String, val typePlace: String, val color: String)
 
 /** Состояние «Ближайшей» в виджете. */
 enum class WidgetPhase { NOW, NEXT, DONE, EMPTY }
 
+/** Тренировка сегодня на ленте большого виджета и на дуге «Дня»: минуты от полуночи. */
+data class WidgetMark(val id: String, val from: Int, val to: Int, val color: String, val done: Boolean, val running: Boolean)
+
+/** День лентой (шаг 5.58): с [from] до [to] минут от полуночи — 07–21, шире, если тренировки раньше или позже. */
+data class WidgetStrip(val from: Int, val to: Int, val now: Int, val marks: List<WidgetMark>)
+
 /**
- * Что показывает виджет в минуту [WidgetRules.view]: шапка «Сейчас · 11:00–11:50» и справа «до 11:50»; имя и
- * «ПТ · ББ»; [progress] — сколько прошло у идущей, в тысячных; [next] — следующие сегодня, сколько влезает, и [more] — «ещё 7 ·
- * последняя в 20:00». Сегодня всё — шапка «Сегодня всё · завтра первая», ниже первая следующая.
+ * Главное о ближайшей (шаг 5.58) — для «Сейчас» и карточки большого виджета: подпись [note], под ней отсчёт до [until]
+ * или готовое время [big]; [sub] — «ПТ · ББ · до 11:50»; [bottom] — нижняя строка «Сейчас»: «в 12:00 Морозов Д.».
+ */
+data class WidgetClock(val note: String, val big: String?, val until: LocalDateTime?, val sub: String?, val bottom: String?)
+
+/** «Дорожка»: подпись, имя, время в плашке, «ПТ · ББ»; [progress] — где Тюля на дорожке, в тысячных. */
+data class WidgetLane(val label: String, val name: String, val pill: String?, val sub: String?, val progress: Int)
+
+/** «День»: «Сегодня» и «+6 900 ₽», внизу «3 из 12»; денег нет — вместо суммы «12 тренировок». */
+data class WidgetToday(val label: String, val big: String, val bottom: String?)
+
+/**
+ * Что показывают виджеты в минуту [WidgetRules.view]. [progress] — сколько прошло у идущей, в тысячных; [next] — следующие
+ * сегодня, а когда сегодня всё — завтрашние после первой: сколько влезает, и [more] — «ещё 7 · последняя в 20:00».
  */
 data class WidgetView(
     val phase: WidgetPhase,
-    val header: String,
-    val right: String?,
     val label: String,
     val id: String?,
     val name: String?,
     val typePlace: String?,
     val color: String?,
+    val start: LocalDateTime?,
+    val end: LocalDateTime?,
     val whenText: String?,
     val progress: Int?,
     val next: List<WidgetRow>,
     val more: String?,
-    val count: String?,
     val money: WidgetMoney?,
     val todo: Int?,
-    val todayTotal: Int = 0,
-    val todayDone: Int = 0,
-    val laneSub: String? = null,
-    val dayLine: String? = null,
-    val mascot: WidgetMascot? = null,
+    val clock: WidgetClock,
+    val lane: WidgetLane,
+    val today: WidgetToday,
+    val strip: WidgetStrip?,
+    val mascot: WidgetMascot,
 )
 
-/** Правила виджетов (шаг 5.9). Выбор «Ближайшей» — тем же правилом, что на «Главной» (ТЗ 5.2). */
+/** Правила виджетов (шаги 5.9 и 5.58). Выбор «Ближайшей» — тем же правилом, что на «Главной» (ТЗ 5.2). */
 object WidgetRules {
     private const val DOT = " · "
 
-    /** Сколько следующих тренировок под «Сейчас» у большого виджета наименьшей высоты; выше — больше (шаг 5.9а). */
+    /** Сколько следующих тренировок у большого виджета наименьшей высоты; выше — больше (шаг 5.9а). */
     const val NEXT_ROWS: Int = 2
 
     /** Больше строк большой виджет не показывает: остальное — в «ещё N · последняя в …». */
     const val MAX_ROWS: Int = 8
 
-    /** Пока тренировка идёт, полоска хода обновляется так часто — минутами. */
-    const val RUNNING_REFRESH_MIN: Int = 10
+    /** Пока тренировка идёт, полоска хода и Тюля на дорожке сдвигаются так часто — минутами. */
+    const val RUNNING_REFRESH_MIN: Int = 5
+
+    /** В перерыве сдвигаются черта «сейчас» на ленте и солнце «Дня» — реже: спешить некуда. */
+    const val BREAK_REFRESH_MIN: Int = 15
+
+    /** За столько минут до начала — «Скоро!» и отсчёт. */
+    const val SOON_MIN: Int = 15
+
+    /** Ночь для Тюли: до пяти утра и с девяти вечера; днём в выходной он в тёмных очках, ночью спит. */
+    private const val MORNING = 5
+    private const val EVENING = 21
+
+    /** Первая так скоро, что спать уже поздно, — минутами. */
+    private const val WAKE_BEFORE_MIN = 120
+
+    /** Лента дня — с 07 до 21, как рабочий день клуба. */
+    private const val STRIP_FROM = 7 * 60
+    private const val STRIP_TO = 21 * 60
+    private const val DAY_MIN = 24 * 60
 
     /**
      * Деньги для виджета из месяца «Главной» (зарплата настроена, месяц текущий — проверяет приложение). [hidden] —
-     * суммы скрыты глазом «Главной» (шаг 5.52): вместо них точки, проценты, ПТ и ступень остаются.
+     * суммы скрыты глазом «Главной» (шаг 5.52): вместо них точки, проценты, ступень и рисунки остаются.
      */
     fun money(view: SalaryMonth, today: LocalDate, payouts: List<Payout> = emptyList(), hidden: Boolean = false): WidgetMoney {
-        val earnedToday = view.today ?: 0
-        val donePt = view.todayPt ?: 0
-        val plan = view.plan
-        val pace = SalaryPlan.pace(view.pay.earned, view.pay.forecast, plan)
-        val (done, forecast) = if (plan != null && plan > 0 && pace != null) {
-            val d = permille(view.pay.earned, plan)
-            d to maxOf(d, permille(view.pay.forecast, plan))
-        } else {
-            null to null
-        }
-        val tier = view.tiers?.tier ?: 1
-        return WidgetMoney(
-            title = HomeFormat.moneyTitle(today),
+        val earned = view.today ?: 0
+        val ahead = view.todayAhead ?: 0
+        val plan = view.plan?.takeIf { it > 0 }
+        val chart = view.chart
+        val payday = payday(payouts, today)
+        val money = WidgetMoney(
             monthName = DateFormat.month(today).replaceFirstChar { it.uppercaseChar() },
-            tierChip = HomeFormat.tierChip(view.tiers),
-            tier = tier,
-            today = MoneyFormat.rub(earnedToday),
-            todayWill = HomeFormat.willBe(earnedToday, earnedToday + (view.todayAhead ?: 0)),
-            todayPt = HomeFormat.ptLine(donePt, donePt + (view.todayPtAhead ?: 0)),
-            todayCancelled = HomeFormat.cancelledLine(view.todayCancelled ?: 0),
             month = MoneyFormat.rub(view.pay.earned),
-            // Шаг 5.10в: «будет» — без снятых типов, план и бассейн — по полному прогнозу.
-            monthWill = HomeFormat.willBe(view.pay.earned, view.shown.forecast),
-            monthPt = HomeFormat.ptLine(view.pay.ptCount, view.shown.likelyPtCount),
-            monthCancelled = HomeFormat.cancelledLine(view.monthCancelled),
-            done = done,
-            forecast = forecast,
-            pace = pace?.let { HomeFormat.pace(it, view.percent ?: 0, view.forecastPercent ?: 0, view.shortfall?.pts) },
-            paceShort = pace?.let { paceShort(it, view.percent ?: 0, view.forecastPercent ?: 0) },
-            behind = pace == PlanPace.BEHIND,
-            ptTier = RuText.digits(view.pay.ptCount.toLong()) + NBSP + "ПТ" + (view.tiers?.let { DOT + "ступень " + it.tier } ?: ""),
-            todaySigned = MoneyFormat.signedRub(earnedToday),
+            // Шаг 5.10в: сумма к концу — без снятых типов, как «будет» на «Главной»; план — по полному прогнозу.
+            monthEnd = if (view.shown.forecast > view.pay.earned) TO_END + MoneyFormat.approxRub(view.shown.forecast) else null,
+            todayGain = when {
+                earned != 0L -> MoneyFormat.signedRub(earned) + " сегодня"
+                ahead > 0 -> "сегодня " + MoneyFormat.approxRub(ahead)
+                else -> null
+            },
+            dayLabel = if (earned == 0L && ahead > 0) TODAY_WILL else TODAY,
+            daySum = if (earned == 0L && ahead > 0) MoneyFormat.approxRub(ahead) else MoneyFormat.signedRub(earned),
+            done = plan?.let { permille(view.pay.earned, it) },
             planPercent = view.percent?.let { "$it$NBSP% плана" },
-            poolNote = pace?.let { poolNote(it, view.forecastPercent ?: 0) },
-            planDone = pace == PlanPace.DONE,
+            planDone = plan != null && view.pay.earned >= plan,
+            planToday = plan != null && reachedOn(today.day, chart.earned, plan),
+            curve = chart.earned.map { permille(it, chart.top) },
+            ahead = chart.forecast.map { permille(it, chart.top) },
+            planLevel = plan?.let { permille(it, chart.top) },
+            heat = heat(daily(view, today)),
+            tier = view.tiers?.tier ?: 1,
             ptCount = view.pay.ptCount,
             tierNext = view.tiers?.nextFrom,
             tierToNext = view.tiers?.toNext,
             hasTiers = view.tiers != null,
-        ).withPayday(payday(payouts, today)).let { if (hidden) it.hideSums() else it }
+            paydayDate = payday?.date,
+            paydayAmount = payday?.let { MoneyFormat.approxRub(it.amount) },
+        )
+        if (!hidden) return money
+        return money.hideSums().copy(
+            monthEnd = view.forecastPercent?.takeIf { money.monthEnd != null }?.let { "$TO_END≈$NBSP$it$NBSP%" },
+        )
     }
 
     /** Суммы — точками: телефон с виджетами лежит на бортике, их видят все. */
     internal fun WidgetMoney.hideSums(): WidgetMoney = copy(
-        today = HomeFormat.HIDDEN_SUM, todayWill = HomeFormat.HIDDEN, todaySigned = HomeFormat.HIDDEN_SUM,
-        month = HomeFormat.HIDDEN_SUM, monthWill = HomeFormat.HIDDEN, paydayAmount = null, hidden = true,
+        month = HomeFormat.HIDDEN_SUM, monthEnd = null, todayGain = null, dayLabel = TODAY, daySum = HomeFormat.HIDDEN_SUM,
+        paydayAmount = null, hidden = true,
     )
 
     /**
+     * Деньги на день [today]: свои — как есть; вчерашние в том же месяце — без сегодняшней части. На iPhone приложение
+     * считает только на экране, и утром до первого запуска месяц в виджете всё равно верный. Другой месяц — `null`.
+     */
+    private fun WidgetMoney.on(date: LocalDate, today: LocalDate): WidgetMoney? = when {
+        date == today -> this
+        date < today && date.year == today.year && date.month == today.month ->
+            copy(todayGain = null, dayLabel = TODAY, daySum = null, planToday = false)
+        else -> null
+    }
+
+    private fun daily(view: SalaryMonth, today: LocalDate): List<Long> {
+        val out = LongArray(today.day)
+        view.days.forEach { if (it.date.year == today.year && it.date.month == today.month && it.date.day <= today.day) out[it.date.day - 1] += it.amount }
+        return out.toList()
+    }
+
+    /**
+     * Сила цвета дня в «Месяце»: 0 — ничего не заработано, 4 — лучшие дни. Мера — девять десятых дней: разовая премия
+     * не делает остальные дни бледными; обычные дни различаются, даже когда меньше половины лучшего нет.
+     */
+    internal fun heat(days: List<Long>): List<Int> {
+        val paid = days.filter { it > 0 }.sorted()
+        if (paid.isEmpty()) return days.map { 0 }
+        val high = paid[(paid.size - 1) * 9 / 10]
+        val low = minOf(paid.first(), high / 2)
+        return days.map { d ->
+            when {
+                d <= 0 -> 0
+                d >= high || high == low -> 4
+                else -> (1 + (3 * (d - low) + (high - low) / 2) / (high - low)).toInt().coerceIn(1, 4)
+            }
+        }
+    }
+
+    /** План перейдён именно в день [day]: накануне ещё не хватало. */
+    private fun reachedOn(day: Int, earned: List<Long>, plan: Long): Boolean =
+        day in 1..earned.lastIndex && earned[day] >= plan && earned[day - 1] < plan
+
+    /**
      * Ближайшая выплата для «До получки» (шаг 5.9б): из выплат прошлого и текущего месяца — первая с сегодняшнего дня,
-     * сумма всех выплат этого дня (остаток на карту и наличные 10-го — вместе); [WidgetPayday.from] — прошлая выплата,
-     * от неё полоска дней.
+     * сумма всех выплат этого дня (остаток на карту и наличные 10-го — вместе).
      */
     fun payday(payouts: List<Payout>, today: LocalDate): WidgetPayday? {
         val paid = payouts.filter { it.amount > 0 }
         val next = paid.filter { it.date >= today }.minByOrNull { it.date } ?: return null
-        val amount = paid.filter { it.date == next.date }.sumOf { it.amount }
-        return WidgetPayday(next.date, amount, paid.filter { it.date < today }.maxOfOrNull { it.date })
-    }
-
-    private fun WidgetMoney.withPayday(p: WidgetPayday?): WidgetMoney =
-        if (p == null) this else copy(paydayDate = p.date, paydayAmount = MoneyFormat.approxRub(p.amount), paydayFrom = p.from)
-
-    /** «Бассейн плана»: «Прогноз 115 % — план переплывёте», выполнен — «План выполнен — вода через край». */
-    fun poolNote(pace: PlanPace, forecastPercent: Int): String = when (pace) {
-        PlanPace.DONE -> "План выполнен — вода через край"
-        PlanPace.ON_TRACK -> "Прогноз $forecastPercent$NBSP% — план переплывёте"
-        PlanPace.BEHIND -> "Прогноз $forecastPercent$NBSP% — поднажмём"
+        return WidgetPayday(next.date, paid.filter { it.date == next.date }.sumOf { it.amount })
     }
 
     /** «До получки»: крупное число дней и подпись — «2» «дня»; в день выплаты — пусто и «сегодня!». */
@@ -220,218 +281,240 @@ object WidgetRules {
         return listOfNotNull(DateFormat.dayMonth(date), m.paydayAmount).joinToString(DOT)
     }
 
-    /** Плашка Тюли, когда день закончен: «+12 400 ₽ за день»; суммы скрыты — без плашки. */
-    private fun dayPill(m: WidgetMoney?): String? = m?.takeIf { !it.hidden }?.let { it.todaySigned + " за день" }
-
-    /** Полоска «До получки»: всего дней между выплатами и сколько прошло; прошлой выплаты нет — `null`. */
-    fun paydayBar(m: WidgetMoney, today: LocalDate): Pair<Int, Int>? {
-        val from = m.paydayFrom ?: return null
-        val to = m.paydayDate ?: return null
-        val total = from.daysUntil(to)
-        if (total <= 0) return null
-        return total to from.daysUntil(today).coerceIn(0, total)
-    }
-
-    /**
-     * «Заряд бонуса»: доля кольца в тысячных, крупно «63 ПТ» и подпись «до бонуса»; на ступени 2 — «до ступени 3»,
-     * на последней — полное кольцо и «максимум». Ступеней нет — `null`.
-     */
-    fun bonus(m: WidgetMoney): Triple<Int, String, String>? {
+    /** «Бонус»: «ещё 63 ПТ» «до бонуса», со второй ступени — «до ступени 3»; ступеней нет — `null`. */
+    fun bonus(m: WidgetMoney): WidgetBonus? {
         if (!m.hasTiers) return null
         val next = m.tierNext
         val left = m.tierToNext
-        if (next == null || left == null) return Triple(1000, "Ступень " + m.tier, "максимум")
+        if (next == null || left == null) return WidgetBonus(1000, "Ступень " + m.tier, "максимум", m.tier, top = true)
         val part = (m.ptCount.coerceAtLeast(0) * 1000 / next.coerceAtLeast(1)).coerceIn(0, 1000)
-        return Triple(part, RuText.digits(left.toLong()) + NBSP + "ПТ", if (m.tier <= 1) "до бонуса" else "до ступени " + (m.tier + 1))
-    }
-
-    /** Короткая оценка для маленького виджета: «прогноз 115 % плана», «выполнено 104 %». */
-    fun paceShort(pace: PlanPace, percent: Int, forecastPercent: Int): String = when (pace) {
-        PlanPace.DONE -> "выполнено $percent$NBSP%"
-        else -> "прогноз $forecastPercent$NBSP% плана"
+        val small = if (m.tier <= 1) "до бонуса" else "до ступени " + (m.tier + 1)
+        return WidgetBonus(part, "ещё " + RuText.digits(left.toLong()) + NBSP + "ПТ", small, m.tier, top = false)
     }
 
     private fun permille(part: Long, whole: Long): Int = ((part * 1000) / whole).coerceIn(0, 1000).toInt()
 
-    /**
-     * Что показать в минуту [now]; под «Сейчас» — до [rows] следующих сегодня. Деньги и дела — только за свой день:
-     * вчерашние не показываются.
-     */
+    /** Что показать в минуту [now]; следующих — до [rows]. Дела — только за свой день: вчерашние не показываются. */
     fun view(day: WidgetDay, now: LocalDateTime, rows: Int = NEXT_ROWS): WidgetView {
         val today = now.date
-        val active = day.slots
-        val nearest = nearest(active, now)
-        val money = day.money.takeIf { day.date == today }
+        val money = day.money?.on(day.date, today)
         val todo = day.todo.takeIf { day.date == today && it > 0 }
-        val todaySlots = active.filter { it.slot.start.date == today }
-        val todayTotal = todaySlots.size
-        val todayDone = todaySlots.count { it.slot.marked || it.slot.end <= now }
-        val dayLine = if (todayTotal == 0) null else RuText.digits(todayDone.toLong()) + " из " + RuText.digits(todayTotal.toLong()) + DOT + when (todayDone) {
-            0 -> "день впереди"
-            todayTotal -> "день закрыт!"
-            else -> "так держать"
+        val slots = day.slots.filter { it.slot.start.date == today }
+        val total = slots.size
+        val done = slots.count { finished(it.slot, now) }
+        val nearest = nearest(day.slots, now)
+        val s = nearest?.slot
+        val phase = when {
+            s == null -> WidgetPhase.EMPTY
+            s.start.date != today -> WidgetPhase.DONE
+            now >= s.start -> WidgetPhase.NOW
+            else -> WidgetPhase.NEXT
         }
-        if (nearest == null) {
-            return WidgetView(
-                phase = WidgetPhase.EMPTY, header = HomeFormat.todayDone(null, today), right = null, label = TODAY_DONE,
-                id = null, name = null, typePlace = null, color = null, whenText = null, progress = null,
-                next = emptyList(), more = null, count = null, money = money, todo = todo,
-                todayTotal = todayTotal, todayDone = todayDone, dayLine = dayLine,
-                mascot = if (todayTotal > 0) {
-                    WidgetMascot(WidgetMood.SLEEP, TODAY_DONE, "Отдыхайте! Впереди тренировок нет", dayPill(money))
-                } else {
-                    WidgetMascot(WidgetMood.SLEEP, "Выходной", "Тренировок впереди нет", null)
-                },
-            )
-        }
-        val s = nearest.slot
-        if (s.start.date != today) {
-            val dayCount = active.count { it.slot.start.date == s.start.date }
-            return WidgetView(
-                phase = WidgetPhase.DONE,
-                header = TODAY_DONE + DOT + firstLabel(s.start.date, today),
-                right = DateFormat.short(s.start.date) + NBSP + DateFormat.time(s.start.time),
-                label = TODAY_DONE,
-                id = s.id, name = name(s), typePlace = typePlace(s), color = nearest.color,
-                whenText = firstLabel(s.start.date, today),
-                progress = null, next = emptyList(),
-                more = dayLabel(s.start.date, today) + " " + RuText.count(dayCount, "тренировка", "тренировки", "тренировок"),
-                count = dayLabel(s.start.date, today) + " " + RuText.digits(dayCount.toLong()),
-                money = money, todo = todo,
-                todayTotal = todayTotal, todayDone = todayDone, dayLine = dayLine,
-                laneSub = typePlace(s) + DOT + firstLabel(s.start.date, today) + " в" + NBSP + DateFormat.time(s.start.time),
-                mascot = WidgetMascot(
-                    WidgetMood.SLEEP,
-                    TODAY_DONE,
-                    "Отдыхайте! " + HomeFormat.todayDone(s.start, today).removePrefix("Сегодня всё. "),
-                    dayPill(money.takeIf { todayTotal > 0 }),
-                ),
-            )
-        }
-        val running = now >= s.start
-        val later = laterToday(active, nearest, now)
+        val later = if (nearest == null) emptyList() else later(day.slots, nearest, now)
         val fit = rows.coerceIn(0, MAX_ROWS)
-        val shown = later.take(fit)
         val rest = later.drop(fit)
-        val todayCount = day.slots.count { it.slot.start.date == today }
         return WidgetView(
-            phase = if (running) WidgetPhase.NOW else WidgetPhase.NEXT,
-            header = (if (running) HomeFormat.NOW else NEXT) + DOT + DateFormat.timeRange(s.start, s.end),
-            right = if (running) "до" + NBSP + DateFormat.time(s.end.time) else "в" + NBSP + DateFormat.time(s.start.time),
-            label = if (running) HomeFormat.NOW else NEXT,
-            id = s.id, name = name(s), typePlace = typePlace(s), color = nearest.color,
-            whenText = if (running) "до" + NBSP + DateFormat.time(s.end.time) else "в" + NBSP + DateFormat.time(s.start.time),
-            progress = if (running) progress(s, now) else null,
-            next = shown.map { row(it) },
+            phase = phase,
+            label = when (phase) {
+                WidgetPhase.NOW -> HomeFormat.NOW
+                WidgetPhase.NEXT -> NEXT
+                else -> if (total > 0) TODAY_DONE else DAY_OFF
+            },
+            id = s?.id, name = s?.let { name(it) }, typePlace = s?.let { typePlace(it) }, color = nearest?.color,
+            start = s?.start, end = s?.end,
+            whenText = when (phase) {
+                WidgetPhase.NOW -> until(s!!.end)
+                WidgetPhase.EMPTY -> null
+                else -> at(s!!.start)
+            },
+            progress = if (phase == WidgetPhase.NOW) progress(s!!, now) else null,
+            next = later.take(fit).map { row(it) },
             more = if (rest.isEmpty()) {
                 null
             } else {
-                "ещё " + RuText.digits(rest.size.toLong()) + DOT + "последняя в" + NBSP + DateFormat.time(rest.last().slot.start.time)
+                "ещё " + RuText.digits(rest.size.toLong()) + DOT + "последняя " + at(rest.last().slot.start)
             },
-            count = "сегодня " + RuText.digits(todayCount.toLong()),
             money = money, todo = todo,
-            todayTotal = todayTotal, todayDone = todayDone, dayLine = dayLine,
-            laneSub = typePlace(s) + if (later.isEmpty()) DOT + "последняя" else DOT + "ещё " + RuText.digits(later.size.toLong()) + " сегодня",
-            mascot = mascot(running, todayDone, todayTotal, later.size, s, money),
+            clock = clock(phase, s, later, total, now),
+            lane = lane(phase, s, now),
+            today = today(money, total, done),
+            strip = strip(slots, now),
+            mascot = mascot(phase, s, later.size, total, done, money, now),
         )
     }
 
-    /**
-     * Когда перерисовать виджет: ближайшее из начала и конца тренировок, полуночи и — пока тренировка идёт — через
-     * [RUNNING_REFRESH_MIN] минут для полоски хода. Деньги после конца тренировки пересчитывает приложение.
-     */
-    fun nextUpdate(day: WidgetDay, now: LocalDateTime): LocalDateTime {
-        val midnight = LocalDateTime(now.date.plus(1, DateTimeUnit.DAY), LocalTime(0, 0))
-        val edges = day.slots.flatMap { listOf(it.slot.start, it.slot.end) }.filter { it > now }
-        val running = day.slots.any { it.slot.start <= now && now < it.slot.end && !it.slot.marked }
-        val tick = if (running) ClubTime.plusMinutes(now, RUNNING_REFRESH_MIN) else null
-        return (edges + listOfNotNull(tick, midnight)).min()
-    }
+    private fun finished(s: WatchSlot, now: LocalDateTime) = s.marked || s.end <= now
 
-    /** Талисман днём: утром до первой — «Поехали!», во время — «Плывём!», между — «Отлично!» или «Поднажмём!». */
-    private fun mascot(running: Boolean, done: Int, total: Int, later: Int, s: WatchSlot, money: WidgetMoney?): WidgetMascot {
-        val pill = name(s) + DOT + typePlace(s)
-        val left = if (later == 0) "последняя" else "ещё " + RuText.digits(later.toLong())
+    private fun soon(s: WatchSlot, now: LocalDateTime) = now < s.start && ClubTime.minutesBetween(now, s.start) <= SOON_MIN
+
+    /** «Сейчас» и карточка большого: идёт — отсчёт до конца, скоро — до начала, иначе — время. */
+    private fun clock(phase: WidgetPhase, s: WatchSlot?, later: List<WidgetSlot>, total: Int, now: LocalDateTime): WidgetClock {
+        if (s == null) return WidgetClock(if (total > 0) TODAY_DONE else DAY_OFF, null, null, NOTHING_AHEAD, null)
+        val type = typePlace(s)
         return when {
-            running -> WidgetMascot(WidgetMood.WAVE, "Плывём!", "до" + NBSP + DateFormat.time(s.end.time) + DOT + left, pill)
-            done == 0 -> WidgetMascot(
-                WidgetMood.WAVE,
-                "Поехали!",
-                "Сегодня " + RuText.count(total, "тренировка", "тренировки", "тренировок") + ", первая в" + NBSP + DateFormat.time(s.start.time),
-                pill,
+            phase == WidgetPhase.NOW -> WidgetClock(
+                "осталось", null, s.end, type + DOT + until(s.end),
+                later.firstOrNull()?.let { at(it.slot.start) + " " + name(it.slot) } ?: LAST,
             )
-            money?.behind == true -> WidgetMascot(WidgetMood.WAVE, "Поднажмём!", "Дальше в" + NBSP + DateFormat.time(s.start.time) + DOT + left, pill)
-            else -> WidgetMascot(WidgetMood.WAVE, "Отлично!", "Дальше в" + NBSP + DateFormat.time(s.start.time) + DOT + left, pill)
+            phase == WidgetPhase.NEXT && soon(s, now) -> WidgetClock("до начала", null, s.start, type + DOT + at(s.start), at(s.start))
+            phase == WidgetPhase.NEXT -> WidgetClock("следующая", DateFormat.time(s.start.time), null, type, "сегодня " + RuText.digits(total.toLong()))
+            else -> WidgetClock(firstLabel(s.start.date, now.date), DateFormat.time(s.start.time), null, type, dayCount(s, later.size + 1, now.date))
         }
     }
 
-    /** iPhone: шаг кадров, пока идёт тренировка, — для Тюли на «Дорожке» и строки дня. */
-    const val TIMELINE_TICK_MIN: Int = 5
+    /** «Дорожка»: идущая — Тюля по ходу тренировки, следующая — на старте, сегодня всё — у бортика на финише. */
+    private fun lane(phase: WidgetPhase, s: WatchSlot?, now: LocalDateTime): WidgetLane {
+        if (s == null) return WidgetLane("ТРЕНИРОВОК НЕТ", "Впереди свободно", null, null, 1000)
+        return WidgetLane(
+            label = when (phase) {
+                WidgetPhase.NOW -> "СЕЙЧАС"
+                WidgetPhase.NEXT -> "СЛЕДУЮЩАЯ"
+                else -> firstLabel(s.start.date, now.date).uppercase()
+            },
+            name = name(s),
+            pill = if (phase == WidgetPhase.NOW) until(s.end) else at(s.start),
+            sub = typePlace(s),
+            progress = when (phase) {
+                WidgetPhase.NOW -> progress(s, now)
+                WidgetPhase.NEXT -> 0
+                else -> 1000
+            },
+        )
+    }
+
+    private fun today(money: WidgetMoney?, total: Int, done: Int): WidgetToday {
+        val sum = money?.daySum
+        val count = RuText.digits(total.toLong())
+        return WidgetToday(
+            label = if (sum == null) TODAY else money.dayLabel,
+            big = sum ?: if (total > 0) RuText.count(total, "тренировка", "тренировки", "тренировок") else DAY_OFF,
+            bottom = when {
+                total == 0 -> if (sum == null) null else NO_TRAININGS
+                done == 0 -> if (sum == null) null else "впереди $count"
+                done == total -> "$count из $count · всё!"
+                else -> RuText.digits(done.toLong()) + " из " + count
+            },
+        )
+    }
+
+    /** Лента дня: сегодня тренировок нет — `null`. */
+    private fun strip(slots: List<WidgetSlot>, now: LocalDateTime): WidgetStrip? {
+        if (slots.isEmpty()) return null
+        val marks = slots.map { w ->
+            val from = w.slot.start.time.hour * 60 + w.slot.start.time.minute
+            WidgetMark(w.slot.id, from, minOf(from + w.slot.durationMin.coerceAtLeast(1), DAY_MIN), w.color, finished(w.slot, now), !w.slot.marked && w.slot.start <= now && now < w.slot.end)
+        }
+        // Края — целыми часами: под лентой стоят подписи «07» и «21».
+        val from = minOf(STRIP_FROM, marks.minOf { it.from } / 60 * 60)
+        val to = maxOf(STRIP_TO, (marks.maxOf { it.to } + 59) / 60 * 60)
+        return WidgetStrip(from, to, now.time.hour * 60 + now.time.minute, marks)
+    }
+
+    /**
+     * Когда перерисовать виджет: начало и конец тренировок, «Скоро!» за [SOON_MIN] минут, полночь, утро и вечер Тюли; пока
+     * тренировка идёт — раз в [RUNNING_REFRESH_MIN] минут, в перерыве — раз в [BREAK_REFRESH_MIN]. Деньги после конца
+     * тренировки пересчитывает приложение.
+     */
+    fun nextUpdate(day: WidgetDay, now: LocalDateTime): LocalDateTime {
+        val midnight = LocalDateTime(now.date.plus(1, DateTimeUnit.DAY), LocalTime(0, 0))
+        return (edges(day, now.date).filter { it > now } + listOfNotNull(tick(day, now), midnight)).min()
+    }
+
+    private fun edges(day: WidgetDay, date: LocalDate): List<LocalDateTime> =
+        day.slots.flatMap { listOf(ClubTime.plusMinutes(it.slot.start, -SOON_MIN), it.slot.start, it.slot.end) } +
+            listOf(LocalDateTime(date, LocalTime(MORNING, 0)), LocalDateTime(date, LocalTime(EVENING, 0)))
+
+    /** Следующий сдвиг рисунков: на ровных минутах от полуночи — кадры iPhone и будильник Android совпадают. */
+    private fun tick(day: WidgetDay, now: LocalDateTime): LocalDateTime? {
+        val slots = day.slots.map { it.slot }.filter { it.start.date == now.date }
+        val step = when {
+            slots.any { it.start <= now && now < it.end && !it.marked } -> RUNNING_REFRESH_MIN
+            slots.any { it.start <= now } && slots.any { it.start > now } -> BREAK_REFRESH_MIN
+            else -> return null
+        }
+        return ClubTime.plusMinutes(ClubTime.toMinute(now), step - now.time.minute % step)
+    }
+
+    /** Тюля: идёт — «Плывём!», скоро — «Скоро!», до первой — «Поехали!», перерыв — «Окно», вечером — «Отдыхаем». */
+    private fun mascot(phase: WidgetPhase, s: WatchSlot?, later: Int, total: Int, done: Int, money: WidgetMoney?, now: LocalDateTime): WidgetMascot {
+        val win = money?.takeIf { it.planDone }?.let { m -> m.monthName.lowercase() + m.percent?.let { ": $it" }.orEmpty() }
+        val night = now.time.hour < MORNING || now.time.hour >= EVENING
+        val free = if (night) WidgetMood.SLEEP else WidgetMood.REST
+        if (s == null) {
+            return when {
+                total == 0 -> WidgetMascot(free, DAY_OFF, NOTHING_AHEAD, null)
+                win != null -> WidgetMascot(WidgetMood.WIN, PLAN_DONE, win, "можно выдохнуть")
+                else -> WidgetMascot(WidgetMood.SLEEP, RESTING, NOTHING_AHEAD, null)
+            }
+        }
+        val left = if (later == 0) LAST else "ещё " + RuText.digits(later.toLong()) + " сегодня"
+        val first = firstLabel(s.start.date, now.date) + " " + at(s.start)
+        return when {
+            phase == WidgetPhase.DONE && total == 0 -> WidgetMascot(free, DAY_OFF, first, dayCount(s, later + 1, now.date))
+            phase == WidgetPhase.DONE && win != null -> WidgetMascot(WidgetMood.WIN, PLAN_DONE, win, dayLabel(s.start.date, now.date) + " " + at(s.start))
+            phase == WidgetPhase.DONE -> WidgetMascot(WidgetMood.SLEEP, RESTING, first, dayCount(s, later + 1, now.date))
+            phase == WidgetPhase.NOW -> WidgetMascot(WidgetMood.TRAIN, "Плывём!", name(s) + DOT + until(s.end), left)
+            soon(s, now) -> WidgetMascot(WidgetMood.SOON, "Скоро!", name(s) + " " + at(s.start), null, until = s.start)
+            done == 0 && now.time.hour < MORNING && ClubTime.minutesBetween(now, s.start) > WAKE_BEFORE_MIN ->
+                WidgetMascot(WidgetMood.SLEEP, RESTING, "первая " + at(s.start), "сегодня " + RuText.digits(total.toLong()))
+            done == 0 -> WidgetMascot(WidgetMood.HELLO, "Поехали!", "первая " + at(s.start) + DOT + name(s), "сегодня " + RuText.digits(total.toLong()))
+            win != null && money.planToday -> WidgetMascot(WidgetMood.WIN, PLAN_DONE, win, "дальше " + at(s.start))
+            else -> WidgetMascot(WidgetMood.REST, "Окно", until(s.start) + DOT + name(s), left)
+        }
+    }
 
     /** iPhone: больше кадров не готовим — система всё равно перечитывает виджет раз в несколько часов. */
     const val TIMELINE_MAX: Int = 240
 
     /**
-     * Минуты, в которые iPhone сменит кадр виджета (шаг 5.10): сейчас, начало и конец каждой тренировки, полночь
-     * каждого дня расписания и, пока тренировка идёт, каждые [TIMELINE_TICK_MIN] минут. На Android вместо этого —
-     * будильник ([nextUpdate]): iPhone не будит приложение, кадры готовятся заранее.
+     * Минуты, в которые iPhone сменит кадр виджета (шаг 5.10): сейчас и дальше — каждая следующая из [nextUpdate] на
+     * три дня вперёд. На Android вместо этого — будильник: iPhone не будит приложение, кадры готовятся заранее.
      */
     fun timeline(day: WidgetDay, now: LocalDateTime): List<LocalDateTime> {
-        val out = mutableSetOf<LocalDateTime>()
-        out += ClubTime.toMinute(now)
-        day.slots.forEach { w ->
-            val s = w.slot
-            if (s.start > now) out += s.start
-            if (s.end > now) out += s.end
-            var t = ClubTime.plusMinutes(s.start, TIMELINE_TICK_MIN)
-            while (t < s.end) {
-                if (t > now) out += t
-                t = ClubTime.plusMinutes(t, TIMELINE_TICK_MIN)
-            }
-        }
-        var d = now.date.plus(1, DateTimeUnit.DAY)
-        repeat(WIDGET_DAYS) {
-            out += LocalDateTime(d, LocalTime(0, 0))
-            d = d.plus(1, DateTimeUnit.DAY)
-        }
-        return out.sorted().take(TIMELINE_MAX)
+        val until = LocalDateTime(now.date.plus(WIDGET_DAYS, DateTimeUnit.DAY), LocalTime(0, 0))
+        return generateSequence(ClubTime.toMinute(now)) { t -> nextUpdate(day, t).takeIf { it <= until } }.take(TIMELINE_MAX).toList()
     }
 
     private const val WIDGET_DAYS = 3
 
-    /** «Дорожка»: подпись над именем — «СЕЙЧАС», «СЛЕДУЮЩАЯ», «СЕГОДНЯ ВСЁ», «ТРЕНИРОВОК НЕТ». */
-    fun laneLabel(phase: WidgetPhase): String = when (phase) {
-        WidgetPhase.NOW -> "СЕЙЧАС"
-        WidgetPhase.NEXT -> "СЛЕДУЮЩАЯ"
-        WidgetPhase.DONE -> "СЕГОДНЯ ВСЁ"
-        WidgetPhase.EMPTY -> "ТРЕНИРОВОК НЕТ"
-    }
-
-    /** «Дорожка»: где Тюля на дорожке, в тысячных — идущая по ходу, следующая на старте, остальное на финише. */
-    fun laneProgress(view: WidgetView): Int = when (view.phase) {
-        WidgetPhase.NOW -> view.progress ?: 0
-        WidgetPhase.NEXT -> 0
-        else -> 1000
-    }
-
-    const val PAYDAY = "до получки"
+    const val PAYDAY = "До получки"
     const val NO_PAYDAY = "Выплат впереди нет"
     const val NO_TIERS = "Ступеней нет"
     const val TODAY = "Сегодня"
-    const val NO_PLAN = "План не задан"
-    const val NO_TRAININGS_TODAY = "Сегодня тренировок нет"
+    const val PLAN = "план"
+    const val NO_PLAN = "план не задан"
 
     const val NEXT = "Следующая"
     const val TODAY_DONE = "Сегодня всё"
+    const val DAY_OFF = "Выходной"
     const val TODO = "Нужно сделать"
     const val NO_DATA = "Откройте Персоналку"
     const val SALARY_NOT_SET = HomeFormat.SALARY_NOT_SET
+
+    /** Перед отсчётом у «Скоро!»: «через 9:42». */
+    const val IN = "через"
+
+    private const val TODAY_WILL = "Сегодня будет"
+    private const val TO_END = "к концу "
+    private const val NOTHING_AHEAD = "впереди тренировок нет"
+    private const val NO_TRAININGS = "тренировок нет"
+    private const val LAST = "последняя сегодня"
+    private const val RESTING = "Отдыхаем"
+    private const val PLAN_DONE = "План есть!"
+
+    private fun at(t: LocalDateTime) = "в" + NBSP + DateFormat.time(t.time)
+
+    private fun until(t: LocalDateTime) = "до" + NBSP + DateFormat.time(t.time)
 
     private fun firstLabel(date: LocalDate, today: LocalDate): String =
         if (date == today.plus(1, DateTimeUnit.DAY)) "завтра первая" else "следующая " + DateFormat.short(date)
 
     private fun dayLabel(date: LocalDate, today: LocalDate): String =
         if (date == today.plus(1, DateTimeUnit.DAY)) "завтра" else DateFormat.short(date)
+
+    /** «завтра 11»; день не завтра — «3 тренировки»: дата уже стоит строкой выше. */
+    private fun dayCount(s: WatchSlot, count: Int, today: LocalDate): String =
+        if (s.start.date == today.plus(1, DateTimeUnit.DAY)) "завтра " + RuText.digits(count.toLong()) else RuText.count(count, "тренировка", "тренировки", "тренировок")
 
     private fun name(s: WatchSlot): String = s.name ?: s.typeShort
 
@@ -450,8 +533,10 @@ object WidgetRules {
         return slots.first { it.slot.id == id }
     }
 
-    private fun laterToday(slots: List<WidgetSlot>, nearest: WidgetSlot, now: LocalDateTime): List<WidgetSlot> {
-        val ids = HomeRules.laterToday(slots.map { it.home() }, nearest.home(), now.date).map { it.id }.toSet()
+    /** Неотмеченные после ближайшей: сегодня — до конца дня, а когда сегодня всё — в день первой следующей. */
+    private fun later(slots: List<WidgetSlot>, nearest: WidgetSlot, now: LocalDateTime): List<WidgetSlot> {
+        val date = maxOf(now.date, nearest.slot.start.date)
+        val ids = HomeRules.laterToday(slots.map { it.home() }, nearest.home(), date).map { it.id }.toSet()
         return slots.filter { it.slot.id in ids && !it.slot.marked }.sortedWith(compareBy({ it.slot.start }, { it.slot.id }))
     }
 
@@ -460,10 +545,12 @@ object WidgetRules {
 
 /**
  * Передача [WidgetDay] от приложения виджетам (шаг 5.9): простой текст, как у часов. Первая строка — версия, день и
- * дела; вторая — деньги (пустая — зарплата не настроена); дальше — тренировка на строку. Чужая версия — `null`.
+ * дела; вторая — деньги (пустая — зарплата не настроена); дальше — тренировка на строку. Запись прежней сборки
+ * ([PREVIOUS]) читается: сразу после обновления виджеты рисуются из неё, без графика и календаря. Чужая версия — `null`.
  */
 object WidgetCodec {
-    private const val VERSION = "g2"
+    private const val VERSION = "g3"
+    private const val PREVIOUS = "g2"
     private const val TAB = '\t'
 
     fun encode(day: WidgetDay): String = buildString {
@@ -472,11 +559,9 @@ object WidgetCodec {
         day.money?.let { m ->
             append(
                 listOf(
-                    m.title, m.monthName, m.tierChip, m.tier, m.today, m.todayWill, m.todayPt, m.todayCancelled,
-                    m.month, m.monthWill, m.monthPt, m.monthCancelled, m.done, m.forecast, m.pace, m.paceShort,
-                    if (m.behind) "1" else "0", m.ptTier,
-                    m.todaySigned, m.planPercent, m.poolNote, if (m.planDone) "1" else "0", m.ptCount, m.tierNext, m.tierToNext,
-                    if (m.hasTiers) "1" else "0", m.paydayDate, m.paydayAmount, m.paydayFrom, flag(m.hidden),
+                    m.monthName, m.month, m.monthEnd, m.todayGain, m.dayLabel, m.daySum, m.done, m.planPercent, flag(m.planDone),
+                    flag(m.planToday), numbers(m.curve), numbers(m.ahead), m.planLevel, numbers(m.heat), m.tier, m.ptCount, m.tierNext,
+                    m.tierToNext, flag(m.hasTiers), m.paydayDate, m.paydayAmount, flag(m.hidden),
                 ).joinToString(TAB.toString()) { it?.toString()?.let(::clean).orEmpty() },
             )
         }
@@ -495,28 +580,11 @@ object WidgetCodec {
     fun decode(text: String): WidgetDay? = runCatching {
         val lines = text.split('\n')
         val head = lines[0].split(TAB)
-        if (head[0] != VERSION) return null
-        val m = lines[1].takeIf { it.isNotEmpty() }?.split(TAB)
+        if (head[0] != VERSION && head[0] != PREVIOUS) return null
         WidgetDay(
             date = LocalDate.parse(head[1]),
             todo = head[2].toInt(),
-            money = m?.let {
-                WidgetMoney(
-                    title = it[0], monthName = it[1], tierChip = it[2].ifEmpty { null }, tier = it[3].toInt(),
-                    today = it[4], todayWill = it[5], todayPt = it[6], todayCancelled = it[7].ifEmpty { null },
-                    month = it[8], monthWill = it[9], monthPt = it[10], monthCancelled = it[11].ifEmpty { null },
-                    done = it[12].toIntOrNull(), forecast = it[13].toIntOrNull(),
-                    pace = it[14].ifEmpty { null }, paceShort = it[15].ifEmpty { null }, behind = it[16] == "1",
-                    ptTier = it[17],
-                    todaySigned = it[18], planPercent = it[19].ifEmpty { null }, poolNote = it[20].ifEmpty { null },
-                    planDone = it[21] == "1", ptCount = it[22].toInt(), tierNext = it[23].toIntOrNull(),
-                    tierToNext = it[24].toIntOrNull(), hasTiers = it[25] == "1",
-                    paydayDate = it[26].ifEmpty { null }?.let(LocalDate::parse), paydayAmount = it[27].ifEmpty { null },
-                    paydayFrom = it[28].ifEmpty { null }?.let(LocalDate::parse),
-                    // Поле добавлено в шаге 5.52: в записи прежней сборки его нет.
-                    hidden = it.getOrNull(29) == "1",
-                )
-            },
+            money = lines[1].takeIf { it.isNotEmpty() }?.split(TAB)?.let { if (head[0] == VERSION) money(it) else previous(it) },
             slots = lines.drop(2).filter { it.isNotEmpty() }.map { line ->
                 val f = line.split(TAB)
                 WidgetSlot(
@@ -535,6 +603,28 @@ object WidgetCodec {
             },
         )
     }.getOrNull()
+
+    private fun money(f: List<String>) = WidgetMoney(
+        monthName = f[0], month = f[1], monthEnd = f[2].ifEmpty { null }, todayGain = f[3].ifEmpty { null },
+        dayLabel = f[4], daySum = f[5].ifEmpty { null }, done = f[6].toIntOrNull(), planPercent = f[7].ifEmpty { null },
+        planDone = f[8] == "1", planToday = f[9] == "1", curve = numbers(f[10]), ahead = numbers(f[11]),
+        planLevel = f[12].toIntOrNull(), heat = numbers(f[13]), tier = f[14].toInt(), ptCount = f[15].toInt(),
+        tierNext = f[16].toIntOrNull(), tierToNext = f[17].toIntOrNull(), hasTiers = f[18] == "1",
+        paydayDate = f[19].ifEmpty { null }?.let(LocalDate::parse), paydayAmount = f[20].ifEmpty { null }, hidden = f[21] == "1",
+    )
+
+    /** Деньги прежней сборки (0.1.647–0.1.900); последнее поле, «суммы скрыты», — с шага 5.52. */
+    private fun previous(f: List<String>) = WidgetMoney(
+        monthName = f[1], month = f[8], daySum = f[18].ifEmpty { null }, done = f[12].toIntOrNull(),
+        planPercent = f[19].ifEmpty { null }, planDone = f[21] == "1", tier = f[3].toInt(), ptCount = f[22].toInt(),
+        tierNext = f[23].toIntOrNull(), tierToNext = f[24].toIntOrNull(), hasTiers = f[25] == "1",
+        paydayDate = f[26].ifEmpty { null }?.let(LocalDate::parse), paydayAmount = f[27].ifEmpty { null },
+        hidden = f.getOrNull(29) == "1",
+    )
+
+    private fun numbers(list: List<Int>): String = list.joinToString(",")
+
+    private fun numbers(text: String): List<Int> = if (text.isEmpty()) emptyList() else text.split(',').map { it.toInt() }
 
     private fun clean(s: String) = s.replace(TAB, ' ').replace('\n', ' ').replace('\r', ' ')
 
