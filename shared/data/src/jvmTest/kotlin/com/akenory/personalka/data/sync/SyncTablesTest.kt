@@ -15,8 +15,9 @@ class SyncTablesTest {
 
     @Test
     fun syncRulesKnowEveryTableAndTheSchemaVersion(): Unit = runBlocking {
-        // 31 и 32 синхронизируемых таблиц не меняли (Migration31To32), поэтому на сервер телефон по-прежнему ходит с версией 30.
-        assertEquals(32, PersonalkaDatabase.VERSION, "Новая версия базы — поднять SyncRules.SCHEMA_VERSION")
+        // 31 и 32 синхронизируемых таблиц не меняли (Migration31To32), 33 добавила необязательное «Сдать до» (Migration32To33):
+        // прежние версии его пропускают, поэтому на сервер телефон по-прежнему ходит с версией 30 — рядом с выпущенными.
+        assertEquals(33, PersonalkaDatabase.VERSION, "Новая версия базы — решить, поднимать ли SyncRules.SCHEMA_VERSION")
         assertEquals(30, SyncRules.SCHEMA_VERSION)
         val db = inMemoryPersonalkaDatabase()
         try {

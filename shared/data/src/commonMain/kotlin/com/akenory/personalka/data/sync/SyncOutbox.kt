@@ -101,15 +101,28 @@ internal object SyncOutbox {
     )
 
     /**
+     * Столбцы, которых прежние версии приложения и сервера не знают: правка оттуда приходит без них. Своё значение тогда
+     * остаётся — иначе «Сдать до» пропадало бы, стоило поправить соревнование на телефоне со старой версией. Очищенное
+     * поле приходит явным `null` и очищается.
+     */
+    private val keptWhenMissing = mapOf("competition" to listOf("dueDate"))
+
+    /**
      * Записать пришедшую с сервера запись: только столбцы, которые есть в таблице сейчас, остальные — по умолчанию
-     * (как при восстановлении копии). Триггер кладёт её в очередь — её тут же убирает [forget]: своё не отправляется назад.
+     * (как при восстановлении копии), кроме [keptWhenMissing]. Триггер кладёт её в очередь — её тут же убирает [forget]:
+     * своё не отправляется назад.
      */
     suspend fun write(connection: PooledConnection, table: String, data: JsonObject, columns: Set<String>) {
         val missing = legacyDefaults[table].orEmpty().entries.filter { it.key !in data && it.key in columns }
         val used = data.entries.filter { it.key in columns } + missing
-        val sql = "INSERT OR REPLACE INTO `$table` (${used.joinToString { "`${it.key}`" }}) VALUES (${used.joinToString { "?" }})"
+        val id = data["id"]
+        val kept = if (id == null) emptyList() else keptWhenMissing[table].orEmpty().filter { it !in data && it in columns }
+        val names = used.map { it.key } + kept
+        val values = used.map { "?" } + kept.map { "(SELECT `$it` FROM `$table` WHERE id = ?)" }
+        val sql = "INSERT OR REPLACE INTO `$table` (${names.joinToString { "`$it`" }}) VALUES (${values.joinToString()})"
         connection.usePrepared(sql) { s ->
             used.forEachIndexed { i, (_, value) -> s.bind(i + 1, value) }
+            kept.indices.forEach { i -> s.bind(used.size + i + 1, id!!) }
             s.step()
         }
     }

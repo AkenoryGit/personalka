@@ -23,10 +23,13 @@ object ReminderFormat {
 
     /**
      * Текст сводки — пункты «Нужно сделать» по порядку через точку: «Группа не отмечена · 3 без дневника · 2 клиента
-     * без записи». [items] — вид пункта и его число (`null` — пункт без числа).
+     * без записи». [items] — вид пункта и его число (`null` — пункт без числа). Несколько пунктов одного вида (сбор к двум
+     * соревнованиям, шаг 5.42) складываются в один.
      */
     fun digest(items: List<Pair<TodoKind, Int?>>): String =
-        items.joinToString(DOT) { (kind, count) -> digestItem(kind, count ?: 1) }.replaceFirstChar { it.uppercaseChar() }
+        items.groupBy({ it.first }, { it.second ?: 1 }).entries
+            .joinToString(DOT) { (kind, counts) -> digestItem(kind, counts.sum()) }
+            .replaceFirstChar { it.uppercaseChar() }
 
     private fun digestItem(kind: TodoKind, n: Int): String = when (kind) {
         TodoKind.CONFIRM_VISIT -> "уточнить, придёт ли " + RuText.count(n, "клиент", "клиента", "клиентов")
@@ -34,6 +37,8 @@ object ReminderFormat {
             if (n == 1) "группа не отмечена" else RuText.count(n, "группа", "группы", "групп") + " не отмечены"
         TodoKind.REMINDERS -> RuText.count(n, "напоминание", "напоминания", "напоминаний") + " без отметки"
         TodoKind.VACATION_NOTICE -> "предупредить об отпуске " + RuText.count(n, "клиента", "клиентов", "клиентов")
+        TodoKind.COLLECT ->
+            RuText.count(n, "участник", "участника", "участников") + RuText.plural(n, " не всё сдал", " не всё сдали", " не всё сдали") + " к старту"
         TodoKind.NO_DIARY -> RuText.digits(n.toLong()) + NBSP + "без дневника"
         TodoKind.FREED_TIME -> "освободилось время"
         TodoKind.WAIT_REMIND -> "пора записать " + RuText.count(n, "клиента", "клиентов", "клиентов")

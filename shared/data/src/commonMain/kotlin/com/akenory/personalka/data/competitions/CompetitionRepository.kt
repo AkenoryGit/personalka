@@ -91,6 +91,7 @@ class CompetitionRepository(private val db: PersonalkaDatabase, private val cloc
             place = draft.place,
             rules = CompetitionRules.encodeRules(draft.rules),
             items = CompetitionRules.encodeItems(draft.items),
+            dueDate = draft.due,
         )
         dao.upsertCompetition(entity)
         return entity.id
@@ -112,6 +113,7 @@ class CompetitionRepository(private val db: PersonalkaDatabase, private val cloc
                     place = draft.place,
                     rules = CompetitionRules.encodeRules(draft.rules),
                     items = CompetitionRules.encodeItems(draft.items),
+                    dueDate = draft.due,
                     sync = before.sync.touched(now),
                 ),
             )
@@ -301,6 +303,7 @@ private fun CompetitionEntity.toModel() = Competition(
     place = place,
     rules = CompetitionRules.decodeRules(rules),
     items = CompetitionRules.decodeItems(items),
+    due = dueDate,
 )
 
 /** Старт для экранов: результат — из карточки клиента, если он записан оттуда и не удалён. */

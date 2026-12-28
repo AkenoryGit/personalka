@@ -26,6 +26,8 @@ data class CompetitionEntity(
     val place: String? = null,
     val rules: String = "",
     val items: String = "",
+    /** «Сдать до» (шаг 5.42): последний день, когда приносят то, что в [items]; пусто — срока нет. */
+    val dueDate: LocalDate? = null,
 )
 
 /** Участник соревнования: клиент и id сданных пунктов «Что собрать» через пробел. */

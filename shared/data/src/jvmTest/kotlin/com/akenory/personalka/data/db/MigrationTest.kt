@@ -1079,9 +1079,39 @@ class MigrationTest {
         }
     }
 
+    /** Шаг 5.42: «Сдать до» у соревнования — прежние остаются без срока, поле пишется и читается. */
     @Test
-    fun newDatabaseIsVersion32() {
-        assertEquals(32, PersonalkaDatabase.VERSION)
+    fun version32GetsCollectDeadline(): Unit = runBlocking {
+        val path = File.createTempFile("personalka-v32", ".db").also { it.delete() }.absolutePath
+        try {
+            BundledSQLiteDriver().open(path).useConnection { raw ->
+                createVersion(raw, 32)
+                raw.exec(
+                    "INSERT INTO competition (id, name, date, poolM, place, rules, items, coachId, createdAt, updatedAt, version) " +
+                        "VALUES ('s1', 'Кубок города', '2026-12-12', 50, 'Олимп', 'M 2010 2015', 'fee\tВзнос\t150000', 'c1', 1, 500, 1)",
+                )
+            }
+            val db = personalkaDatabase(path)
+            try {
+                val row = db.competitionDao().competition("s1")!!
+                assertEquals("Кубок города", row.name)
+                assertEquals("fee\tВзнос\t150000", row.items)
+                assertNull(row.dueDate)
+                assertEquals(0, db.syncDao().pending(), "Переход сам ничего не отправляет")
+                db.competitionDao().upsertCompetition(row.copy(dueDate = LocalDate(2026, 12, 4), sync = row.sync.touched(900)))
+                assertEquals(LocalDate(2026, 12, 4), db.competitionDao().competition("s1")!!.dueDate)
+                assertEquals(1, db.syncDao().pending())
+            } finally {
+                db.close()
+            }
+        } finally {
+            deleteDatabase(path)
+        }
+    }
+
+    @Test
+    fun newDatabaseIsVersion33() {
+        assertEquals(33, PersonalkaDatabase.VERSION)
         assertTrue((1..16).all { schemaFile(it).exists() }, "Схемы версий 1–16 хранятся: по ним строятся переходы")
     }
 }

@@ -6,6 +6,8 @@ import com.akenory.personalka.data.calendar.CalendarRepository
 import com.akenory.personalka.data.clients.ClientRepository
 import com.akenory.personalka.data.db.PersonalkaDatabase
 import com.akenory.personalka.data.db.Samples
+import com.akenory.personalka.data.db.SyncFields
+import com.akenory.personalka.data.db.entity.CompetitionEntity
 import com.akenory.personalka.data.db.entity.SyncOutboxEntity
 import com.akenory.personalka.data.db.inMemoryPersonalkaDatabase
 import com.akenory.personalka.data.prefs.MemoryPrefs
@@ -26,6 +28,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -162,6 +165,37 @@ class SyncRepositoryTest {
         assertEquals("Ева", b.clients.client(skipped.id)?.firstName, "После обновления пропущенное пришло")
         assertEquals(SyncRepository.PULL_MARK, b.prefs.string(SyncRepository.SCHEMA))
         assertEquals(0, b.db.syncDao().pending(), "Пришедшее заново назад не отправляется")
+    }
+
+    /** Шаг 5.42: «Сдать до» переезжает между телефонами, а правка со старой версии (она его не знает) его не стирает. */
+    @Test
+    fun oldAppVersionDoesNotEraseCollectDeadline(): Unit = runBlocking {
+        val (a, b) = twoPhones()
+        val cup = CompetitionEntity("s1", SyncFields.new("c1", now), "Кубок города", LocalDate(2026, 12, 12), 50, dueDate = LocalDate(2026, 12, 4))
+        a.db.competitionDao().upsertCompetition(cup)
+        assertTrue(a.sync.connect())
+        assertTrue(b.sync.connect(takeFromServer = true))
+        assertEquals(LocalDate(2026, 12, 4), b.db.competitionDao().competition("s1")!!.dueDate)
+
+        // Прежняя версия на другом телефоне поменяла название: строка на сервере осталась без нового столбца.
+        now += 60_000
+        b.db.competitionDao().upsertCompetition(cup.copy(name = "Кубок области", sync = cup.sync.touched(now)))
+        assertTrue(b.sync.sync())
+        val key = server.rows.keys.single { it.second == "competition" }
+        val row = server.rows.getValue(key)
+        server.rows[key] = row.copy(data = JsonObject(row.data - "dueDate"))
+        assertTrue(a.sync.sync())
+        val kept = a.db.competitionDao().competition("s1")!!
+        assertEquals("Кубок области", kept.name)
+        assertEquals(LocalDate(2026, 12, 4), kept.dueDate, "Срок остаётся")
+        assertEquals(0, a.db.syncDao().pending())
+
+        // Убрали срок на новой версии — он приходит пустым и убирается.
+        now += 60_000
+        b.db.competitionDao().upsertCompetition(kept.copy(dueDate = null, sync = kept.sync.touched(now)))
+        assertTrue(b.sync.sync())
+        assertTrue(a.sync.sync())
+        assertNull(a.db.competitionDao().competition("s1")!!.dueDate)
     }
 
     @Test

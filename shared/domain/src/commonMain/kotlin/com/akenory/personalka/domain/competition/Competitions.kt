@@ -8,7 +8,9 @@ import com.akenory.personalka.domain.money.RateRules
 import com.akenory.personalka.domain.result.ResultItem
 import com.akenory.personalka.domain.result.ResultRules
 import com.akenory.personalka.domain.result.SwimEvent
+import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.minus
 
 // ТЗ 5.21. Соревнования: кто допускается, подбор участников, что собрать, заявочное время, итоги.
 
@@ -18,7 +20,7 @@ data class EntryRule(val sex: Sex?, val yearFrom: Int, val yearTo: Int)
 /** Пункт «Что собрать»: «Взнос» с суммой в копейках [amount] или «Справка» без суммы. */
 data class CollectItem(val id: String, val title: String, val amount: Long? = null)
 
-/** Что вносит форма соревнования (5.21). [place] — где проходит, необязательно. */
+/** Что вносит форма соревнования (5.21). [place] — где проходит, [due] — «Сдать до» (шаг 5.42); оба необязательны. */
 data class CompetitionDraft(
     val name: String,
     val date: LocalDate,
@@ -26,9 +28,10 @@ data class CompetitionDraft(
     val place: String? = null,
     val rules: List<EntryRule> = emptyList(),
     val items: List<CollectItem> = emptyList(),
+    val due: LocalDate? = null,
 )
 
-/** Соревнование для правил и экранов. */
+/** Соревнование для правил и экранов. [due] — «Сдать до»: последний день, когда приносят то, что в [items]. */
 data class Competition(
     val id: String,
     val name: String,
@@ -37,7 +40,11 @@ data class Competition(
     val place: String? = null,
     val rules: List<EntryRule> = emptyList(),
     val items: List<CollectItem> = emptyList(),
-)
+    val due: LocalDate? = null,
+) {
+    /** К какому дню собрать: «Сдать до», а без него — день соревнования. */
+    val collectBy: LocalDate get() = due ?: date
+}
 
 /** Клиент для подбора участников: имя, дата рождения, пол и в архиве ли. */
 data class Candidate(
@@ -90,10 +97,16 @@ data class RuleInput(val sex: Sex?, val from: String, val to: String)
 data class ItemInput(val id: String, val title: String, val amount: String)
 
 /** Поля формы, под которыми показывается ошибка. */
-enum class CompetitionField { NAME, RULES, ITEMS }
+enum class CompetitionField { NAME, RULES, ITEMS, DUE }
 
 /** Сколько собрано по пунктам с суммой: [got] из [total], копейки. */
 data class Collected(val got: Long, val total: Long)
+
+/** Что ещё собрать (шаг 5.42): сколько человек сдали не всё ([people]) и сколько не сдали каждый пункт ([missing]). */
+data class Collecting(val competition: Competition, val people: Int, val missing: List<Pair<CollectItem, Int>>)
+
+/** Соревнование клиента для его карточки (шаг 5.42): участие и что он ещё не сдал. */
+data class ClientStart(val competition: Competition, val participant: Participant, val owed: List<CollectItem>)
 
 /** Строка заявки: участник и заявочное время (`null` — без времени). */
 data class EntryLine(val name: ClientName, val birthYear: Int?, val cs: Int?)
@@ -111,6 +124,12 @@ object CompetitionRules {
 
     /** Место — число, не больше. */
     const val MAX_PLACE = 999
+
+    /** «Главная» напоминает собрать взносы и справки за столько дней до срока (шаг 5.42). */
+    const val REMIND_DAYS = 7
+
+    /** Соревнований в карточке клиента, не больше. */
+    const val CLIENT_STARTS = 2
 
     /** Дистанция нового старта: 50 м вольным в бассейне соревнования. */
     fun newEvent(poolM: Int): SwimEvent = SwimEvent(SwimStyle.FREESTYLE, 50, poolM)
@@ -177,9 +196,16 @@ object CompetitionRules {
     /** Пустая строка «Что собрать» (ни названия, ни суммы) не считается — её просто нет. */
     private fun ItemInput.isBlank() = title.isBlank() && amount.isBlank()
 
-    /** Ошибки формы: название, условия, пункты. Пусто — можно сохранять. */
-    fun problems(name: String, rules: List<RuleInput>, items: List<ItemInput>): Map<CompetitionField, String> = buildMap {
+    /** Ошибки формы: название, условия, пункты, срок ([due] — не позже дня соревнования [date]). Пусто — можно сохранять. */
+    fun problems(
+        name: String,
+        rules: List<RuleInput>,
+        items: List<ItemInput>,
+        date: LocalDate? = null,
+        due: LocalDate? = null,
+    ): Map<CompetitionField, String> = buildMap {
         if (name.isBlank()) put(CompetitionField.NAME, NAME_EMPTY)
+        if (date != null && due != null && due > date && hasItems(items)) put(CompetitionField.DUE, DUE_LATE)
         if (rules.any { rule(it) == null }) put(CompetitionField.RULES, RULE_BAD)
         val filled = items.filterNot { it.isBlank() }
         when {
@@ -188,9 +214,20 @@ object CompetitionRules {
         }
     }
 
+    /** Есть ли что собирать: без пунктов срока в форме нет. */
+    fun hasItems(items: List<ItemInput>): Boolean = items.any { !it.isBlank() }
+
     /** Соревнование из формы; ошибки — `null` ([problems] скажет какие). Пустые строки пунктов отбрасываются. */
-    fun draft(name: String, date: LocalDate, poolM: Int, place: String, rules: List<RuleInput>, items: List<ItemInput>): CompetitionDraft? {
-        if (problems(name, rules, items).isNotEmpty()) return null
+    fun draft(
+        name: String,
+        date: LocalDate,
+        poolM: Int,
+        place: String,
+        rules: List<RuleInput>,
+        items: List<ItemInput>,
+        due: LocalDate? = null,
+    ): CompetitionDraft? {
+        if (problems(name, rules, items, date, due).isNotEmpty()) return null
         return CompetitionDraft(
             name = name.trim(),
             date = date,
@@ -198,6 +235,7 @@ object CompetitionRules {
             place = place.trim().takeIf { it.isNotEmpty() },
             rules = rules.mapNotNull(::rule),
             items = items.filterNot { it.isBlank() }.map { CollectItem(it.id, clean(it.title), it.amount.takeIf(String::isNotBlank)?.let(RateRules::money)) },
+            due = due.takeIf { hasItems(items) },
         )
     }
 
@@ -205,6 +243,7 @@ object CompetitionRules {
     const val RULE_BAD = "Годы — четырьмя цифрами, «с» не позже «по»: 2010–2015"
     const val ITEM_NO_TITLE = "У пункта нет названия"
     const val ITEM_BAD_AMOUNT = "Сумма — числом: 1500 или 1500,50"
+    const val DUE_LATE = "Срок — не позже дня соревнования"
 
     // --- Подбор (5.21) ---
 
@@ -262,6 +301,34 @@ object CompetitionRules {
         val got = participants.sumOf { p -> paid.filter { it.id in p.handedIn }.sumOf { it.amount!! } }
         return Collected(got, total)
     }
+
+    /** Что не сдал участник, по порядку пунктов. */
+    fun owed(items: List<CollectItem>, participant: Participant): List<CollectItem> = items.filter { it.id !in participant.handedIn }
+
+    /** Пункт, с которого начать сбор: первый, который сдали не все; сдано всё — `null`. */
+    fun firstMissing(items: List<CollectItem>, participants: List<Participant>): CollectItem? = items.firstOrNull { missing(it, participants) > 0 }
+
+    /**
+     * «Собрать к …» в «Нужно сделать» (шаг 5.42): соревнования, у которых до срока ([Competition.collectBy]) не больше
+     * [REMIND_DAYS] дней, день старта ещё не прошёл и кто-то сдал не всё. Срок вышел, а сдали не все — пункт остаётся до
+     * дня соревнования. Ближайший срок — сверху.
+     */
+    fun collecting(rows: List<Pair<Competition, List<Participant>>>, today: LocalDate): List<Collecting> = rows
+        .filter { (c, _) -> today <= c.date && today >= c.collectBy.minus(REMIND_DAYS, DateTimeUnit.DAY) }
+        .mapNotNull { (c, people) ->
+            val owing = owing(c.items, people)
+            if (owing == 0) null else Collecting(c, owing, c.items.map { it to missing(it, people) }.filter { it.second > 0 })
+        }
+        .sortedWith(compareBy({ it.competition.collectBy }, { it.competition.date }, { ClientRules.key(it.competition.name) }))
+
+    /** Соревнования клиента, которые ещё впереди, — ближайшие [CLIENT_STARTS] для его карточки (шаг 5.42). */
+    fun ofClient(rows: List<Pair<Competition, List<Participant>>>, clientId: String, today: LocalDate): List<ClientStart> = rows
+        .mapNotNull { (c, people) ->
+            val me = people.firstOrNull { it.clientId == clientId } ?: return@mapNotNull null
+            if (c.date < today) null else ClientStart(c, me, owed(c.items, me))
+        }
+        .sortedWith(compareBy({ it.competition.date }, { ClientRules.key(it.competition.name) }))
+        .take(CLIENT_STARTS)
 
     /** Отметки участника после изменения пунктов: остаются только существующие пункты. */
     fun keepHanded(handedIn: Set<String>, items: List<CollectItem>): Set<String> = handedIn.intersect(items.map { it.id }.toSet())

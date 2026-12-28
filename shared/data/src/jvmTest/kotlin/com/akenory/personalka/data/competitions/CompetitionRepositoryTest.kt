@@ -95,6 +95,19 @@ class CompetitionRepositoryTest {
         assertEquals(levEntry, row(id).participants.first { it.clientId == lev }.id)
     }
 
+    /** Шаг 5.42: «Сдать до» хранится, меняется и убирается. */
+    @Test
+    fun deadlineIsSavedChangedAndCleared() = runBlocking {
+        val id = repo.create(cup.copy(due = LocalDate(2026, 12, 4)))
+        assertEquals(LocalDate(2026, 12, 4), row(id).competition.due)
+        assertEquals(LocalDate(2026, 12, 4), row(id).competition.collectBy)
+        repo.update(id, cup.copy(due = LocalDate(2026, 12, 7)))
+        assertEquals(LocalDate(2026, 12, 7), row(id).competition.due)
+        repo.update(id, cup)
+        assertNull(row(id).competition.due)
+        assertEquals(day, row(id).competition.collectBy)
+    }
+
     @Test
     fun removedItemDropsMarks() = runBlocking {
         val id = repo.create(cup)

@@ -7,7 +7,7 @@ import com.akenory.personalka.domain.reference.ReferenceRules
 import com.akenory.personalka.domain.sync.SyncRules
 
 /** Переходы базы со старых версий: телефон с прежней сборкой открывает базу без потерь. */
-internal val PersonalkaMigrations: Array<Migration> = arrayOf(Migration1To2, Migration2To3, Migration3To4, Migration4To5, Migration5To6, Migration6To7, Migration7To8, Migration8To9, Migration9To10, Migration10To11, Migration11To12, Migration12To13, Migration13To14, Migration14To15, Migration15To16, Migration16To17, Migration17To18, Migration18To19, Migration19To20, Migration20To21, Migration21To22, Migration22To23, Migration23To24, Migration24To25, Migration25To26, Migration26To27, Migration27To28, Migration28To29, Migration29To30, Migration30To31, Migration31To32)
+internal val PersonalkaMigrations: Array<Migration> = arrayOf(Migration1To2, Migration2To3, Migration3To4, Migration4To5, Migration5To6, Migration6To7, Migration7To8, Migration8To9, Migration9To10, Migration10To11, Migration11To12, Migration12To13, Migration13To14, Migration14To15, Migration15To16, Migration16To17, Migration17To18, Migration18To19, Migration19To20, Migration20To21, Migration21To22, Migration22To23, Migration23To24, Migration24To25, Migration25To26, Migration26To27, Migration27To28, Migration28To29, Migration29To30, Migration30To31, Migration31To32, Migration32To33)
 
 /**
  * Что сделать с базой старой версии перед первым переходом (ТЗ 10.2): копия всех таблиц ([connection] — база ещё
@@ -469,6 +469,16 @@ internal object Migration31To32 : Migration(31, 32) {
                 }
         }
         tables.filter { it.startsWith("sync_cas_") }.forEach { connection.exec("DROP TABLE `$it`") }
+    }
+}
+
+/**
+ * Версия 33 (шаг 5.42): «Сдать до» у соревнования. Столбец необязательный, у прежних соревнований пуст; телефоны прежних
+ * версий его не присылают — своё значение при этом остаётся (`SyncOutbox.write`).
+ */
+internal object Migration32To33 : Migration(32, 33) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.exec("ALTER TABLE `competition` ADD COLUMN `dueDate` TEXT")
     }
 }
 

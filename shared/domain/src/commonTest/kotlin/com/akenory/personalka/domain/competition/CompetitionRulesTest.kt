@@ -132,6 +132,84 @@ class CompetitionRulesTest {
         assertEquals(setOf("fee"), CompetitionRules.keepHanded(setOf("fee", "gone"), listOf(fee, paper)))
     }
 
+    // --- Срок сдачи и «Собрать к …» (шаг 5.42) ---
+
+    private fun cup(id: String, date: LocalDate, due: LocalDate? = null, items: List<CollectItem> = listOf(fee, paper), name: String = "Кубок $id") =
+        Competition(id, name, date, 50, items = items, due = due)
+
+    @Test
+    fun collectingOpensAWeekBeforeTheDeadlineAndStaysUntilTheDay() {
+        val people = listOf(p("1", "Петров", "fee", "paper"), p("2", "Орлова", "paper"), p("3", "Соколова"))
+        val c = cup("a", LocalDate(2027, 1, 16), due = LocalDate(2027, 1, 8))
+        fun at(y: Int, m: Int, d: Int) = CompetitionRules.collecting(listOf(c to people), LocalDate(y, m, d))
+        assertEquals(emptyList(), at(2026, 12, 31))
+        val first = at(2027, 1, 1).single()
+        assertEquals(2, first.people)
+        assertEquals(listOf(fee to 2, paper to 1), first.missing)
+        assertEquals(1, at(2027, 1, 8).size)
+        // Срок вышел, а сдали не все — остаётся до дня соревнования включительно.
+        assertEquals(1, at(2027, 1, 12).size)
+        assertEquals(1, at(2027, 1, 16).size)
+        assertEquals(emptyList(), at(2027, 1, 17))
+    }
+
+    @Test
+    fun collectingWithoutDeadlineCountsFromTheCompetitionDay() {
+        val c = cup("a", LocalDate(2027, 1, 16))
+        val people = listOf(p("1", "Петров"))
+        assertEquals(LocalDate(2027, 1, 16), c.collectBy)
+        assertEquals(emptyList(), CompetitionRules.collecting(listOf(c to people), LocalDate(2027, 1, 8)))
+        assertEquals(1, CompetitionRules.collecting(listOf(c to people), LocalDate(2027, 1, 9)).size)
+    }
+
+    @Test
+    fun collectingSkipsThoseWhereEverythingIsHandedAndSortsByDeadline() {
+        val today = LocalDate(2027, 1, 4)
+        val owes = listOf(p("1", "Петров"))
+        val done = listOf(p("1", "Петров", "fee", "paper"))
+        val far = cup("far", LocalDate(2027, 1, 9), due = LocalDate(2027, 1, 9))
+        val near = cup("near", LocalDate(2027, 1, 20), due = LocalDate(2027, 1, 5))
+        val rows = listOf(far to owes, near to owes, cup("ok", LocalDate(2027, 1, 6)) to done, cup("none", LocalDate(2027, 1, 6), items = emptyList()) to owes, cup("empty", LocalDate(2027, 1, 6)) to emptyList())
+        assertEquals(listOf("near", "far"), CompetitionRules.collecting(rows, today).map { it.competition.id })
+    }
+
+    @Test
+    fun clientSeesTwoNearestCompetitionsAndWhatIsOwed() {
+        val today = LocalDate(2027, 1, 4)
+        val me = p("1", "Петров", "paper")
+        val other = p("2", "Орлова")
+        val rows = listOf(
+            cup("c", LocalDate(2027, 3, 1)) to listOf(me),
+            cup("b", LocalDate(2027, 2, 1)) to listOf(me, other),
+            cup("a", LocalDate(2027, 1, 4)) to listOf(me),
+            cup("past", LocalDate(2027, 1, 3)) to listOf(me),
+            cup("alien", LocalDate(2027, 1, 5)) to listOf(other),
+        )
+        val mine = CompetitionRules.ofClient(rows, "c1", today)
+        assertEquals(listOf("a", "b"), mine.map { it.competition.id })
+        assertEquals(listOf(fee), mine[0].owed)
+        assertEquals(emptyList(), CompetitionRules.ofClient(rows, "c9", today))
+    }
+
+    @Test
+    fun deadlineIsNotLaterThanTheDayAndNeedsSomethingToCollect() {
+        val date = LocalDate(2027, 1, 16)
+        val items = listOf(ItemInput("a", "Взнос", "1500"))
+        assertEquals(CompetitionRules.DUE_LATE, CompetitionRules.problems("Кубок", emptyList(), items, date, LocalDate(2027, 1, 17))[CompetitionField.DUE])
+        assertTrue(CompetitionRules.problems("Кубок", emptyList(), items, date, date).isEmpty())
+        // Собирать нечего — срока нет, и ошибки тоже.
+        assertTrue(CompetitionRules.problems("Кубок", emptyList(), emptyList(), date, LocalDate(2027, 1, 17)).isEmpty())
+        assertNull(CompetitionRules.draft("Кубок", date, 50, "", emptyList(), emptyList(), LocalDate(2027, 1, 8))!!.due)
+        assertEquals(LocalDate(2027, 1, 8), CompetitionRules.draft("Кубок", date, 50, "", emptyList(), items, LocalDate(2027, 1, 8))!!.due)
+    }
+
+    @Test
+    fun firstMissingItemOpensTheList() {
+        val people = listOf(p("1", "Петров", "fee"), p("2", "Орлова", "fee"))
+        assertEquals(paper, CompetitionRules.firstMissing(listOf(fee, paper), people))
+        assertNull(CompetitionRules.firstMissing(listOf(fee), people))
+    }
+
     private val day = LocalDate(2026, 12, 14)
     private val free50pool50 = SwimEvent(SwimStyle.FREESTYLE, 50, 50)
     private val free50pool25 = SwimEvent(SwimStyle.FREESTYLE, 50, 25)
