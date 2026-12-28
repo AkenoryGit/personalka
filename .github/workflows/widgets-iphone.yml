@@ -16,6 +16,9 @@ on:
       ios:
         description: 'Какие iOS проверить: newest — самую новую, oldest — самую старую'
         default: 'newest oldest'
+      only:
+        description: 'Только эти части: pictures pages again minutes taps journals (пусто — вся проверка, около часа)'
+        default: ''
       attempt:
         description: 'Который раз ищется свободный Mac'
         default: '1'
@@ -109,7 +112,9 @@ jobs:
           echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
 
       - name: Проверка
-        run: python3 .github/scripts/widgets-iphone.py --frames widget-frames --ios ${{ matrix.ios }} --work "$RUNNER_TEMP/widgets" --out widgets-out
+        env:
+          ONLY: ${{ inputs.only }}
+        run: python3 .github/scripts/widgets-iphone.py --frames widget-frames --ios ${{ matrix.ios }} --work "$RUNNER_TEMP/widgets" --out widgets-out ${ONLY:+--only $ONLY}
 
       - name: Картинки и журналы
         if: always()
@@ -134,6 +139,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ATTEMPT: ${{ inputs.attempt || '1' }}
+          ONLY: ${{ inputs.only }}
         run: |
           LEFT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=50" \
             --jq '.jobs[] | select(.conclusion == "cancelled" and (.runner_name // "") == "") | .name')
@@ -148,4 +154,4 @@ jobs:
             echo "::error title=Виджеты iPhone::Свободный Mac не нашёлся за $ATTEMPT попыток. Запустить снова: Actions → «Виджеты iPhone»"
             exit 1
           fi
-          gh workflow run widgets-iphone.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f ios="$NEXT" -f attempt=$((ATTEMPT + 1))
+          gh workflow run widgets-iphone.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f ios="$NEXT" -f only="$ONLY" -f attempt=$((ATTEMPT + 1))

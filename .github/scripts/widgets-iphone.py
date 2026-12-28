@@ -337,6 +337,8 @@ class Check:
         since = time.time()
         self.put("day")
         self.wait(since, PAGES[0], 120)
+        # Подставка осталась открытой: на iOS 18.5 Maestro описал бы её, а не экран «Домой».
+        self.page(1)
         nodes = []
 
         def walk(node: dict) -> None:
@@ -401,19 +403,26 @@ class Check:
         crashed = p.crashes()
         self.r.check("Без падений", not crashed, crashed[:1500])
 
-    def all(self) -> None:
+    PARTS = {"pictures": "Картинки", "pages": "Экран «Домой»", "again": "Новые данные", "minutes": "Последние десять минут", "taps": "Нажатия", "journals": "Журналы"}
+
+    def all(self, only=()) -> None:
+        """Вся проверка — около часа; [only] — только эти части."""
         try:
             self.phone.prepare()
             self.r.name = f"iOS {self.phone.ios}"
             self.phone.install(self.app)
+            if only and "pages" not in only:
+                self.place()
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             self.r.check("Подготовка", False, str(e))
             return
-        for title, step in (("Картинки", self.pictures), ("Экран «Домой»", self.pages), ("Новые данные", self.again), ("Последние десять минут", self.minutes), ("Нажатия", self.taps), ("Журналы", self.journals)):
+        for name, title in self.PARTS.items():
+            if only and name not in only:
+                continue
             log(f"=== {title}")
             try:
-                step()
+                getattr(self, name)()
             except Exception as e:  # noqa: BLE001 — остальное всё равно нужно увидеть
                 traceback.print_exc()
                 self.phone.shot(f"oshibka-{len(self.r.rows)}")
@@ -424,6 +433,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--frames", required=True, help="папка кадров из WidgetFramesTest")
     parser.add_argument("--ios", choices=("newest", "oldest"), default="newest", help="какую iOS взять из стоящих на машине")
+    parser.add_argument("--only", nargs="*", choices=tuple(Check.PARTS), default=[], help="только эти части, без них — вся проверка")
     parser.add_argument("--work", required=True, help="где собирать")
     parser.add_argument("--out", required=True, help="куда класть картинки и журналы")
     args = parser.parse_args()
@@ -432,7 +442,7 @@ def main() -> int:
     os.environ.update({"MAESTRO_CLI_NO_ANALYTICS": "1", "MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED": "true", "MAESTRO_DRIVER_STARTUP_TIMEOUT": "300000"})
     check = Check(args)
     check.app = build(work)
-    check.all()
+    check.all(args.only)
     check.r.report()
     return 1 if check.r.failed else 0
 
