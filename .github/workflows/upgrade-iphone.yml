@@ -165,13 +165,24 @@ jobs:
           path: upgrade-iphone
           retention-days: 1
 
+  # Две машины: самая новая iOS и самая старая из тех, что на них стоят. У людей телефоны разные, а свободная находится не всегда.
   phone:
-    name: iPhone, симулятор
+    name: iPhone, симулятор — ${{ matrix.title }}
     needs: [plan, apps]
     # Собирать было нечего — задание «Сборка» пропущено, а проверка всё равно идёт.
     if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.apps.result == 'success' || needs.apps.result == 'skipped') }}
-    runs-on: macos-latest
+    runs-on: ${{ matrix.mac }}
     timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - title: новая iOS
+            mac: macos-latest
+            ios: newest
+          - title: старая iOS
+            mac: macos-15
+            ios: oldest
     steps:
       - name: Код
         uses: actions/checkout@v7
@@ -209,13 +220,13 @@ jobs:
       - name: Проверка
         run: |
           for V in old new; do mkdir -p "upgrade-iphone/$V" && tar -xf "upgrade-iphone/$V.tar" -C "upgrade-iphone/$V"; done
-          python3 .github/scripts/upgrade-iphone.py --old upgrade-iphone/old/Personalka.app --new upgrade-iphone/new/Personalka.app --seed shared/data/src/jvmTest/resources/release-30.db.gz --out upgrade-out/shots
+          python3 .github/scripts/upgrade-iphone.py --old upgrade-iphone/old/Personalka.app --new upgrade-iphone/new/Personalka.app --seed shared/data/src/jvmTest/resources/release-30.db.gz --ios ${{ matrix.ios }} --out upgrade-out/shots
 
       - name: Экраны
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: upgrade-iphone
+          name: upgrade-iphone-${{ matrix.ios }}
           path: |
             upgrade-out/shots
             upgrade-out/maestro

@@ -89,9 +89,10 @@ LIST = {"swipe": {"start": "50%, 60%", "end": "50%, 30%", "duration": 800}}
 class Iphone:
     """Симулятор: установка, личная папка приложения, нажатия и падения."""
 
-    def __init__(self, out: Path):
+    def __init__(self, out: Path, oldest: bool):
         self.out = out
         self.work = out.parent
+        self.oldest = oldest
         self.udid = ""
         self.ios = ""
         self.model = ""
@@ -102,9 +103,10 @@ class Iphone:
         return run("xcrun", "simctl", *args, **more)
 
     def choose(self) -> None:
-        """Самая новая iOS из тех, что стоят на машине, и обычный iPhone под неё."""
+        """Самая новая (или самая старая) iOS из тех, что стоят на машине, и обычный iPhone под неё."""
         runtimes = [r for r in json.loads(self.sim("list", "-j", "runtimes"))["runtimes"] if r["isAvailable"] and r.get("platform") == "iOS"]
-        runtime = max(runtimes, key=lambda r: [int(x) for x in r["version"].split(".")])
+        runtime = (min if self.oldest else max)(runtimes, key=lambda r: [int(x) for x in r["version"].split(".")])
+        log("iOS на машине: " + ", ".join(sorted(r["version"] for r in runtimes)))
         models = [t for t in runtime["supportedDeviceTypes"] if re.fullmatch(r"iPhone \d+", t["name"])]
         model = max(models, key=lambda t: int(t["name"].split()[1]))
         self.ios, self.model = runtime["version"], model["name"]
@@ -230,7 +232,7 @@ class Scenarios:
         self.args = args
         self.out = Path(args.out).resolve()
         self.out.mkdir(parents=True, exist_ok=True)
-        self.phone = Iphone(self.out)
+        self.phone = Iphone(self.out, args.ios == "oldest")
         self.r = Results("iPhone")
         self.told: set[str] = set()
         self.updated = False
@@ -371,6 +373,7 @@ def main() -> int:
     parser.add_argument("--old", required=True, help="Personalka.app для симулятора: код сборки из TestFlight")
     parser.add_argument("--new", required=True, help="Personalka.app для симулятора: код этой ветки")
     parser.add_argument("--seed", required=True, help="база прежней версии с придуманными данными, gzip")
+    parser.add_argument("--ios", choices=("newest", "oldest"), default="newest", help="какую iOS взять из стоящих на машине")
     parser.add_argument("--out", required=True, help="куда класть экраны")
     scenarios = Scenarios(parser.parse_args())
     os.environ.update({"MAESTRO_CLI_NO_ANALYTICS": "1", "MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED": "true", "MAESTRO_DRIVER_STARTUP_TIMEOUT": "300000"})
