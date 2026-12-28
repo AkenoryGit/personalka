@@ -2,8 +2,9 @@
 # Connect. Свой Mac для этого не нужен.
 # С 08.11.2026 репозиторий снова открытый — минуты Actions бесплатны (решение Дмитрия): сборка идёт сама при push,
 # если менялось приложение iPhone, общий код или Gradle. В ветках шагов — только архив (проверка, что собирается и
-# подписывается). Из main — выпуск для всех: сборка выгружается, отправляется на проверку Apple и открывается внешним
-# тестировщикам (шаг 5.59), дальше TestFlight сам сообщает людям. Кнопка в ветке шага выгружает сборку, но людям не открывает.
+# подписывается), и по кнопке тоже; с отметкой «выгрузить» сборка уходит в App Store Connect, но людям не открывается.
+# Из main — выпуск для всех: сборка выгружается, отправляется на проверку Apple и открывается внешним тестировщикам
+# (шаг 5.59), дальше TestFlight сам сообщает людям.
 # Подпись — автоматическая по ключу App Store Connect API
 # (секреты ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 — их задаёт Дмитрий); без них выгрузка пропускается.
 # Номер сборки — число коммитов (фаза «Build Number» в Xcode), версия — MARKETING_VERSION в iosApp/Configuration/Config.xcconfig.
@@ -13,6 +14,10 @@ name: iPhone
 on:
   workflow_dispatch:
     inputs:
+      upload:
+        description: 'В ветке шага: выгрузить сборку в App Store Connect, а не только проверить. Из main — выгружается всегда'
+        type: boolean
+        default: false
       attempt:
         description: 'Который раз ищется свободный Mac'
         default: '1'
@@ -46,6 +51,7 @@ jobs:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
       ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      UPLOAD: ${{ github.ref == 'refs/heads/main' || inputs.upload == true }}
     steps:
       - name: Ключ App Store Connect
         id: key
@@ -120,7 +126,7 @@ jobs:
           grep -q "ARCHIVE SUCCEEDED" ios-log.txt
 
       - name: Выгрузка в TestFlight
-        if: steps.key.outputs.ready == 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        if: steps.key.outputs.ready == 'true' && env.UPLOAD == 'true'
         shell: bash
         run: |
           set -o pipefail
@@ -148,7 +154,7 @@ jobs:
         shell: bash
         run: |
           INFO="$RUNNER_TEMP/Personalka.xcarchive/Info.plist"
-          if [ "${{ github.ref }}" != "refs/heads/main" ] && [ "${{ github.event_name }}" != "workflow_dispatch" ] && grep -q "ARCHIVE SUCCEEDED" ios-log.txt 2>/dev/null; then
+          if [ "$UPLOAD" != "true" ] && grep -q "ARCHIVE SUCCEEDED" ios-log.txt 2>/dev/null; then
             echo "::notice title=iPhone: собирается::Архив собран и подписан; в TestFlight — из main"
           elif grep -q "Upload succeeded" ios-log.txt 2>/dev/null; then
             VERSION=$(/usr/libexec/PlistBuddy -c "Print :ApplicationProperties:CFBundleShortVersionString" "$INFO")
@@ -190,11 +196,12 @@ jobs:
           python3 -m pip install --quiet --break-system-packages pyjwt cryptography
           python3 .github/scripts/testflight.py release --version "$VERSION" --build "$BUILD"
 
-  # Mac не нашёлся за 15 минут — GitHub отменяет задание. Выпуск встаёт в очередь снова сам, как проверки iPhone.
+  # Mac не нашёлся за 15 минут — GitHub отменяет задание. Встаём в очередь снова сами, как проверки iPhone: и выпуск, и
+  # проверка в ветке (28.12.2026 она три раза подряд осталась без Mac, и новые виджеты на сборку для iPhone не попали).
   again:
     name: Снова в очередь за Mac
     needs: testflight
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.testflight.result != 'success' && needs.testflight.result != 'skipped' }}
+    if: ${{ !cancelled() && needs.testflight.result != 'success' && needs.testflight.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -204,13 +211,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ATTEMPT: ${{ inputs.attempt || '1' }}
+          UPLOAD: ${{ inputs.upload == true }}
         run: |
           LEFT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=50" \
             --jq '.jobs[] | select(.conclusion == "cancelled" and (.runner_name // "") == "") | .name')
           echo "Без машины: ${LEFT:-нет таких}"
           [ -n "$LEFT" ] || exit 0
           if [ "$ATTEMPT" -ge 20 ]; then
-            echo "::error title=iPhone: ошибка::Свободный Mac не нашёлся за $ATTEMPT попыток. Запустить снова: Actions → «iPhone», ветка main"
+            echo "::error title=iPhone: ошибка::Свободный Mac не нашёлся за $ATTEMPT попыток. Запустить снова: Actions → «iPhone», ветка $GITHUB_REF_NAME"
             exit 1
           fi
-          gh workflow run ios.yml --repo "$GITHUB_REPOSITORY" --ref main -f attempt=$((ATTEMPT + 1))
+          gh workflow run ios.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f attempt=$((ATTEMPT + 1)) -f upload="$UPLOAD"
