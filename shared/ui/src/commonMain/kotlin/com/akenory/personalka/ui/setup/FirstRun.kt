@@ -473,13 +473,16 @@ private const val STEPS = 2
 @Composable
 private fun StepTitle(step: Int, title: String, text: String? = null) {
     val colors = PersonalkaTheme.colors
-    Spacer(Modifier.height(Dimens.space4))
-    Text("Шаг $step из $STEPS", style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
-    Spacer(Modifier.height(Dimens.space2))
-    Text(title, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall, color = colors.text)
-    if (text != null) {
+    // Одним блоком: на «Как вас зовут?» столбец раздвигает соседей, и отступы внутри заголовка складывались бы с его.
+    Column(Modifier.fillMaxWidth()) {
+        Spacer(Modifier.height(Dimens.space4))
+        Text("Шаг $step из $STEPS", style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
         Spacer(Modifier.height(Dimens.space2))
-        Text(text, style = MaterialTheme.typography.bodyLarge, color = colors.textMuted)
+        Text(title, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall, color = colors.text)
+        if (text != null) {
+            Spacer(Modifier.height(Dimens.space2))
+            Text(text, style = MaterialTheme.typography.bodyLarge, color = colors.textMuted)
+        }
     }
 }
 

@@ -18,14 +18,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
 import com.akenory.personalka.domain.about.CrashLogRules
 import com.akenory.personalka.domain.about.UpdateCheck
 import com.akenory.personalka.domain.about.UpdateRules
 import com.akenory.personalka.domain.format.AboutFormat
 import com.akenory.personalka.domain.format.WhatsNewFormat
+import com.akenory.personalka.ui.components.ListCard
 import com.akenory.personalka.ui.components.MessageState
+import com.akenory.personalka.ui.components.NavRow
 import com.akenory.personalka.ui.components.OutlineButton
 import com.akenory.personalka.ui.components.PrimaryButton
+import com.akenory.personalka.ui.components.RowDivider
 import com.akenory.personalka.ui.components.SettingsGroup
 import com.akenory.personalka.ui.components.ValueRow
 import com.akenory.personalka.ui.shell.TopBar
@@ -86,9 +90,10 @@ internal fun AboutScreen(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Dimens.space4),
             verticalArrangement = Arrangement.spacedBy(Dimens.space3),
         ) {
-            SettingsGroup(Modifier.padding(top = Dimens.space3)) {
-                ValueRow(AboutFormat.VERSION, versionName)
-                ValueRow(WhatsNewFormat.TITLE, null, Modifier.testTag(ABOUT_NEWS_TAG), onClick = onNews)
+            ListCard(Modifier.padding(top = Dimens.space3)) {
+                ValueRow(AboutFormat.VERSION, versionName, Modifier.padding(horizontal = Dimens.space4, vertical = 6.dp))
+                RowDivider()
+                NavRow(WhatsNewFormat.TITLE, onNews, Modifier.testTag(ABOUT_NEWS_TAG))
             }
             if (tools != null) {
                 when (val result = check) {
