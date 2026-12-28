@@ -157,7 +157,7 @@ class Mail(socketserver.StreamRequestHandler):
 
 
 class Front(http.server.BaseHTTPRequestHandler):
-    """Все три адреса на порту 443: сервер — пересылкой, страница релиза и APK — свои."""
+    """Все три адреса сразу: сервер — пересылкой, страница релиза и APK — свои."""
 
     protocol_version = "HTTP/1.1"
     online = True
@@ -287,7 +287,7 @@ class Stand:
         self.web_file = web_file
         return ca_file, name
 
-    def listen(self, port=443) -> None:
+    def listen(self, port=8443) -> None:
         mail = socketserver.ThreadingTCPServer(("127.0.0.1", 2525), Mail, bind_and_activate=False)
         mail.allow_reuse_address = mail.daemon_threads = True
         mail.server_bind()
@@ -323,6 +323,8 @@ class Stand:
         real = {line.split()[0] for line in run("getent", "ahostsv4", SERVER, check=False).splitlines() if line.strip()}
         for ip in real - {"10.0.2.2", "127.0.0.1"}:
             run("sudo", "iptables", "-I", "OUTPUT", "-d", ip, "-j", "REJECT")
+        # Телефон стучится в 10.0.2.2:443, для этого компьютера это 127.0.0.1:443. Порт может быть занят — переводим на свой.
+        run("sudo", "iptables", "-t", "nat", "-I", "OUTPUT", "-d", "127.0.0.1", "-p", "tcp", "--dport", "443", "-j", "REDIRECT", "--to-ports", "8443")
         self.hosts_before = Path("/etc/hosts").read_text()
         extra = "".join(f"10.0.2.2 {h}\n" for h in HOSTS)
         run("sudo", "tee", "/etc/hosts", data=(self.hosts_before.rstrip("\n") + "\n" + extra).encode())
@@ -678,7 +680,6 @@ echo ready
             raise RuntimeError("сертификат проверки не поставился")
 
     def prepare(self) -> None:
-        run("sudo", "sysctl", "-w", "net.ipv4.ip_unprivileged_port_start=0")
         ca, name = self.stand.certificates()
         self.stand.listen()
         health = self.stand.server()
@@ -686,9 +687,8 @@ echo ready
         self.stand.redirect()
         self.stand.account()
         p = self.phone
-        run("adb", "root")
-        time.sleep(3)
-        run("adb", "wait-for-device", timeout=120)
+        # Сразу после загрузки телефон ещё рвёт соединение, поэтому несколько попыток.
+        until("права на телефоне", lambda: run("adb", "root", check=False) and p.sh("id -u", check=False).strip() == "0", 120, 3)
         p.sh(
             "settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; "
             "settings put secure show_ime_with_hard_keyboard 0; settings put global package_verifier_enable 0; settings put global verifier_verify_adb_installs 0; "
