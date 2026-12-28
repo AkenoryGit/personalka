@@ -113,7 +113,6 @@ class HomeMoneyUiTest {
         openHome()
         // Карточка — одна кнопка: её строки собраны в одном узле.
         awaitNode(hasTestTag(MONEY_TAG) and hasText(MoneyFormat.rub(rub(1840))))
-        awaitNode(hasText(HomeFormat.moneyTitle(TestData.now.date)))
         // Месяц: проведено 2 ПТ, по расписанию будет 3; плана нет — полосы нет.
         awaitIn(MONEY_MONTH_TAG, HomeFormat.willBe(rub(1840), rub(2760)))
         awaitIn(MONEY_PT_TAG, "2")
@@ -138,6 +137,14 @@ class HomeMoneyUiTest {
         // посчитаться в Actions; сам «Заработано» проверяют тесты «Зарплаты».
         onNodeWithTag(MONEY_TAG).performScrollTo().performClick()
         awaitNode(hasTestTag(com.akenory.personalka.ui.salary.SALARY_TITLE_TAG))
+    }
+
+    /** Помещается — с месяцем. Шрифт мельче обычного: у каждой машины он свой, а в GitHub Actions заметно шире. */
+    @Test
+    fun titleKeepsMonthWhenItFits() = runComposeUiTest {
+        prepare()
+        openHome(font = 0.75f)
+        awaitNode(hasText(HomeFormat.moneyTitle(TestData.now.date)))
     }
 
     /** Шаг 5.59: на iPhone шрифт шире, и строка обрывалась — «Деньги · декаб…». Тесно — без месяца. */
