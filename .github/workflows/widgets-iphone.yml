@@ -17,7 +17,7 @@ on:
         description: 'Какие iOS проверить: newest — самую новую, oldest — самую старую'
         default: 'newest oldest'
       only:
-        description: 'Только эти части: pictures pages again minutes taps journals (пусто — вся проверка, около часа)'
+        description: 'Только эти части: pictures pages again minutes tones taps journals (пусто — вся проверка, около часа)'
         default: ''
       attempt:
         description: 'Который раз ищется свободный Mac'

@@ -258,10 +258,13 @@ class Check:
     def page(self, number: int) -> None:
         self.phone.act(f"stranitsa-{number}", *self.turned(number))
 
-    def leaf(self, name: str) -> None:
+    def leaves(self, name: str) -> list:
+        return [*self.turned(1), base.shot(f"{name}-1"), *(x for n in range(2, len(PAGES) + 1) for x in (self.TURN, base.calm(3), base.shot(f"{name}-{n}")))]
+
+    def leaf(self, name: str, *steps) -> None:
         """Снимки всех страниц одним заходом: каждый новый заход — ещё полминуты."""
         try:
-            self.phone.act(name, *self.turned(1), base.shot(f"{name}-1"), *(x for n in range(2, len(PAGES) + 1) for x in (self.TURN, base.calm(3), base.shot(f"{name}-{n}"))))
+            self.phone.act(name, *(steps or self.leaves(name)))
         finally:
             # Maestro кладёт снимки в свою скрытую папку, а её GitHub в архив не берёт.
             for file in (self.phone.work / "maestro").rglob("takeScreenshot/*.png"):
@@ -330,6 +333,19 @@ class Check:
             for i in range(8):
                 self.phone.shot(f"otschet-{state}-{i + 1}")
                 time.sleep(5)
+
+    def tones(self) -> None:
+        """Однотонные и прозрачные значки: цвета iPhone убирает сам, а рисунки и слова должны читаться — смотреть глазами.
+        Включить их командой нельзя, только нажатиями; места и подписи — как в iOS 26, на прежних они другие."""
+        if int(self.phone.ios.split(".")[0]) < 26:
+            return
+        menu = [*self.turned(1), {"longPressOn": {"point": "50%, 25%"}}, {"tapOn": {"point": "18%, 4%"}}, {"tapOn": {"text": "Настроить.*"}}]
+        # Виджеты перекрашиваются не сразу: время даёт ожидание того, чего на экране нет.
+        pause = {"extendedWaitUntil": {"visible": "не появится", "timeout": 25000, "optional": True}}
+        looks = (("odnotonnye", "Однотонные"), ("prozrachnye", "Прозрачные"))
+        self.leaf("znachki", *(x for name, word in looks for x in (*menu, {"tapOn": {"text": word}}, pause, *self.leaves(name))))
+        missing = [f"{name}-{n}" for name, _ in looks for n in range(1, len(PAGES) + 1) if not (self.shots / f"{name}-{n}.png").exists()]
+        self.r.check("Однотонные и прозрачные значки сняты", not missing, "нет: " + ", ".join(missing) if missing else "")
 
     def taps(self) -> None:
         """Нажатия на большой виджет: деньги — «Главная», строка — своя карточка."""
@@ -403,7 +419,7 @@ class Check:
         crashed = p.crashes()
         self.r.check("Без падений", not crashed, crashed[:1500])
 
-    PARTS = {"pictures": "Картинки", "pages": "Экран «Домой»", "again": "Новые данные", "minutes": "Последние десять минут", "taps": "Нажатия", "journals": "Журналы"}
+    PARTS = {"pictures": "Картинки", "pages": "Экран «Домой»", "again": "Новые данные", "minutes": "Последние десять минут", "tones": "Однотонные и прозрачные значки", "taps": "Нажатия", "journals": "Журналы"}
 
     def all(self, only=()) -> None:
         """Вся проверка — около часа; [only] — только эти части."""
