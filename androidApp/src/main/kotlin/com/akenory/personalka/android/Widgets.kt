@@ -18,6 +18,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.util.SizeF
 import android.util.TypedValue
+import android.view.Gravity
 import android.widget.RemoteViews
 import com.akenory.personalka.R
 import com.akenory.personalka.android.BrightWidgets.bonus
@@ -189,7 +190,10 @@ object Widgets {
         v.removeAllViews(R.id.widget_taps)
         light.taps.forEach { tap ->
             val box = RemoteViews(context.packageName, R.layout.widget_tap)
-            box.setViewPadding(R.id.widget_tap_box, light.at(tap.box.left), light.at(tap.box.top), light.at(light.w - tap.box.right), light.at(light.h - tap.box.bottom))
+            val below = light.at(light.h - tap.box.top)
+            box.setViewPadding(R.id.widget_place, light.at(tap.box.left), 0, light.at(light.w - tap.box.right), 0)
+            box.part(R.id.widget_place, light.at(light.h), below, Gravity.BOTTOM)
+            box.part(R.id.widget_line, below, light.at(tap.box.height()), Gravity.TOP)
             box.setOnClickPendingIntent(R.id.widget_tap, open(context, tap.link))
             box.setContentDescription(R.id.widget_tap, tap.label)
             v.addView(R.id.widget_taps, box)
@@ -227,7 +231,16 @@ object Widgets {
 
     private fun BoardFrame.at(value: Float): Int = (value * px).roundToInt()
 
-    /** Надпись: слой по насыщенности, место — отступами. [night] — её цвет в тёмной теме. */
+    /** Внутренний слой [id] занимает [part] из [whole] и прижат к краю [side]. */
+    private fun RemoteViews.part(id: Int, whole: Int, part: Int, side: Int) {
+        setInt(id, "setGravity", side)
+        setFloat(id, "setWeightSum", whole / (part.coerceAtLeast(0) + .5f))
+    }
+
+    /**
+     * Надпись: слой по насыщенности, место — долями от размера виджета. Экран телефона называет размер не всегда точно, а
+     * рисунок растягивается по настоящему: с долями надпись едет вместе с ним. [night] — её цвет в тёмной теме.
+     */
     private fun text(context: Context, frame: BoardFrame, t: BoardText, night: Int, moment: Moment): RemoteViews {
         val layout = when {
             t.until == null -> t.ink.layout
@@ -238,18 +251,25 @@ object Widgets {
         val v = RemoteViews(context.packageName, layout)
         val id = R.id.widget_text
         val size = t.size * frame.px
-        val top = frame.at(t.baseline) + WidgetBoard.paintOf(size, t.ink, WidgetBoard.bolder(context)).fontMetricsInt.ascent
-        val left = when (t.side) {
-            Side.START -> frame.at(t.x)
-            Side.CENTER -> frame.at((2 * t.x - frame.w).coerceAtLeast(0f))
-            Side.END -> 0
+        val w = frame.at(frame.w)
+        val h = frame.at(frame.h)
+        val x = frame.at(t.x)
+        val font = WidgetBoard.paintOf(size, t.ink, WidgetBoard.bolder(context)).fontMetricsInt
+        // Полоса строки: от ближнего края виджета, а строка — в её середине. Слева и справа так же, по стороне надписи.
+        val middle = 2 * frame.at(t.baseline) + font.ascent + font.descent
+        v.part(R.id.widget_place, h, minOf(middle, 2 * h - middle), if (middle > h) Gravity.BOTTOM else Gravity.TOP)
+        when (t.side) {
+            Side.START -> v.part(R.id.widget_line, w, w - x, Gravity.RIGHT)
+            Side.CENTER -> v.part(R.id.widget_line, w, 2 * minOf(x, w - x), if (2 * x > w) Gravity.RIGHT else Gravity.LEFT)
+            Side.END -> v.part(R.id.widget_line, w, x, Gravity.LEFT)
         }
-        val right = when (t.side) {
-            Side.START -> 0
-            Side.CENTER -> frame.at((frame.w - 2 * t.x).coerceAtLeast(0f))
-            Side.END -> frame.at(frame.w - t.x)
+        if (t.until == null) {
+            v.setInt(R.id.widget_cell, "setGravity", Gravity.CENTER_VERTICAL or when (t.side) {
+                Side.START -> Gravity.LEFT
+                Side.CENTER -> Gravity.CENTER_HORIZONTAL
+                Side.END -> Gravity.RIGHT
+            })
         }
-        v.setViewPadding(id, left, top, right, 0)
         v.setTextViewTextSize(id, TypedValue.COMPLEX_UNIT_PX, size)
         if (t.until == null) {
             v.setTextViewText(id, t.text)

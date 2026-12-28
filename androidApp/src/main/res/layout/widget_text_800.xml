@@ -1,13 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Надпись виджета (шаг 5.58), насыщенность 800: место, размер и цвет задаёт код — отступами. -->
-<TextView xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/widget_text"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:fallbackLineSpacing="false"
-    android:fontFamily="sans-serif"
-    android:gravity="top|left"
-    android:includeFontPadding="false"
-    android:letterSpacing="-0.018"
-    android:singleLine="true"
-    android:textFontWeight="800" />
+<!-- Надпись виджета (шаг 5.58), насыщенность 800: место — долями от размера виджета, их, размер и цвет задаёт код. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_place"
+    style="@style/WidgetPlace">
+
+    <LinearLayout
+        android:id="@+id/widget_line"
+        style="@style/WidgetLine">
+
+        <LinearLayout
+            android:id="@+id/widget_cell"
+            style="@style/WidgetCell">
+
+            <TextView
+                android:id="@+id/widget_text"
+                style="@style/WidgetWords"
+                android:letterSpacing="-0.018"
+                android:textFontWeight="800" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

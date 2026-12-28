@@ -1,13 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Место нажатия на виджете (шаг 5.58): отступы внешнего слоя задают прямоугольник, внутренний отзывается на палец. -->
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/widget_tap_box"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent">
+<!-- Место нажатия на виджете (шаг 5.58): по высоте — долями, как надписи; внутренний слой отзывается на палец. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_place"
+    style="@style/WidgetPlace"
+    android:gravity="bottom">
 
-    <FrameLayout
-        android:id="@+id/widget_tap"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:background="@drawable/widget_tap" />
-</FrameLayout>
+    <LinearLayout
+        android:id="@+id/widget_line"
+        style="@style/WidgetLine"
+        android:gravity="top"
+        android:orientation="vertical">
+
+        <FrameLayout
+            android:id="@+id/widget_tap"
+            style="@style/WidgetLine"
+            android:background="@drawable/widget_tap" />
+    </LinearLayout>
+</LinearLayout>

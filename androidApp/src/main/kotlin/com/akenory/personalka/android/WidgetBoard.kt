@@ -169,14 +169,8 @@ class WidgetBoard(
         val full = width(s, size, ink)
         val fit = if (full <= max) size else maxOf(size * least, size * max / full)
         val shown = if (width(s, fit, ink) <= max + SLACK) s else TextUtils.ellipsize(s, paint(fit, ink), max * px, TextUtils.TruncateAt.END).toString()
-        val wide = width(shown, fit, ink)
-        val left = when (side) {
-            Side.START -> x
-            Side.CENTER -> x - wide / 2
-            Side.END -> x - wide
-        }
-        texts += BoardText(shown, null, left, y, fit, ink, Side.START, color, pill = false)
-        return wide
+        texts += BoardText(shown, null, x, y, fit, ink, side, color, pill = false)
+        return width(shown, fit, ink)
     }
 
     /** Отсчёт до [until]: крупный, посередине или справа. Больше часа — «1:12:30», поэтому мельче. Возвращает ширину. */

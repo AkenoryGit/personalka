@@ -85,7 +85,8 @@ class WidgetShots {
         "day" to BrightDay::class.java, "payday" to BrightPayday::class.java,
     )
 
-    private fun shot(file: String, kind: String, w: Int, h: Int, d: WidgetDay? = day, time: Pair<LocalDateTime, Int> = at(11, 24), exact: Boolean = true) {
+    /** [real] — настоящий размер места, если экран телефона назвал [w] × [h] неточно. */
+    private fun shot(file: String, kind: String, w: Int, h: Int, d: WidgetDay? = day, time: Pair<LocalDateTime, Int> = at(11, 24), exact: Boolean = true, real: Pair<Int, Int> = w to h) {
         val k = Widgets.KINDS.first { it.provider == byName[kind] }
         val moment = Widgets.Moment(time.first, exact, ClubTime.toMillis(time.first) + time.second * 1000L)
         val v = Widgets.remote(context, k, listOf(Widgets.Size(w.toFloat(), h.toFloat())), d, moment)
@@ -94,8 +95,8 @@ class WidgetShots {
         val root = v.apply(context, parent)
         parent.addView(root, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         clocks(root)
-        val pw = (w * density).toInt()
-        val ph = (h * density).toInt()
+        val pw = (real.first * density).toInt()
+        val ph = (real.second * density).toInt()
         parent.measure(View.MeasureSpec.makeMeasureSpec(pw, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(ph, View.MeasureSpec.EXACTLY))
         parent.layout(0, 0, pw, ph)
         val b = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888)
@@ -156,6 +157,19 @@ class WidgetShots {
         for ((w, h) in listOf(276 to 200, 344 to 184, 420 to 200, 600 to 150, 300 to 130, 344 to 240)) byName.keys.filter(::wide).forEach { shot("w${w}x$h-$it", it, w, h) }
         for ((w, h) in listOf(130 to 184, 164 to 184, 200 to 200, 170 to 120, 146 to 146)) byName.keys.filter { it != "large" && !wide(it) }.forEach { shot("w${w}x$h-$it", it, w, h) }
         for ((w, h) in listOf(340 to 346, 276 to 420, 344 to 420, 380 to 560, 600 to 300, 260 to 260)) shot("w${w}x$h-large", "large", w, h)
+    }
+
+    /** Экран назвал один размер, а место дал другое: меньше на обычные поля, меньше сильно и больше. */
+    @Test
+    fun e_wrong() {
+        for (k in byName.keys) {
+            val w = if (k == "large" || wide(k)) 340 else 160
+            val h = if (k == "large") 380 else 160
+            val time = if (k == "tyulya") LocalDateTime(today, LocalTime(11, 50)) to 18 else at(11, 24)
+            shot("minus-$k", k, w, h, time = time, real = w - 16 to h - 16)
+            shot("tight-$k", k, w, h, time = time, real = w * 87 / 100 to h * 84 / 100)
+            shot("plus-$k", k, w, h, time = time, real = w * 114 / 100 to h * 110 / 100)
+        }
     }
 
     /** Картинки для списка виджетов телефона. */

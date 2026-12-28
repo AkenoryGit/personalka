@@ -1242,10 +1242,11 @@ echo ready
 
     # — E —
 
-    def desk(self, page: int, fold=False) -> None:
+    def desk(self, page: int, fold=False, loose=False) -> None:
         """Показать «рабочий стол»: 1 — обычные виджеты, 2 — яркие, 3 — картинки из списка виджетов."""
-        self.phone.sh(f"am start -W -n {DESK}/.Desk --ei page {page} --ez fold {'true' if fold else 'false'}")
-        until(f"стол, страница {page}", lambda: (s := self.seen_on_desk()) and s["page"] == page and s["fold"] == fold, 30, 0.5)
+        want = {"page": page, "fold": fold, "loose": loose}
+        self.phone.sh(f"am start -W -n {DESK}/.Desk --ei page {page} --ez fold {str(fold).lower()} --ez loose {str(loose).lower()}")
+        until(f"стол, страница {page}", lambda: (s := self.seen_on_desk()) and all(s[k] == v for k, v in want.items()), 30, 0.5)
 
     def seen_on_desk(self) -> dict:
         text = self.phone.sh(f"cat /data/data/{DESK}/files/state.json 2>/dev/null", check=False)
@@ -1255,6 +1256,15 @@ echo ready
         """На столе новые виджеты: у каждого рисунок во весь размер, ни один не «не удалось загрузить»."""
         cells = self.seen_on_desk()["cells"]
         return bool(cells) and all(c["picture"] and not c["broken"] for c in cells)
+
+    def places(self) -> dict[str, list[tuple[float, ...]]]:
+        """Где на рисунке стоят надписи, в тысячных долях: левый край, середина и правый край, середина по высоте."""
+        found = {}
+        for c in self.seen_on_desk()["cells"]:
+            left, top, right, bottom = c["inner"]
+            across, down = 1000 / (right - left), 1000 / (bottom - top)
+            found[c["name"]] = [((x1 - left) * across, ((x1 + x2) / 2 - left) * across, (x2 - left) * across, ((y1 + y2) / 2 - top) * down) for x1, y1, x2, y2 in c["places"]]
+        return found
 
     def widgets(self) -> None:
         """E: виджеты прежней версии стоят на экране, приложение обновляется — новые приходят сами, открывать его не нужно."""
@@ -1274,14 +1284,18 @@ echo ready
         run("adb", "uninstall", DESK, check=False)
         run("adb", "install", "-r", str(self.desk_app()), timeout=300)
         p.sh(f"appwidget grantbind --package {DESK} --user 0")
-        count = 0
-        for page in (1, 2):
+        # На Android 10 прежние яркие роняют рабочий стол: угол заливки у них 290°, а там можно только кратный 45°.
+        # Поэтому там до обновления стоят одни обычные, яркие ставятся уже новые.
+        pages = (1, 2) if self.api >= 30 else (1,)
+        count = placed = 0
+        for page in pages:
             self.desk(page)
             time.sleep(6)
-            state = self.seen_on_desk()
-            count += sum(1 for c in state["cells"] if c["texts"] and not c["broken"])
+            cells = self.seen_on_desk()["cells"]
+            placed += len(cells)
+            count += sum(1 for c in cells if c["texts"] and not c["broken"])
             p.shot(f"vidzhety-prezhnie-{page}")
-        r.check("Прежние виджеты стоят на экране", count == WIDGETS, f"{count} из {WIDGETS}")
+        r.check("Прежние виджеты стоят на экране", 0 < placed == count, f"{count} из {placed}")
 
         # Приложение закрыто: обновлять виджеты после установки должен сам Android.
         self.desk(1)
@@ -1324,6 +1338,18 @@ echo ready
         finally:
             p.sh("cmd uimode night no")
         time.sleep(3)
+
+        # Экран назвал размер неточно, место на 16 dp меньше: рисунок сжимается, и надписи должны ехать вместе с ним.
+        for page in (1, 2):
+            self.desk(page)
+            time.sleep(3)
+            true = self.places()
+            self.desk(page, loose=True)
+            time.sleep(3)
+            p.shot(f"vidzhety-netochno-{page}")
+            moved = {name: max((max(min(abs(a - b) for a, b in zip(was[:3], now[:3])), abs(was[3] - now[3])) for was, now in zip(true[name], rows)), default=1000) for name, rows in self.places().items()}
+            r.check(f"Размер назван неточно, {'обычные' if page == 1 else 'яркие'}: надписи на месте", max(moved.values()) < 12, "; ".join(f"{name}: сдвиг до {x:.0f} ‰" for name, x in moved.items()))
+        self.desk(1)
 
         if self.api >= 31:
             # Складной телефон называет четыре размера сразу — картинок вчетверо больше, а предел у системы тот же.

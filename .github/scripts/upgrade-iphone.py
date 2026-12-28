@@ -119,9 +119,10 @@ class Iphone:
     def prepare(self) -> None:
         self.choose()
         self.boot()
-        # Телефон на русском, как у людей: окна iOS («Поделиться», разрешения) — тоже.
-        self.sim("spawn", self.udid, "defaults", "write", "-g", "AppleLanguages", "-array", "ru-RU")
-        self.sim("spawn", self.udid, "defaults", "write", "-g", "AppleLocale", "-string", "ru_RU")
+        # Телефон на русском, как у людей: окна iOS («Поделиться», разрешения) — тоже. Первый запуск на медленной машине
+        # занимает телефон ещё на минуты, поэтому ждём долго.
+        self.sim("spawn", self.udid, "defaults", "write", "-g", "AppleLanguages", "-array", "ru-RU", timeout=600)
+        self.sim("spawn", self.udid, "defaults", "write", "-g", "AppleLocale", "-string", "ru_RU", timeout=600)
         # Клавиатура не переделывает придуманные фамилии и не показывает подсказку при первом открытии.
         for domain in ("com.apple.Preferences", "com.apple.keyboard.preferences"):
             for key, value in (("KeyboardAutocorrection", "NO"), ("KeyboardPrediction", "NO"), ("DidShowContinuousPathIntroduction", "YES")):

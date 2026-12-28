@@ -43,7 +43,8 @@ import org.json.JSONObject;
  * в полсекунды пишет в `files/state.json`, что в них видно. Нажатия — настоящие, пальцем по экрану.
  *
  * <p>Что показать, говорит `page`: 1 — обычные, 2 — яркие, 3 — картинки из списка виджетов. `fold` — назвать приложению
- * четыре размера сразу, как это делает складной телефон.
+ * четыре размера сразу, как это делает складной телефон. `loose` — оставить вокруг виджета поля: место меньше, чем
+ * названо, так бывает на настоящих телефонах.
  */
 public class Desk extends Activity {
     private static final String APP = "com.akenory.personalka";
@@ -72,6 +73,7 @@ public class Desk extends Activity {
     private SharedPreferences ids;
     private int page = 1;
     private boolean fold;
+    private boolean loose;
     private String written = "";
 
     /** Место виджета: сама система рисует внутри [AppWidgetHostView], ошибку она показывает своим «не удалось загрузить». */
@@ -81,11 +83,20 @@ public class Desk extends Activity {
         int h;
         int updates;
         boolean broken;
+        private final boolean loose;
         private Bitmap measured;
         private int light;
 
-        Cell(Context context) {
+        Cell(Context context, boolean loose) {
             super(context);
+            this.loose = loose;
+        }
+
+        /** Поля вокруг виджета экран телефона убирает сам, а после обновления приложения система ставит их снова. */
+        @Override
+        public void setAppWidget(int id, AppWidgetProviderInfo info) {
+            super.setAppWidget(id, info);
+            if (!loose) setPadding(0, 0, 0, 0);
         }
 
         /** Средняя яркость рисунка, 0–255; считается один раз на рисунок. */
@@ -121,7 +132,7 @@ public class Desk extends Activity {
         host = new AppWidgetHost(getApplicationContext(), HOST) {
             @Override
             protected AppWidgetHostView onCreateView(Context context, int id, AppWidgetProviderInfo info) {
-                return new Cell(context);
+                return new Cell(context, loose);
             }
         };
         read(getIntent());
@@ -139,6 +150,7 @@ public class Desk extends Activity {
     private void read(Intent intent) {
         page = intent.getIntExtra("page", 1);
         fold = intent.getBooleanExtra("fold", false);
+        loose = intent.getBooleanExtra("loose", false);
     }
 
     @Override
@@ -212,7 +224,6 @@ public class Desk extends Activity {
         cell.id = id;
         cell.w = w;
         cell.h = h;
-        cell.setPadding(0, 0, 0, 0);
         cell.setLayoutParams(place);
         manager.updateAppWidgetOptions(id, sizes(w, h));
         cells.put(name, cell);
@@ -281,7 +292,7 @@ public class Desk extends Activity {
                     .put("label", info.loadLabel(getPackageManager()))
                     .put("picture", picture == null ? "" : picture.getIntrinsicWidth() + "x" + picture.getIntrinsicHeight()));
             }
-            all.put("page", page).put("night", night()).put("fold", fold).put("cells", list).put("kinds", kinds);
+            all.put("page", page).put("night", night()).put("fold", fold).put("loose", loose).put("cells", list).put("kinds", kinds);
             String text = all.toString();
             if (text.equals(written)) return;
             written = text;
@@ -297,27 +308,32 @@ public class Desk extends Activity {
 
     private JSONObject describe(String name, Cell cell) throws Exception {
         JSONArray texts = new JSONArray();
+        JSONArray places = new JSONArray();
         JSONArray taps = new JSONArray();
         Bitmap[] picture = {null};
-        look(cell, texts, taps, picture);
+        look(cell, texts, places, taps, picture);
         return new JSONObject()
             .put("name", name).put("id", cell.id).put("broken", cell.broken).put("updates", cell.updates).put("box", box(cell))
+            .put("inner", cell.getChildCount() == 0 ? box(cell) : box(cell.getChildAt(0))).put("places", places)
             .put("picture", picture[0] == null ? "" : picture[0].getWidth() + "x" + picture[0].getHeight())
             .put("light", picture[0] == null ? 0 : cell.light(picture[0])).put("texts", texts).put("taps", taps);
     }
 
     /** Новый вид — рисунок во весь виджет и надписи поверх; у прежнего такого рисунка нет. */
-    private void look(View view, JSONArray texts, JSONArray taps, Bitmap[] picture) throws Exception {
+    private void look(View view, JSONArray texts, JSONArray places, JSONArray taps, Bitmap[] picture) throws Exception {
         if (view.getVisibility() != View.VISIBLE) return;
         if (view.isClickable()) taps.put(new JSONObject().put("label", String.valueOf(view.getContentDescription())).put("box", box(view)));
-        if (view instanceof TextView && ((TextView) view).getText().length() > 0) texts.put(((TextView) view).getText().toString());
+        if (view instanceof TextView && ((TextView) view).getText().length() > 0) {
+            texts.put(((TextView) view).getText().toString());
+            places.put(box(view));
+        }
         if (view instanceof ImageView && ((ImageView) view).getDrawable() instanceof BitmapDrawable) {
             BitmapDrawable d = (BitmapDrawable) ((ImageView) view).getDrawable();
             boolean whole = view.getWidth() >= ((View) view.getParent()).getWidth() - 2 && view.getHeight() >= ((View) view.getParent()).getHeight() - 2;
             if (whole && picture[0] == null) picture[0] = d.getBitmap();
         }
         if (view instanceof ViewGroup) {
-            for (int i = 0; i < ((ViewGroup) view).getChildCount(); i++) look(((ViewGroup) view).getChildAt(i), texts, taps, picture);
+            for (int i = 0; i < ((ViewGroup) view).getChildCount(); i++) look(((ViewGroup) view).getChildAt(i), texts, places, taps, picture);
         }
     }
 
