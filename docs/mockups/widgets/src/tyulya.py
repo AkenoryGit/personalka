@@ -99,8 +99,8 @@ def whistle():
 def medal():
     a = uid()
     return (f'<defs><radialGradient id="{a}" cx=".35" cy=".3" r=".9"><stop offset="0" stop-color="#FFF2B0"/><stop offset=".6" stop-color="#FFC93C"/><stop offset="1" stop-color="#E09400"/></radialGradient></defs>'
-            '<path d="M52,140 L94,176 M148,140 L106,176" stroke="#E53935" stroke-width="9" fill="none" stroke-linecap="round"/><path d="M52,140 L94,176 M148,140 L106,176" stroke="#fff" stroke-width="2.6" fill="none" stroke-linecap="round" opacity=".8"/>'
-            f'<circle cx="100" cy="184" r="19" fill="url(#{a})" stroke="#C98200" stroke-width="2.6"/><path d="M100,172 l3.7,7.6 8.3,1.2 -6,5.9 1.4,8.3 -7.4,-3.9 -7.4,3.9 1.4,-8.3 -6,-5.9 8.3,-1.2 Z" fill="#fff"/>')
+            '<g transform="translate(0 -15)"><path d="M52,140 L94,176 M148,140 L106,176" stroke="#E53935" stroke-width="9" fill="none" stroke-linecap="round"/><path d="M52,140 L94,176 M148,140 L106,176" stroke="#fff" stroke-width="2.6" fill="none" stroke-linecap="round" opacity=".8"/>'
+            f'<circle cx="100" cy="184" r="19" fill="url(#{a})" stroke="#C98200" stroke-width="2.6"/><path d="M100,172 l3.7,7.6 8.3,1.2 -6,5.9 1.4,8.3 -7.4,-3.9 -7.4,3.9 1.4,-8.3 -6,-5.9 8.3,-1.2 Z" fill="#fff"/></g>')
 
 
 def nightcap():
@@ -129,10 +129,12 @@ def ring_float():
 
 
 def seal(mood='train', x=0, y=0, k=1.0, wave=0, clip=None):
-    """Тюля целиком. mood: train, soon, rest, sleep, win, hello, look."""
+    """Тюля целиком. mood: train, swim (как train, но без свистка — он под водой), soon, rest, sleep, win, hello, look."""
     back, front = '', ''
     if mood == 'train':
         s = fin('l', 0, False) + torso() + cheeks() + goggles('open', (2, -1)) + muzzle('open') + whistle() + fin('r', wave, True)
+    elif mood == 'swim':
+        s = fin('l', 0, False) + torso() + cheeks() + goggles('open', (2, -1)) + muzzle('open') + fin('r', wave, True)
     elif mood == 'hello':
         s = fin('l', 0, False) + torso() + cheeks() + goggles('open') + muzzle('smile') + fin('r', wave, True)
     elif mood == 'happy':

@@ -35,7 +35,7 @@ def pill(x, y, s, size=13, fg='#fff', bg='#ffffff2e', pad=10, anchor='start', w=
 
 
 def wave(w, h, y, amp, length, phase=0):
-    n = int(w / length) + 3
+    n = int(w / length) + 4
     x = -length * 2 + phase
     d = f'M{x},{y}'
     for i in range(n * 2):
@@ -48,12 +48,14 @@ def bubbles(pts, op=.5):
 
 
 # --- Бассейн плана ---
-def pool(pct=94, label='Декабрь', big='168 300 ₽', sub='94 % плана', mood='train', note=None):
-    top = 34
+def pool(pct=94, label='Декабрь', big='168 300 ₽', sub='94 % плана', mood='swim', note=None):
+    top = 38
     y = top + (H - top) * (1 - pct / 100)
     wall, d0 = lin([(0, '#0E4A9C'), (1, '#072A5E')])
     back, d1 = lin([(0, '#63C5FF'), (1, '#1565C0')])
-    front, d2 = lin([(0, '#1E7FD8'), (.35, '#1669C7'), (1, '#0A3C8F')])
+    front = uid()
+    d2 = (f'<defs><linearGradient id="{front}" gradientUnits="userSpaceOnUse" x1="0" y1="{y+3:.0f}" x2="0" y2="{max(y+60, H):.0f}"><stop offset="0" stop-color="#2A8FE6" stop-opacity=".62"/>'
+          f'<stop offset="{34/(max(y+60, H)-y-3):.2f}" stop-color="#1A73CF" stop-opacity=".93"/><stop offset="{50/(max(y+60, H)-y-3):.2f}" stop-color="#1565C0"/><stop offset="1" stop-color="#0A3C8F"/></linearGradient></defs>')
     crest = uid()
     d2 += f'<defs><linearGradient id="{crest}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="{W2}" y2="0"><stop offset=".5" stop-color="#D6F1FF" stop-opacity="0"/><stop offset=".68" stop-color="#D6F1FF" stop-opacity=".95"/></linearGradient></defs>'
     tiles = ''.join(f'<path d="M{x},0 V{H}" stroke="#fff" stroke-width="1" opacity=".07"/>' for x in range(20, W2, 20)) + ''.join(f'<path d="M0,{yy} H{W2}" stroke="#fff" stroke-width="1" opacity=".07"/>' for yy in range(14, H, 20))
@@ -62,16 +64,17 @@ def pool(pct=94, label='Декабрь', big='168 300 ₽', sub='94 % плана
     s += f'<path d="M0,{top} H{W2}" stroke="#fff" stroke-width="2" stroke-dasharray="7 6" opacity=".75"/>'
     s += f'<path d="{wave(W2, H, y, 7, 86, 20)}" fill="url(#{back})" opacity=".85"/>'
     k = .6 if pct > 80 else .68
-    s += seal(mood, 316 - 100 * k * 1.06 - 34, y - (92 if pct > 80 else 103) * k, k, wave=4)
-    s += f'<path d="{wave(W2, H, y + 9, 6, 96, -14)}" fill="url(#{front})" opacity=".93"/>'
+    s += seal(mood, 316 - 100 * k * 1.06 - (42 if pct > 80 else 53), y - (92 if pct > 80 else 103) * k, k, wave=4)
+    # у поверхности вода прозрачнее, глубже тела не видно
+    s += f'<path d="{wave(W2, H, y + 9, 6, 96, -14)}" fill="url(#{front})"/>'
     s += f'<path d="{wave(W2, H, y + 9, 6, 96, -14).split(" V")[0]}" fill="none" stroke="url(#{crest})" stroke-width="2.4"/>'
     # лучи и пузыри
-    ray, d3 = lin([(0, '#fff', .2), (1, '#fff', 0)])
+    ray, d3 = lin([(0, '#fff', 0), (.2, '#fff', .2), (1, '#fff', 0)])
     s += d3 + ''.join(f'<path d="M{x},{y+14} l{w},0 l{w+26},{H} l{-w-52},0 Z" fill="url(#{ray})" opacity=".55"/>' for x, w in ((150, 16), (196, 26), (300, 18)))
     s += bubbles([(222, 128, 4), (236, 112, 2.6), (318, 120, 5), (306, 138, 3), (206, 146, 3)])
     shade, d4 = lin([(0, '#062A63', .5), (.55, '#062A63', .36), (1, '#062A63', 0)], 0, 0, 1, 0)
     s += d4 + f'<rect y="{top+2}" width="232" height="{H}" fill="url(#{shade})"/>'
-    s += pill(20, 23, 'план', 12, '#0A3C8F', '#FFD54A', 9, weight=700)
+    s += pill(20, top - 11, 'план', 12, '#0A3C8F', '#FFD54A', 9, weight=700)
     s += t(20, 78, label, 14, 500, op=.95) + t(20, 113, big, 36, 800) + t(20, 138, sub, 17, 700)
     return svg(W2, H, s)
 
@@ -170,7 +173,7 @@ def tyulya(mood='train'):
     (c0, c1), fg, big, line, chip, bg = MOODS[mood]
     g, d0 = lin([(0, c0), (1, c1)], 0, 0, 1, 1)
     s = d0 + f'<rect width="{W2}" height="{H}" fill="url(#{g})"/>'
-    cx = 256
+    cx = 248
     if mood in ('train', 'win'):
         s += sun_rays(cx, 92, '#fff', .2)
     if mood == 'soon':
@@ -183,7 +186,8 @@ def tyulya(mood='train'):
         s += t(190, 62, 'z', 15, 700, '#D9D2FF') + t(199, 45, 'z', 20, 700, '#D9D2FF') + t(213, 27, 'z', 26, 700, '#D9D2FF')
     if mood == 'win':
         s += confetti()
-    s += seal(mood, cx - 84 + (4 if mood == 'soon' else 0), {'sleep': 22, 'rest': 8}.get(mood, 12), .84, wave=2)
+    x, y0, k = {'train': (161, 12, .84), 'soon': (164, 12, .84), 'rest': (159, 8, .84), 'sleep': (172, 22, .84), 'win': (166, 14, .8)}[mood]
+    s += seal(mood, x, y0, k, wave=2)
     if mood in ('train', 'soon', 'rest'):
         w0, d1 = lin([(0, '#38B6FF'), (1, '#1284DB')])
         s += d1 + f'<path d="{wave(W2, H, 142, 6, 74, 8)}" fill="#8EDBFF"/><path d="{wave(W2, H, 149, 5, 88, -20)}" fill="url(#{w0})"/>'
