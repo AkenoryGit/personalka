@@ -81,9 +81,10 @@ final class Page {
 let sizes: [Kind: (Double, Double)] = [.large: (340, 357), .money: (340, 160), .pool: (340, 160), .lane: (340, 160), .tyulya: (340, 160)]
 let files = try FileManager.default.contentsOfDirectory(atPath: args[1]).filter { $0.hasSuffix(".json") }.sorted()
 
-for file in files + ["nodata"] {
+// «nodata» — приложение ещё не открывали, «sample» — пример из списка виджетов iPhone.
+for file in files + ["nodata", "sample"] {
     let state = file.replacingOccurrences(of: ".json", with: "")
-    let shot = file == "nodata" ? nil : try Frames.read(String(contentsOfFile: "\(args[1])/\(file)", encoding: .utf8)).flatMap { frames in frames.entries.first.map { first in frames.shots(from: first.t) { _, _ in false }[0] } }
+    let shot = file == "nodata" ? nil : file == "sample" ? Sample.shot(Date(timeIntervalSince1970: 1_798_439_040)) : try Frames.read(String(contentsOfFile: "\(args[1])/\(file)", encoding: .utf8)).flatMap { frames in frames.entries.first.map { first in frames.shots(from: first.t) { _, _ in false }[0] } }
     if shot == nil, file != "nodata" { fatalError("Не читается \(file)") }
     for kind in Kind.allCases {
         var looks: [(String, Bool, Bool, Bool, Double, Double)] = []

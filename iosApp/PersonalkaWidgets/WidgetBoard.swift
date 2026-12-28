@@ -294,6 +294,8 @@ struct BoardText {
     let tint: Tint
     /// Ширина места под надпись.
     let wide: Double
+    /// Имя или деньги: пока телефон заблокирован (подставка, «Сегодня» у экрана блокировки), iPhone их закрывает.
+    var secret = false
 }
 
 /// Место нажатия: у строк большого виджета — своя карточка.
@@ -464,15 +466,15 @@ final class WidgetBoard {
     // MARK: Надписи
 
     /// Надпись на строке `y`. Шире `most` — мельче, но не меньше `least` от своего размера, дальше — с многоточием.
-    /// `solid` — под буквами своя фигура, а не фон: их цвет не меняется. Возвращает ширину.
+    /// `solid` — под буквами своя фигура, а не фон: их цвет не меняется. `secret` — имя или деньги. Возвращает ширину.
     @discardableResult
-    func text(_ s: String?, _ x: Double, _ y: Double, _ size: Double, _ ink: Ink, _ tint: Tint, _ side: Side = .start, most: Double = .infinity, least: Double = 0.78, solid: Bool = false) -> Double {
+    func text(_ s: String?, _ x: Double, _ y: Double, _ size: Double, _ ink: Ink, _ tint: Tint, _ side: Side = .start, most: Double = .infinity, least: Double = 0.78, solid: Bool = false, secret: Bool = false) -> Double {
         guard let s, !s.isEmpty else { return 0 }
         let full = width(s, size, ink)
         let fit = full <= most ? size : max(size * least, size * most / full)
         let shown = width(s, fit, ink) <= most + 0.5 ? s : cut(s, fit, ink, most)
         let wide = width(shown, fit, ink)
-        texts.append(BoardText(text: shown, until: nil, x: x, baseline: y, size: fit, ink: ink, side: side, tint: solid ? tint : letters(tint), wide: wide))
+        texts.append(BoardText(text: shown, until: nil, x: x, baseline: y, size: fit, ink: ink, side: side, tint: solid ? tint : letters(tint), wide: wide, secret: secret))
         return wide
     }
 
@@ -493,14 +495,14 @@ final class WidgetBoard {
     }
 
     /// Плашка: у `.end` `x` — правый край.
-    func pill(_ s: String?, _ x: Double, _ y: Double, _ size: Double, _ tint: Tint, _ back: Tint, _ pad: Double = 10, _ ink: Ink = .semi, _ side: Side = .start, most: Double = .infinity) {
+    func pill(_ s: String?, _ x: Double, _ y: Double, _ size: Double, _ tint: Tint, _ back: Tint, _ pad: Double = 10, _ ink: Ink = .semi, _ side: Side = .start, most: Double = .infinity, secret: Bool = false) {
         guard let s, !s.isEmpty else { return }
         let full = width(s, size, ink)
         let fit = full + pad * 2 <= most ? size : size * (most - pad * 2) / full
         let wide = width(s, fit, ink) + pad * 2
         let left = side == .end ? x - wide : x
         rect(left, y, left + wide, y + size + 11, plate(back), (size + 11) / 2)
-        text(s, left + wide / 2, y + (size + 11) / 2 + fit * 0.355, fit, ink, tint, .center)
+        text(s, left + wide / 2, y + (size + 11) / 2 + fit * 0.355, fit, ink, tint, .center, secret: secret)
     }
 
     /// Плашка «через 9:42»: слово и отсчёт.
@@ -511,16 +513,16 @@ final class WidgetBoard {
     }
 
     /// Две строки вместо одной, если `s` не помещается в `most`: «Зарплата ещё» и «не настроена».
-    func words(_ s: String, _ x: Double, _ y: Double, _ size: Double, _ ink: Ink, _ tint: Tint, _ most: Double, _ side: Side = .start, step: Double? = nil) {
+    func words(_ s: String, _ x: Double, _ y: Double, _ size: Double, _ ink: Ink, _ tint: Tint, _ most: Double, _ side: Side = .start, step: Double? = nil, secret: Bool = false) {
         let list = s.split(separator: " ").map(String.init)
         let halves = (1..<max(1, list.count)).map { (list[..<$0].joined(separator: " "), list[$0...].joined(separator: " ")) }
         let best = halves.min { max(width($0.0, size, ink), width($0.1, size, ink)) < max(width($1.0, size, ink), width($1.1, size, ink)) }
         guard let best, width(s, size, ink) > most else {
-            text(s, x, y, size, ink, tint, side, most: most, least: 0.6)
+            text(s, x, y, size, ink, tint, side, most: most, least: 0.6, secret: secret)
             return
         }
-        text(best.0, x, y, size, ink, tint, side, most: most, least: 0.6)
-        text(best.1, x, y + (step ?? size * 1.18), size, ink, tint, side, most: most, least: 0.6)
+        text(best.0, x, y, size, ink, tint, side, most: most, least: 0.6, secret: secret)
+        text(best.1, x, y + (step ?? size * 1.18), size, ink, tint, side, most: most, least: 0.6, secret: secret)
     }
 
     func tap(_ left: Double, _ top: Double, _ right: Double, _ bottom: Double, _ id: String, _ label: String) {
@@ -578,6 +580,33 @@ enum Kind: String, CaseIterable {
         case .tyulya: return f.phase == .now || f.phase == .next ? f.id : nil
         default: return nil
         }
+    }
+}
+
+/// Что покажет один виджет: кадры по минутам (без кадра — «Откройте Персоналку») и когда спросить следующие.
+struct Plan {
+    /// Больше за один раз не готовим: память расширения мала, а каждый кадр — отдельный рисунок.
+    static let most = 48
+
+    let shots: [(date: Date, shot: Shot?)]
+    let reload: Date
+
+    init(_ frames: Frames?, _ kind: Kind, from now: Date) {
+        let list = frames?.shots(from: now, same: kind.same) ?? []
+        guard let last = list.last else {
+            shots = [(now, nil)]
+            reload = now.addingTimeInterval(3600)
+            return
+        }
+        guard list.count <= Plan.most else {
+            // Остальные — чуть раньше, чем кончатся эти: телефон спрашивает не минута в минуту.
+            shots = list.prefix(Plan.most).map { ($0.frame.t, $0) }
+            reload = list[Plan.most * 2 / 3].frame.t
+            return
+        }
+        let end = frames?.till ?? last.frame.t.addingTimeInterval(86_400)
+        shots = list.map { ($0.frame.t, $0) } + [(end, nil)]
+        reload = end.addingTimeInterval(3600)
     }
 }
 

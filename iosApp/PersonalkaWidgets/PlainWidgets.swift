@@ -86,10 +86,10 @@ extension WidgetBoard {
             text(Words.plan, planFrom - 4, planY + 4.5, 13, .semi, paper.muted, .end)
         }
         text(m.name, 20, 28 + down, 14, .semi, paper.muted, most: w - 44 - pillWide)
-        text(m.month, 20, 62 + down, sum, .heavy, paper.text, most: w - 60)
-        text(m.plan, 20, 82 + down, 14.5, .bold, paper.text)
-        pill(m.gain, w - 16, 13 + down * 0.5, 13.5, paper.plus, paper.plusBack, 10, .bold, .end)
-        text(m.monthEnd, w - 22, h - 11, 13, .semi, paper.text, .end)
+        text(m.month, 20, 62 + down, sum, .heavy, paper.text, most: w - 60, secret: true)
+        text(m.plan, 20, 82 + down, 14.5, .bold, paper.text, secret: true)
+        pill(m.gain, w - 16, 13 + down * 0.5, 13.5, paper.plus, paper.plusBack, 10, .bold, .end, secret: true)
+        text(m.monthEnd, w - 22, h - 11, 13, .semi, paper.text, .end, secret: true)
     }
 
     /// График «Зарплаты»: заработано с начала месяца — линией, дальше прогноз — точками, план — пунктиром с `planFrom`.
@@ -174,9 +174,9 @@ extension WidgetBoard {
             words(shot?.day.noMoney ?? Words.noData, 15, 28 + down, 15.5, .heavy, paper.text, w - 28)
             return
         }
-        let percent = text(m.percent, w - 15, 26 + down, 13, .bold, paper.text, .end)
+        let percent = text(m.percent, w - 15, 26 + down, 13, .bold, paper.text, .end, secret: true)
         text(m.name, 15, 26 + down, 13, .semi, paper.muted, most: w - 36 - percent)
-        text(m.month, 15, 50 + down, 24, .heavy, paper.text, most: w - 28)
+        text(m.month, 15, 50 + down, 24, .heavy, paper.text, most: w - 28, secret: true)
     }
 
     // MARK: Сейчас: время бежит по краю
@@ -217,9 +217,9 @@ extension WidgetBoard {
         } else {
             text(clock.big, cx, 76 + shift, 38, .heavy, paper.text, .center, most: room)
         }
-        text(name, cx, 99 + shift, 17, .bold, paper.text, .center, most: room)
+        text(name, cx, 99 + shift, 17, .bold, paper.text, .center, most: room, secret: true)
         text(f.type, cx, 117 + shift, 13.5, .semi, paper.muted, .center, most: room)
-        text(clock.bottom, cx, 138 + shift, 13, .semi, paper.text, .center, most: room - 8)
+        text(clock.bottom, cx, 138 + shift, 13, .semi, paper.text, .center, most: room - 8, secret: true)
     }
 
     // MARK: Большой: деньги, весь день лентой, кто сейчас и дальше
@@ -237,8 +237,8 @@ extension WidgetBoard {
                 text(Words.plan, x0 + 32, planY + 4.5, 12.5, .semi, paper.muted, .end)
             }
             text(m.name, 20, 30, 14, .semi, paper.muted)
-            text(m.month, 20, 64, 33, .heavy, paper.text, most: x0 - 26)
-            text(m.gain ?? m.plan, 20, 86, 14.5, .bold, m.gain == nil ? paper.text : paper.gain, most: x0 - 26)
+            text(m.month, 20, 64, 33, .heavy, paper.text, most: x0 - 26, secret: true)
+            text(m.gain ?? m.plan, 20, 86, 14.5, .bold, m.gain == nil ? paper.text : paper.gain, most: x0 - 26, secret: true)
         } else {
             words(shot.day.noMoney ?? Words.noData, 20, 48, 23, .heavy, paper.text, w - 60)
         }
@@ -251,7 +251,7 @@ extension WidgetBoard {
             rect(16, y, 21, y + 30, tint, 2.5)
             text(row.time, 30, y + 20, 14, .bold, paper.text)
             let type = text(row.type, w - 26, y + 20, 13, .semi, paper.note, .end, most: w * 0.4)
-            text(row.name, 78, y + 20, 15, .bold, paper.text, most: w - 26 - type - 8 - 78)
+            text(row.name, 78, y + 20, 15, .bold, paper.text, most: w - 26 - type - 8 - 78, secret: true)
             tap(16, y, w - 16, y + 30, row.id, "\(row.time) \(row.name)")
             y += 34
         }
@@ -314,7 +314,7 @@ extension WidgetBoard {
         }
         let big = clock.until.map { countdown($0, w - 32, 206, 25, paper.text, .end, most: 110) } ?? text(clock.big, w - 32, 206, 25, .heavy, paper.text, .end, most: 110)
         let note = text(clock.note, w - 32, 226, 13, .semi, paper.note, .end, most: 130)
-        text(name, 32, 204, 22, .heavy, paper.text, most: w - 64 - big - 10)
+        text(name, 32, 204, 22, .heavy, paper.text, most: w - 64 - big - 10, secret: true)
         text(clock.sub, 32, 226, 14, .semi, paper.text, most: w - 64 - note - 8)
         if let id = f.id { tap(16, top, w - 16, bottom, id, "\(clock.note) \(name)") }
     }

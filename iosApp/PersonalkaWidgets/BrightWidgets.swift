@@ -62,8 +62,8 @@ extension WidgetBoard {
             return
         }
         text(m.name, 20, 78 + more, 14, .medium, white(0.95))
-        text(m.month, 20, 113 + more, 36, .heavy, white(), most: room)
-        text(m.plan ?? Words.noPlan, 20, 138 + more, 17, .bold, white(), most: room)
+        text(m.month, 20, 113 + more, 36, .heavy, white(), most: room, secret: true)
+        text(m.plan ?? Words.noPlan, 20, 138 + more, 17, .bold, white(), most: room, secret: m.plan != nil)
     }
 
     // MARK: Дорожка: Тюля плывёт вместе с тренировкой
@@ -114,7 +114,7 @@ extension WidgetBoard {
         text(lane.label, 20, 28 + down, 12, .bold, rgb(0xB2F5EA))
         pill(lane.pill, w - 16, 13 + down, 15, rgb(0x004D43), white(), 12, .bold, .end)
         let sub = text(lane.sub, w - 18, 60 + down, 14, .semi, white(0.95), .end)
-        text(lane.name, 20, 58 + down, 28, .heavy, white(), most: w - 40 - (sub > 0 ? sub + 8 : 0), least: 0.7)
+        text(lane.name, 20, 58 + down, 28, .heavy, white(), most: w - 40 - (sub > 0 ? sub + 8 : 0), least: 0.7, secret: true)
     }
 
     /// Поплавки дорожки: два белых, два красных.
@@ -174,11 +174,11 @@ extension WidgetBoard {
         let long = width(mascot.line, 15, .semi) * 0.88 > room
         var y = 75 + shift
         if long, halves.count != 2 {
-            words(mascot.line, 20, y, 15, .semi, look.ink, room, step: 19)
+            words(mascot.line, 20, y, 15, .semi, look.ink, room, step: 19, secret: true)
             y += 38
         } else {
             for line in long ? halves : [mascot.line] {
-                text(line, 20, y, 15, .semi, look.ink, most: room)
+                text(line, 20, y, 15, .semi, look.ink, most: room, secret: true)
                 y += 19
             }
         }
@@ -335,7 +335,7 @@ extension WidgetBoard {
         }
         guard let today = shot?.frame.today else { return words(Words.noData, 16, 32, 18, .heavy, ink, w - 28) }
         text(today.label, 16, 28, 13, .semi, ink)
-        text(today.big, 16, 55, 26, .heavy, ink, most: w - 28, least: 0.65)
+        text(today.big, 16, 55, 26, .heavy, ink, most: w - 28, least: 0.65, secret: true)
         text(today.bottom, 16, 152 + more, 13, .bold, white())
     }
 
@@ -369,7 +369,7 @@ extension WidgetBoard {
             text(pay.days, 14, 82 + down, 56, .heavy, white(), most: 72 + side)
             text(pay.unit, 16, 103 + down, 17, .bold, white())
         }
-        text(pay.line, 16, 149 + more, 13, .bold, white(), most: w - 28)
+        text(pay.line, 16, 149 + more, 13, .bold, white(), most: w - 28, secret: true)
     }
 }
 

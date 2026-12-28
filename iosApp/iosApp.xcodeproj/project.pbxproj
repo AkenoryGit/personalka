@@ -12,9 +12,11 @@
 		A7F96582E63FB0C4CDC2785B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B501E2E3EFE8766F122180D7 /* Assets.xcassets */; };
 		022C5F34614DC952949422EC /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 0E2492C12C1861576E2E9322 /* PrivacyInfo.xcprivacy */; };
 		6E5ED3339C9A7AECA66D7FEE /* Model.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79CF8248F1B076874A4E45D0 /* Model.swift */; };
-		582A070F625CB96D3E09B310 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F98759DEB4BFD8E04C90C1F /* Theme.swift */; };
-		F3B31D873F289E3AA067302D /* StandardWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D8990352B9344A3BF1EA733 /* StandardWidgets.swift */; };
+		582A070F625CB96D3E09B310 /* WidgetBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F98759DEB4BFD8E04C90C1F /* WidgetBoard.swift */; };
+		F3B31D873F289E3AA067302D /* PlainWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D8990352B9344A3BF1EA733 /* PlainWidgets.swift */; };
 		3709721F09ECCE7CBD1B11E7 /* BrightWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10B3143DEF6E0DE132D322D /* BrightWidgets.swift */; };
+		A1C05A3E58D04F7B9E2C6D10 /* Sample.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C05A3E58D04F7B9E2C6D11 /* Sample.swift */; };
+		A1C05A3E58D04F7B9E2C6D20 /* WidgetViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C05A3E58D04F7B9E2C6D21 /* WidgetViews.swift */; };
 		9639DB731205426C42DE48A3 /* PersonalkaWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 12F85AC18DF552AA9689C7EC /* PersonalkaWidgets.swift */; };
 		9EC88D8D3D25AB34E219A069 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 314C08B3D88A3FF58A14857D /* Assets.xcassets */; };
 		B6258FF7BAF88D90A00E48C3 /* PersonalkaWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = E460D1177C7AC391760AF8CA /* PersonalkaWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -53,9 +55,11 @@
 		807DEEEF12A5D4EA7C916A16 /* Config.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config.xcconfig; sourceTree = "<group>"; };
 		977D50DC09121275C3F6ABBB /* Personalka.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Personalka.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		79CF8248F1B076874A4E45D0 /* Model.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Model.swift; sourceTree = "<group>"; };
-		2F98759DEB4BFD8E04C90C1F /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
-		6D8990352B9344A3BF1EA733 /* StandardWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StandardWidgets.swift; sourceTree = "<group>"; };
+		2F98759DEB4BFD8E04C90C1F /* WidgetBoard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetBoard.swift; sourceTree = "<group>"; };
+		6D8990352B9344A3BF1EA733 /* PlainWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlainWidgets.swift; sourceTree = "<group>"; };
 		F10B3143DEF6E0DE132D322D /* BrightWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrightWidgets.swift; sourceTree = "<group>"; };
+		A1C05A3E58D04F7B9E2C6D11 /* Sample.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sample.swift; sourceTree = "<group>"; };
+		A1C05A3E58D04F7B9E2C6D21 /* WidgetViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetViews.swift; sourceTree = "<group>"; };
 		12F85AC18DF552AA9689C7EC /* PersonalkaWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersonalkaWidgets.swift; sourceTree = "<group>"; };
 		314C08B3D88A3FF58A14857D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		4501992096D1E97158A1CEDA /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -126,9 +130,11 @@
 			isa = PBXGroup;
 			children = (
 				79CF8248F1B076874A4E45D0 /* Model.swift */,
-				2F98759DEB4BFD8E04C90C1F /* Theme.swift */,
-				6D8990352B9344A3BF1EA733 /* StandardWidgets.swift */,
+				2F98759DEB4BFD8E04C90C1F /* WidgetBoard.swift */,
+				6D8990352B9344A3BF1EA733 /* PlainWidgets.swift */,
 				F10B3143DEF6E0DE132D322D /* BrightWidgets.swift */,
+				A1C05A3E58D04F7B9E2C6D11 /* Sample.swift */,
+				A1C05A3E58D04F7B9E2C6D21 /* WidgetViews.swift */,
 				12F85AC18DF552AA9689C7EC /* PersonalkaWidgets.swift */,
 				314C08B3D88A3FF58A14857D /* Assets.xcassets */,
 				4501992096D1E97158A1CEDA /* Info.plist */,
@@ -302,9 +308,11 @@
 			buildActionMask = 2147483647;
 			files = (
 				6E5ED3339C9A7AECA66D7FEE /* Model.swift in Sources */,
-				582A070F625CB96D3E09B310 /* Theme.swift in Sources */,
-				F3B31D873F289E3AA067302D /* StandardWidgets.swift in Sources */,
+				582A070F625CB96D3E09B310 /* WidgetBoard.swift in Sources */,
+				F3B31D873F289E3AA067302D /* PlainWidgets.swift in Sources */,
 				3709721F09ECCE7CBD1B11E7 /* BrightWidgets.swift in Sources */,
+				A1C05A3E58D04F7B9E2C6D10 /* Sample.swift in Sources */,
+				A1C05A3E58D04F7B9E2C6D20 /* WidgetViews.swift in Sources */,
 				9639DB731205426C42DE48A3 /* PersonalkaWidgets.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

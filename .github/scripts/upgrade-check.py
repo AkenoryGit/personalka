@@ -81,10 +81,11 @@ def until(what: str, probe, timeout=60, pause=1.0):
 
 
 class Results:
-    """Что проверено; первая же строка с ошибкой видна в отметке запуска. [name] — на чём: «Android, API 33»."""
+    """Что проверено; первая же строка с ошибкой видна в отметке запуска. [name] — на чём: «Android, API 33», [what] — что."""
 
-    def __init__(self, name: str):
+    def __init__(self, name: str, what: str = "Обновление"):
         self.name = name
+        self.what = what
         self.rows: list[tuple[str, str, str]] = []
 
     def add(self, mark: str, title: str, detail: str = "") -> None:
@@ -116,9 +117,9 @@ class Results:
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
                 f.write("\n".join(lines) + "\n\n")
         passed = [f"{t}" + (f": {d}" if d and len(d) < 120 else "") for m, t, d in self.rows if m == "да"]
-        print(f"::notice title={head(f'Обновление, {self.name}: прошло проверок — {len(passed)}')}::{esc(chr(10).join(passed))}")
+        print(f"::notice title={head(f'{self.what}, {self.name}: прошло проверок — {len(passed)}')}::{esc(chr(10).join(passed))}")
         for _, title, detail in self.failed[:8]:
-            print(f"::error title={head(f'Обновление, {self.name}')}::{esc(f'{title}. {detail}'[:1500])}")
+            print(f"::error title={head(f'{self.what}, {self.name}')}::{esc(f'{title}. {detail}'[:1500])}")
 
 
 # ─── Подставные почта, GitHub и сервер ───────────────────────────────────────────────────────────────────────────────

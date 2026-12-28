@@ -36,7 +36,7 @@ def main():
     table = out / 'widths.json'
     if not table.exists():
         table.write_text(json.dumps(widths(font)), 'utf-8')
-    pure = [WIDGETS / f'{n}.swift' for n in ('Model', 'WidgetBoard', 'PlainWidgets', 'BrightWidgets')]
+    pure = [WIDGETS / f'{n}.swift' for n in ('Model', 'Sample', 'WidgetBoard', 'PlainWidgets', 'BrightWidgets')]
     subprocess.run([swiftc, '-swift-version', '5', *pure, pathlib.Path(__file__).with_name('main.swift'), '-o', out / 'widgets'], check=True)
     for old in out.glob('*.svg'):
         old.unlink()
