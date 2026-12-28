@@ -80,7 +80,7 @@ object SettingsSearch {
         SettingsEntry(SettingsPage.REPORTS, ReportFormat.TITLE, MoreFormat.WORK, "статистика сколько"),
         SettingsEntry(SettingsPage.VACATION, MoreFormat.VACATION, MoreFormat.WORK, "каникулы больничный"),
         SettingsEntry(SettingsPage.TOUR, TourFormat.MORE_ITEM, TourFormat.HELP, "обучение подсказки"),
-        SettingsEntry(SettingsPage.ABOUT, AboutFormat.TITLE, TourFormat.HELP, "версия обновление журнал ошибок"),
+        SettingsEntry(SettingsPage.ABOUT, AboutFormat.TITLE, TourFormat.HELP, "версия обновление журнал ошибок что нового"),
     )
 
     /**

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -39,10 +40,16 @@ private const val PANEL_FROM = 0.96f
  * главная кнопка (10.7). Нажатие мимо карточки закрывает окно.
  *
  * Окно — часть экрана, а не отдельное окно системы: при сложении Fold оно остаётся на месте вместе
- * с экраном, а тесты экранов видят его так же, как всё остальное.
+ * с экраном, а тесты экранов видят его так же, как всё остальное. [picture] — рисунок слева от заголовка.
  */
 @Composable
-fun Panel(title: String, onDismiss: () -> Unit, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+fun Panel(
+    title: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    picture: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val colors = PersonalkaTheme.colors
     val appear = rememberAppear()
     Box(
@@ -73,12 +80,15 @@ fun Panel(title: String, onDismiss: () -> Unit, modifier: Modifier = Modifier, c
                 .padding(Dimens.space5),
             verticalArrangement = Arrangement.spacedBy(Dimens.space3),
         ) {
-            Text(
-                text = title,
-                modifier = Modifier.semantics { heading() },
-                style = MaterialTheme.typography.headlineSmall,
-                color = colors.text,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Dimens.space4)) {
+                picture?.invoke()
+                Text(
+                    text = title,
+                    modifier = Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = colors.text,
+                )
+            }
             content()
         }
     }

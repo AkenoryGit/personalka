@@ -6,6 +6,10 @@ import com.akenory.personalka.ui.components.FeelState
 import com.akenory.personalka.domain.format.ClientFormat
 import com.akenory.personalka.ui.month.MonthResultScreen
 import com.akenory.personalka.ui.month.MonthResults
+import com.akenory.personalka.ui.news.NEWS_DELAY
+import com.akenory.personalka.ui.news.WhatsNew
+import com.akenory.personalka.ui.news.WhatsNewPanel
+import com.akenory.personalka.domain.about.WhatsNewRules
 import com.akenory.personalka.ui.theme.screenBackground
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -82,6 +86,7 @@ import com.akenory.personalka.ui.training.DiaryScreen
 import com.akenory.personalka.ui.training.TrainingFormKey
 import com.akenory.personalka.ui.training.TrainingFormSheet
 import com.akenory.personalka.ui.training.VoiceInput
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -120,6 +125,7 @@ import kotlinx.datetime.yearMonth
  * @param onTheme выбранная тема и тёмная ли она сейчас (шаг 5.33): платформа красит под неё строку состояния.
  * @param clock часы телефона, миллисекунды UTC; тесты подставляют свои.
  * @param privacy скрыты ли суммы (шаг 5.52): платформа отдаёт тот же, что виджетам и часам.
+ * @param tellNews показать «Что нового» один раз после обновления (шаг 5.56); тесты других экранов — без окна поверх.
  */
 @Composable
 fun App(
@@ -145,6 +151,7 @@ fun App(
     onTheme: (theme: AppTheme, dark: Boolean) -> Unit = { _, _ -> },
     clock: () -> Long = ::systemMillis,
     privacy: MoneyPrivacy = remember(prefs) { MoneyPrivacy(prefs) },
+    tellNews: Boolean = false,
 ) {
     // Тема (шаг 5.33): выбор хранится в настройках этого телефона, по умолчанию — как в телефоне.
     var theme by remember(prefs) { mutableStateOf(AppTheme.of(prefs.string(DevicePrefs.APP_THEME))) }
@@ -172,6 +179,9 @@ fun App(
         val monthResults = remember(prefs) { MonthResults(prefs) }
         var monthOpen by rememberSaveable { mutableStateOf<String?>(null) }
         var monthFromHome by rememberSaveable { mutableStateOf(false) }
+        // «Что нового» (5.1, шаг 5.56): кто ставит приложение впервые, окна не увидит — для него новое всё.
+        val news = remember(prefs) { WhatsNew(prefs) }
+        LaunchedEffect(news, hasCoach) { if (hasCoach == false) news.seen() }
         // День, который «Главная» попросила открыть в «Календаре».
         var calendarDay by rememberSaveable { mutableStateOf<String?>(null) }
         // «Главная» (5.2): тренировки и «Нужно сделать» считаются здесь — счётчик дел виден на значке из любого раздела.
@@ -466,6 +476,15 @@ fun App(
             }
         }
 
+        // «Что нового» не перебивает дело: ждёт «Главной», на которой ничего не открыто.
+        val homeQuiet = hasCoach == true && shell.section == Section.HOME && homeCard == null && form == null && diary == null &&
+            monthOpen == null && tour.stop == null && !askNoBackup && link == null
+        if (tellNews) LaunchedEffect(news, homeQuiet) {
+            if (!homeQuiet || !news.offered) return@LaunchedEffect
+            delay(NEWS_DELAY)
+            news.show()
+        }
+
         // Нажатие мимо поля ввода убирает клавиатуру — на всех экранах (5.20, шаг 5.3д).
         Box(Modifier.fillMaxSize().screenBackground(PersonalkaTheme.colors).hideKeyboardOnTap()) {
             when (hasCoach) {
@@ -480,6 +499,7 @@ fun App(
                     backHandler(form != null) { form = null }
                     backHandler(diary != null) { diary = null }
                     backHandler(monthOpen != null) { monthOpen = null }
+                    backHandler(news.open) { news.seen() }
                     AppShell(
                         shell = shell,
                         messages = messages,
@@ -558,6 +578,7 @@ fun App(
                                 monthFromHome = fromHome
                                 monthOpen = month.toString()
                             },
+                            onNews = news::show,
                         )
                     }
                     form?.let { key ->
@@ -615,6 +636,11 @@ fun App(
                             where = monthPlace.takeIf { monthFromHome },
                             onClose = { monthOpen = null },
                         )
+                    }
+                    if (news.open) {
+                        // Идущая тренировка на экране блокировки — только там, где она и правда видна: Android с уведомлениями.
+                        val live = notifications != null && notifications.live == true && notifications.enabled()
+                        WhatsNewPanel(remember(live, signedIn != null) { WhatsNewRules.items(live, signedIn != null) }, news::seen)
                     }
                     val stop = tour.stop
                     val tourHidden = form != null || diary != null || monthOpen != null || askNoBackup ||

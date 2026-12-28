@@ -22,6 +22,7 @@ import com.akenory.personalka.domain.about.CrashLogRules
 import com.akenory.personalka.domain.about.UpdateCheck
 import com.akenory.personalka.domain.about.UpdateRules
 import com.akenory.personalka.domain.format.AboutFormat
+import com.akenory.personalka.domain.format.WhatsNewFormat
 import com.akenory.personalka.ui.components.MessageState
 import com.akenory.personalka.ui.components.OutlineButton
 import com.akenory.personalka.ui.components.PrimaryButton
@@ -37,6 +38,7 @@ internal const val ABOUT_CHECK_TAG = "about-check"
 internal const val ABOUT_DOWNLOAD_TAG = "about-download"
 internal const val ABOUT_SEND_TAG = "about-send"
 internal const val ABOUT_CLEAR_TAG = "about-clear"
+internal const val ABOUT_NEWS_TAG = "about-news"
 
 /**
  * Что умеет платформа для «О приложении» (шаг 5.33). Есть только на Android: на iPhone обновления приходят
@@ -59,7 +61,7 @@ interface AboutTools {
 }
 
 /**
- * «Ещё → О приложении» (ТЗ 5.16, шаг 5.33): версия; «Проверить обновление» (Android) — «Скачать», если есть сборка новее; журнал ошибок —
+ * «Ещё → О приложении» (ТЗ 5.16, шаг 5.33): версия; «Что нового» (шаг 5.56); «Проверить обновление» (Android) — «Скачать», если есть сборка новее; журнал ошибок —
  * только когда в нём что-то есть, «Отправить разработчику» системным «Поделиться».
  */
 @Composable
@@ -70,6 +72,7 @@ internal fun AboutScreen(
     messages: MessageState,
     scope: CoroutineScope,
     onBack: (() -> Unit)?,
+    onNews: () -> Unit,
 ) {
     val colors = PersonalkaTheme.colors
     var checking by remember { mutableStateOf(false) }
@@ -85,6 +88,7 @@ internal fun AboutScreen(
         ) {
             SettingsGroup(Modifier.padding(top = Dimens.space3)) {
                 ValueRow(AboutFormat.VERSION, versionName)
+                ValueRow(WhatsNewFormat.TITLE, null, Modifier.testTag(ABOUT_NEWS_TAG), onClick = onNews)
             }
             if (tools != null) {
                 when (val result = check) {

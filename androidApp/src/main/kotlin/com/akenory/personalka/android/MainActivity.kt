@@ -134,6 +134,7 @@ class MainActivity : ComponentActivity() {
                     watch = app.watch,
                     about = about,
                     onTheme = { _, dark -> systemBars(dark) },
+                    tellNews = true,
                 )
             }
         }

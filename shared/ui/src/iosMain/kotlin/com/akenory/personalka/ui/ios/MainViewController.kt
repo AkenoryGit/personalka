@@ -111,6 +111,7 @@ fun MainViewController(): UIViewController = ComposeUIViewController {
             link = link,
             onLink = { link = null },
             onTheme = { theme, _ -> setWindowTheme(theme) },
+            tellNews = true,
         )
       }
     }

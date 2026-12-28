@@ -97,6 +97,7 @@ import kotlinx.datetime.yearMonth
  * @param privacy скрыты ли суммы (шаг 5.52): глаз у «Денег» и календарь.
  * @param monthResults какой итог месяца уже видели (5.22, шаг 5.55), [monthPlace] — где он остаётся, [onMonthResult] —
  *   открыть карточку; `true` — с «Главной».
+ * @param onNews открыть «Что нового» ещё раз (шаг 5.56): строка в «О приложении».
  */
 @Composable
 fun SectionScreen(
@@ -149,6 +150,7 @@ fun SectionScreen(
     monthResults: MonthResults = remember { MonthResults(prefs) },
     monthPlace: String = MonthResultFormat.IN_SALARY,
     onMonthResult: (YearMonth, Boolean) -> Unit = { _, _ -> },
+    onNews: () -> Unit = {},
 ) {
     // Суммы скрыты (шаг 5.52): один глаз на «Главную» и календарь.
     val hideMoney by privacy.hidden.collectAsState()
@@ -314,7 +316,7 @@ fun SectionScreen(
             }
             MoreScreen(shell, items, moreValues(settings, calendar, now.date, theme, feel), onTour) { route, onBack ->
             when {
-                route == MoreItem.ABOUT.route -> AboutScreen(versionName, about, shareText, messages, scope, onBack)
+                route == MoreItem.ABOUT.route -> AboutScreen(versionName, about, shareText, messages, scope, onBack, onNews)
                 route == SettingsRoute.LOOK -> LookScreen(theme, onTheme, feel, onBack)
                 SettingsRoute.isSettings(route) -> SettingsScreen(route, shell, settings, calendar, now, messages, scope, onForm, onBack, backup, reminders, notifications, account, sync, cabinets != null, watch)
                 GroupRoute.isGroups(route) -> GroupsScreen(route, shell, groups, clients, settings, messages, scope, now, onBack)
