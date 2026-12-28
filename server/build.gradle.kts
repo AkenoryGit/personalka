@@ -25,6 +25,7 @@ dependencies {
     implementation(project(":shared:data"))
     implementation(libs.ktor.server.core)
     implementation(libs.ktor.server.netty)
+    implementation(platform(libs.netty.bom))
     implementation(libs.ktor.server.call.logging)
     implementation(libs.ktor.server.status.pages)
     // Кабинет родителя (ТЗ 6.3) — HTML на kotlinx.html (ТЗ 2.1).

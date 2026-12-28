@@ -264,8 +264,8 @@ fun ClientsScreen(
                         onForm = onForm,
                         cabinet = cabinet,
                         onReport = onReport,
-                        // На разложенном у первого экрана «Назад» нет: список и так слева.
-                        onBack = if (!wide || stack.size > 1) nav::back else null,
+                        // На разложенном у первого экрана «Назад» нет: список и так слева. Пришли из тренировки — есть.
+                        onBack = if (!wide || stack.size > 1 || shell.linked) nav::back else null,
                     )
                 }
             }

@@ -70,6 +70,41 @@ class ShellStateTest {
     }
 
     @Test
+    fun linkedScreenReturnsWhereItWasOpened() {
+        // Имя в карточке тренировки: «Назад» из карточки клиента — снова в «Календарь», прежняя карточка клиента цела.
+        val shell = ShellState()
+        shell.select(Section.CLIENTS)
+        shell.open("client/1")
+        shell.select(Section.CALENDAR)
+        shell.openLinked(Section.CLIENTS, "client/2")
+        assertTrue(shell.linked)
+        shell.open("client/2/edit")
+        assertFalse(shell.linked, "Поверх карточки — форма, она возвращает к карточке")
+        shell.back()
+        assertEquals("client/2", shell.top())
+
+        // Приложение выгрузили из памяти — возврат не потерялся.
+        val saved = assertNotNull(with(ShellState.Saver) { SaverScope { true }.save(shell) })
+        val restored = assertNotNull(ShellState.Saver.restore(saved))
+        assertTrue(restored.back())
+        assertEquals(Section.CALENDAR, restored.section)
+        assertEquals(listOf("client/1"), restored.stack(Section.CLIENTS))
+        assertFalse(restored.linked)
+    }
+
+    @Test
+    fun choosingSectionForgetsLinkedReturn() {
+        val shell = ShellState()
+        shell.select(Section.CALENDAR)
+        shell.openLinked(Section.CLIENTS, "client/2")
+        shell.select(Section.MORE)
+        shell.select(Section.CLIENTS)
+        shell.back()
+        assertEquals(Section.CLIENTS, shell.section)
+        assertNull(shell.top())
+    }
+
+    @Test
     fun stateSurvivesSaveAndRestore() {
         val shell = ShellState()
         shell.select(Section.CLIENTS)

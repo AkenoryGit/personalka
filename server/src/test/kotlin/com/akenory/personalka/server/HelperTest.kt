@@ -324,6 +324,84 @@ class HelperTest {
         assertContains(refused(key, "save_diaries") { putJsonArray("items") { addJsonObject { put("training_id", second); put("plan", "Другое") } } }, "уже заполнены")
     }
 
+    /** Диктовка за день (задача №2): история клиента, несколько занятий одной командой, у сплита — каждому своё, спорное не затирается. */
+    @Test
+    fun diariesFromOneDictation() = withServer {
+        val phone = phone()
+        val form = phone.calendar.forms.form().first()
+        phone.settings.addType(TypePresets.of(TrainingKind.SPLIT).copy(name = "Сплит", shortName = "СП"))
+        val split = phone.calendar.forms.form().first().types.first { it.kind == TrainingKind.SPLIT }.id
+        val kids = phone.groups.create(GroupDraft("Дельфины", form.types.first { it.kind == TrainingKind.GROUP }.id, form.places.first().id))
+        phone.groups.addMember(kids, phone.orlova, LocalDate(2026, 9, 1))
+        // «Сейчас» — суббота 24 октября, полдень.
+        val old = phone.add(phone.orlov, LocalDateTime(2026, 6, 2, 9, 0))
+        val single = phone.add(phone.orlov, LocalDateTime(2026, 10, 22, 9, 0))
+        val pair = assertNotNull(
+            (phone.calendar.forms.create(TrainingDraft(LocalDateTime(2026, 10, 22, 10, 0), split, listOf(phone.orlov, phone.orlova), locationId = form.places.first().id)) as SaveResult.Saved).createdId,
+        )
+        val group = assertNotNull(
+            (phone.calendar.forms.create(TrainingDraft(LocalDateTime(2026, 10, 22, 11, 0), form.types.first { it.kind == TrainingKind.GROUP }.id, emptyList(), kids, form.places.first().id)) as SaveResult.Saved).createdId,
+        )
+        phone.add(phone.orlov, LocalDateTime(2026, 10, 29, 9, 0))
+        phone.calendar.diaries.saveFact(old, "Июньская запись")
+        phone.exchange()
+        val key = link().second
+        suspend fun ids(args: JsonObjectBuilder.() -> Unit) = ok(key, "get_diaries", args)["diaries"]!!.jsonArray.map { it.jsonObject.text("training_id") }
+
+        assertEquals(listOf(old, single, pair), ids { put("client", "Орлов Артём"); put("last", 10) })
+        assertEquals(listOf(pair), ids { put("client", "Орлов Артём"); put("last", 1) })
+        assertEquals(listOf(group), ids { put("group", "Дельфины"); put("last", 5) })
+        assertEquals(listOf(single, pair, group), ids { put("from", "2026-10-22"); put("only_empty", true) })
+        assertContains(refused(key, "get_diaries") { put("last", 5) }, "client или group")
+        assertContains(refused(key, "get_diaries") { put("client", "Орлов Артём") }, "last")
+
+        // Ошибка в одном занятии — не записано ни одно.
+        assertContains(
+            refused(key, "save_diaries") {
+                putJsonArray("items") {
+                    addJsonObject { put("training_id", single); put("fact", "Кроль") }
+                    addJsonObject { put("training_id", group); putJsonArray("behavior") { addJsonObject { put("client", "Орлова"); put("text", "Старалась") } } }
+                }
+            },
+            "такого поля дневника нет",
+        )
+        assertEquals("", ok(key, "get_training") { put("training_id", single) }.text("fact").replace("null", ""))
+
+        ok(key, "save_diaries") {
+            putJsonArray("items") {
+                // Следующая у Орлова — сплит в тот же день: план ложится туда, как в приложении (4.3).
+                addJsonObject { put("training_id", single); put("fact", "Кроль 4×50"); put("next_plan", "Повороты") }
+                addJsonObject {
+                    put("training_id", pair); put("fact", "Ноги")
+                    putJsonArray("behavior") {
+                        addJsonObject { put("client", "Орлов Артём"); put("text", "Устал") }
+                        addJsonObject { put("client", "Орлова"); put("text", "Старалась") }
+                    }
+                }
+                addJsonObject { put("training_id", group); put("fact", "Старты") }
+            }
+        }
+        phone.exchange()
+        assertEquals(emptyList(), ids { put("from", "2026-10-22"); put("only_empty", true) })
+        assertEquals(mapOf(phone.orlov to "Устал", phone.orlova to "Старалась"), phone.calendar.diaries.diary(pair)!!.behavior.associate { it.clientId to it.text })
+        assertEquals("Повороты", phone.calendar.diaries.diary(pair)!!.plan)
+        assertEquals("Старты", phone.calendar.diaries.diary(group)!!.fact)
+
+        // Заполненное не затирается, пустое рядом — пишется; отмена возвращает как было.
+        clock += 60_000
+        val again = ok(key, "save_diaries") { putJsonArray("items") { addJsonObject { put("training_id", single); put("fact", "Другое"); put("plan", "Кроль") } } }
+        assertEquals(1, again["kept"]!!.jsonArray.size)
+        clock += 60_000
+        phone.exchange()
+        assertEquals("Кроль 4×50" to "Кроль", phone.calendar.diaries.diary(single)!!.let { it.fact to it.plan })
+        ok(key, "undo")
+        ok(key, "undo")
+        clock += 60_000
+        phone.exchange()
+        assertEquals("" to "", phone.calendar.diaries.diary(single)!!.let { it.fact to it.plan })
+        assertEquals("", phone.calendar.diaries.diary(pair)!!.plan)
+    }
+
     @Test
     fun helperAsksInsteadOfGuessing() = withServer {
         val phone = phone()

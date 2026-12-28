@@ -113,7 +113,10 @@ object TrainingCardFormat {
     /** «Отменены · 1». */
     fun cancelledSection(count: Int): String = "Отменены" + DOT + RuText.digits(count.toLong())
 
-    const val MARK_HINT = "Нажмите на пришедшего — он поднимется в «Пришли». Кого не отметите до конца — «не пришёл»."
+    const val MARK_HINT = "Нажмите на кружок пришедшего — он поднимется в «Пришли». Имя открывает карточку. Кого не отметите до конца — «не пришёл»."
+
+    /** Кружок в строке ребёнка — для чтения с экрана вслух. */
+    fun mark(name: String) = "Отметить: $name"
 
     /** Строка «Предупредили» у отменённой: «вт 20.10, 09:20 — за 40 мин»; после начала — «… — после начала». */
     fun notified(at: LocalDateTime, start: LocalDateTime): String {

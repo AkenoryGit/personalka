@@ -20,9 +20,11 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -315,17 +317,48 @@ class TrainingCardUiTest {
         openCalendar()
         tapBlock("Вт 15:30 ББ (3)")
 
-        // «Идёт · пришли 0 из 3»; нажатие на ребёнка — «Пришли · 1».
+        // «Идёт · пришли 0 из 3»; нажатие на кружок — «Пришли · 1».
         awaitNode(inCard("пришли 0 из 3"))
         onNodeWithText(TrainingCardFormat.MARK_HINT).assertIsDisplayed()
-        onNodeWithTag(cardClientTag(kids[1])).performScrollTo().performClick()
+        onNodeWithTag(cardMarkTag(kids[1])).performScrollTo().performClick()
         awaitNode(inCard(s("Пришли · 1")))
         assertEquals(ParticipationStatus.ATTENDED, statusOf(id, kids[1]))
+
+        // Имя — карточка именно этого клиента, отметка не меняется; «Назад» — та же тренировка с теми же отметками.
+        onNodeWithTag(cardClientTag(kids[2])).performScrollTo().performClick()
+        awaitNode(hasContentDescription("Назад"))
+        onNodeWithText("Данилова Ева").assertExists()
+        assertEquals(ParticipationStatus.EXPECTED, statusOf(id, kids[2]))
+        onNodeWithContentDescription("Назад").performClick()
+        awaitNode(inCard(s("Пришли · 1")))
+        assertEquals(ParticipationStatus.ATTENDED, statusOf(id, kids[1]))
+        assertEquals(ParticipationStatus.EXPECTED, statusOf(id, kids[2]))
 
         // «Все пришли» — группа проведена, все трое пришли.
         cardButton(CardAction.ALL_CAME).performClick()
         awaitNode(inCard("Проведено"))
         assertEquals(List(3) { ParticipationStatus.ATTENDED }, kids.map { statusOf(id, it) })
+    }
+
+    @Test
+    fun wideNameOpensClientAndBackReturns() = runComposeUiTest {
+        // На разложенном у карточки клиента обычно нет «Назад»: список слева. Пришли из тренировки — есть и возвращает.
+        val group = runBlocking { groups.create(GroupDraft("Вт 15:30 ББ", typeId("Группа"), placeId("ББ"))) }
+        val kid = client("Данилова", "Ева")
+        runBlocking {
+            groups.addMember(group, kid, LocalDate(2026, 9, 1))
+            calendar.forms.create(TrainingDraft(at("15:30"), typeId("Группа"), emptyList(), group, placeId("ББ"), 60))
+        }
+        openCalendar(width = { unfolded })
+        tapBlock("Вт 15:30 ББ (1)")
+        awaitNode(hasTestTag(cardMarkTag(kid)))
+        onNodeWithTag(cardMarkTag(kid)).performScrollTo().performClick()
+        awaitNode(inCard(s("Пришли · 1")))
+        onNodeWithTag(cardClientTag(kid)).performScrollTo().performClick()
+        awaitNode(hasContentDescription("Назад"))
+        onNodeWithContentDescription("Назад").performClick()
+        awaitNode(inCard(s("Пришли · 1")))
+        onNodeWithTag(CALENDAR_GRID_TAG).assertIsDisplayed()
     }
 
     @Test
@@ -417,6 +450,15 @@ class TrainingCardUiTest {
         awaitNode(inCard(TrainingCardFormat.members(2, 1)))
         onNode(inCard(TrainingCardFormat.GUEST)).assertIsDisplayed()
         assertEquals(ParticipationStatus.ATTENDED, statusOf(id, vera))
+
+        // Гость — как все: кружок отмечает, имя открывает его карточку, «Назад» возвращает в тренировку.
+        onNodeWithTag(cardMarkTag(vera)).performScrollTo().performClick()
+        awaitNode(inCard("пришли 0 из 3"))
+        onNodeWithTag(cardClientTag(vera)).performScrollTo().performClick()
+        awaitNode(hasContentDescription("Назад"))
+        onNodeWithContentDescription("Назад").performClick()
+        awaitNode(hasTestTag(cardMarkTag(vera)))
+        assertEquals(ParticipationStatus.EXPECTED, statusOf(id, vera))
 
         // «×» в строке гостя — убран; у детей из состава вместо него значок отмены.
         onNodeWithTag(cardClientActionTag(vera)).performScrollTo().performClick()

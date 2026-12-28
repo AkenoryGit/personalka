@@ -28,11 +28,19 @@ enum class Section(val title: String, val icon: ImageVector, val selectedIcon: I
  * в [Saver] и переживает пересоздание окна и выгрузку приложения из памяти.
  */
 @Stable
-class ShellState(section: Section = Section.HOME, stacks: Map<Section, List<String>> = emptyMap()) {
+class ShellState(section: Section = Section.HOME, stacks: Map<Section, List<String>> = emptyMap(), origin: Origin? = null) {
     var section: Section by mutableStateOf(section)
         private set
 
     private var stacks: Map<Section, List<String>> by mutableStateOf(stacks.filterValues { it.isNotEmpty() })
+
+    /** Откуда пришли по ссылке: «Назад» с экрана номер [depth] раздела [target] вернёт в [from]. */
+    data class Origin(val from: Section, val target: Section, val depth: Int)
+
+    private var origin: Origin? by mutableStateOf(origin)
+
+    /** Открытый экран — тот самый, с которого «Назад» вернёт в другой раздел: на разложенном ему нужна стрелка. */
+    val linked: Boolean get() = origin?.let { it.target == section && it.depth == stack().size } == true
 
     /** Открытые экраны раздела поверх корневого; пусто — открыт сам раздел. */
     fun stack(of: Section = section): List<String> = stacks[of].orEmpty()
@@ -42,6 +50,7 @@ class ShellState(section: Section = Section.HOME, stacks: Map<Section, List<Stri
 
     /** Нажатие на раздел. Повторное нажатие на открытый раздел возвращает к его началу. */
     fun select(target: Section) {
+        origin = null
         if (target == section) {
             stacks = stacks - target
         } else {
@@ -51,8 +60,21 @@ class ShellState(section: Section = Section.HOME, stacks: Map<Section, List<Stri
 
     /** Открыть раздел с самого начала: «Клиенты без записи» на «Главной» ведут к списку, а не к открытой карточке. */
     fun selectRoot(target: Section) {
+        origin = null
         section = target
         stacks = stacks - target
+    }
+
+    /**
+     * Открыть экран другого раздела так, чтобы «Назад» вернул сюда же: имя в карточке тренировки ведёт в карточку
+     * клиента, а оттуда — снова в тренировку. Ушёл по нижней панели — возврат забывается.
+     */
+    fun openLinked(target: Section, route: String) {
+        val from = section
+        if (target == from) return open(route)
+        select(target)
+        open(route)
+        origin = Origin(from, target, stack().size)
     }
 
     /** Открыть экран поверх текущего в открытом разделе. */
@@ -73,6 +95,7 @@ class ShellState(section: Section = Section.HOME, stacks: Map<Section, List<Stri
      * открыто справа, вместе с вложенными экранами («Настройки» → «Места и типы» → «Группы» — только «Группы»).
      */
     fun reset(route: String) {
+        origin = null
         stacks = stacks + (section to listOf(route))
     }
 
@@ -83,7 +106,12 @@ class ShellState(section: Section = Section.HOME, stacks: Map<Section, List<Stri
     fun back(): Boolean = when {
         stack().isNotEmpty() -> {
             val left = stack().dropLast(1)
+            val back = origin?.takeIf { linked }
             stacks = if (left.isEmpty()) stacks - section else stacks + (section to left)
+            if (back != null) {
+                section = back.from
+                origin = null
+            }
             true
         }
         section != Section.HOME -> {
@@ -98,6 +126,7 @@ class ShellState(section: Section = Section.HOME, stacks: Map<Section, List<Stri
 
     companion object {
         private const val ROUTE_SEPARATOR = "\u001F"
+        private const val ORIGIN = "origin"
 
         /** Сохраняется списком строк: раздел, затем по разделу — имя и экраны через служебный разделитель. */
         val Saver: Saver<ShellState, Any> = Saver(
@@ -105,6 +134,7 @@ class ShellState(section: Section = Section.HOME, stacks: Map<Section, List<Stri
                 // ArrayList, а не buildList: на Android сохраняемое значение должно быть Serializable.
                 arrayListOf(state.section.name).apply {
                     state.stacks.forEach { (section, routes) -> add(section.name + ROUTE_SEPARATOR + routes.joinToString(ROUTE_SEPARATOR)) }
+                    state.origin?.let { add(listOf(ORIGIN, it.from.name, it.target.name, it.depth.toString()).joinToString(ROUTE_SEPARATOR)) }
                 }
             },
             restore = { saved ->
@@ -116,7 +146,11 @@ class ShellState(section: Section = Section.HOME, stacks: Map<Section, List<Stri
                     val owner = Section.entries.firstOrNull { it.name == parts.first() } ?: return@mapNotNull null
                     owner to parts.drop(1).filter { it.isNotEmpty() }
                 }.toMap()
-                ShellState(section, stacks)
+                val origin = list.drop(1).map { it.split(ROUTE_SEPARATOR) }.firstOrNull { it.size == 4 && it[0] == ORIGIN }?.let { (_, from, target, depth) ->
+                    fun of(name: String) = Section.entries.firstOrNull { it.name == name }
+                    Origin(of(from) ?: return@let null, of(target) ?: return@let null, depth.toIntOrNull() ?: return@let null)
+                }
+                ShellState(section, stacks, origin)
             },
         )
     }

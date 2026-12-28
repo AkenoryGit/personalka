@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -70,9 +71,9 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
@@ -160,6 +161,7 @@ const val DELETE_FOLLOWING_TAG = "delete-following"
 const val CARD_BIRTHDAY_TAG = "card-birthday"
 
 fun cardClientTag(id: String) = "card-client-$id"
+fun cardMarkTag(id: String) = "card-mark-$id"
 fun cardClientActionTag(id: String) = "card-client-action-$id"
 fun cancelWhoTag(id: String) = "cancel-who-$id"
 const val CANCEL_WHOLE_TAG = "cancel-whole"
@@ -1123,6 +1125,9 @@ private fun ClientLine(
     }
 }
 
+/** Ширина области отметки в строке ребёнка: палец попадает, не задевая имя. */
+private val MarkWidth = 52.dp
+
 /** Значок в строке клиента: убрать ребёнка «на раз», отменить клиента одного или вернуть отменённого. */
 @Composable
 private fun ClientActionIcon(
@@ -1151,8 +1156,8 @@ private fun ClientActionIcon(
 }
 
 /**
- * Состав группы (5.4, макет «Группа идёт»): «Пришли» сверху, «Ещё не отмечены» ниже; нажатие на ребёнка отмечает
- * «пришёл» и обратно. До начала минус 15 минут отмечать нельзя — нажатие ведёт в карточку ребёнка. Справа
+ * Состав группы (5.4, макет «Группа идёт»): «Пришли» сверху, «Ещё не отмечены» ниже; нажатие на кружок отмечает
+ * «пришёл» и обратно, на имя — открывает карточку ребёнка. До начала минус 15 минут отмечать нельзя. Справа
  * от «Состав» — «Добавить на раз»; ребёнок «на раз» помечен в строке и убирается «×».
  */
 @Composable
@@ -1205,33 +1210,56 @@ private fun GroupMembers(
                     .padding(top = if (i > 0) 6.dp else 0.dp)
                     .fillMaxWidth()
                     .then(if (c.state.came) Modifier.raised(kidShape, colors, elevation = 4).background(colors.surface) else Modifier.insetLevel(kidShape, colors))
-                    .heightIn(min = Dimens.touch)
-                    .clickable(role = Role.Checkbox) { if (toggle) onToggle(c.id) else if (!c.erased) onClient(c.id) }
-                    .semantics { selected = c.state.came }
-                    .testTag(cardClientTag(c.id))
-                    .padding(start = Dimens.space3),
+                    .heightIn(min = Dimens.touch),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (c.state.came) {
-                    Icon(PIcons.CheckCircle, contentDescription = null, tint = colors.done, modifier = Modifier.size(22.dp))
-                } else {
-                    Box(Modifier.size(22.dp).padding(2.dp).border(2.dp, colors.outline, CircleShape))
+                // Кружок — отметка, имя — карточка: две области, чтобы не отметить, открывая карточку.
+                Box(
+                    Modifier
+                        .width(MarkWidth)
+                        .heightIn(min = Dimens.touch)
+                        .then(
+                            if (toggle) {
+                                Modifier
+                                    .toggleable(value = c.state.came, role = Role.Checkbox) { onToggle(c.id) }
+                                    .semantics { contentDescription = TrainingCardFormat.mark(c.name) }
+                                    .testTag(cardMarkTag(c.id))
+                            } else {
+                                Modifier
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (c.state.came) {
+                        Icon(PIcons.CheckCircle, contentDescription = null, tint = colors.done, modifier = Modifier.size(26.dp))
+                    } else {
+                        Box(Modifier.size(26.dp).padding(2.dp).border(2.dp, colors.outline, CircleShape))
+                    }
                 }
-                Spacer(Modifier.width(Dimens.space3))
-                Text(c.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge.copy(fontWeight = if (c.state.came) FontWeight.Medium else FontWeight.Normal), color = if (c.state.came) colors.text else colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                card.reliability[c.id]?.let { ReliabilityChip(it, ReliabilityFormat.value(it), c.id, Modifier.padding(start = Dimens.space2)) }
-                // Ребёнок коллеги в группе «Каждый своих» (шаг 5.3м): подпись — имя коллеги.
-                val kidCoach = card.eachOwnColleague?.takeIf { c.colleagueKid }
-                if (kidCoach != null) {
-                    Text(
-                        kidCoach,
-                        modifier = Modifier.padding(start = Dimens.space2).testTag(cardKidCoachTag(c.id)),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textMuted,
-                    )
-                }
-                if (c.guest) {
-                    Text(TrainingCardFormat.GUEST, modifier = Modifier.padding(start = Dimens.space2), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = Dimens.touch)
+                        .then(if (c.erased) Modifier else Modifier.clickable(role = Role.Button) { onClient(c.id) })
+                        .testTag(cardClientTag(c.id))
+                        .padding(start = Dimens.space1),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(c.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge.copy(fontWeight = if (c.state.came) FontWeight.Medium else FontWeight.Normal), color = if (c.state.came) colors.text else colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    card.reliability[c.id]?.let { ReliabilityChip(it, ReliabilityFormat.value(it), c.id, Modifier.padding(start = Dimens.space2)) }
+                    // Ребёнок коллеги в группе «Каждый своих» (шаг 5.3м): подпись — имя коллеги.
+                    val kidCoach = card.eachOwnColleague?.takeIf { c.colleagueKid }
+                    if (kidCoach != null) {
+                        Text(
+                            kidCoach,
+                            modifier = Modifier.padding(start = Dimens.space2).testTag(cardKidCoachTag(c.id)),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textMuted,
+                        )
+                    }
+                    if (c.guest) {
+                        Text(TrainingCardFormat.GUEST, modifier = Modifier.padding(start = Dimens.space2), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                    }
                 }
                 ClientActionIcon(card, c, onCancelClient, onReturnClient, onRemoveGuest)
             }

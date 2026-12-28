@@ -273,8 +273,8 @@ internal fun ReportsScreen(
         scope = scope,
         onClose = { card = null },
         onEdit = onEdit,
+        // Карточка тренировки остаётся открытой: «Назад» из карточки клиента возвращает в неё (5.4).
         onClient = { id ->
-            card = null
             onClient(id)
         },
         onGroup = { id ->

@@ -131,6 +131,10 @@ install -d -m 755 /etc/caddy/sites
   [ "$TEST" = 1 ] && echo "	tls internal"
   cat <<EOF
 	encode gzip
+	# Больше не шлёт ни телефон, ни помощник: огромный запрос не должен занять память сервера.
+	request_body {
+		max_size 16MB
+	}
 	reverse_proxy 127.0.0.1:$PORT
 }
 EOF

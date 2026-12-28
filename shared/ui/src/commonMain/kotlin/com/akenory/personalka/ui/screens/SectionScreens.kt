@@ -198,6 +198,8 @@ fun SectionScreen(
         shell.select(Section.CLIENTS)
         shell.open(ClientRoute.card(id))
     }
+    // Имя в карточке тренировки: «Назад» из карточки клиента возвращает в ту же тренировку, она остаётся открытой.
+    val openClientLinked: (String) -> Unit = { id -> shell.openLinked(Section.CLIENTS, ClientRoute.card(id)) }
     val openGroup: (String) -> Unit = { id ->
         shell.select(Section.MORE)
         shell.open(GroupRoute.card(id))
@@ -247,10 +249,7 @@ fun SectionScreen(
                 shell.reset(MoreItem.RECONCILE.route)
             },
             onEdit = { id -> onForm(TrainingFormKey.edit(id)) },
-            onClient = { id ->
-                onHomeCard(null)
-                openClient(id)
-            },
+            onClient = openClientLinked,
             onClientInfo = { id ->
                 onHomeCard(null)
                 shell.select(Section.CLIENTS)
@@ -289,11 +288,8 @@ fun SectionScreen(
                 card = card,
                 onCard = onCard,
                 onEdit = { id -> onForm(TrainingFormKey.edit(id)) },
-                // Карточка клиента или группы открывается в своём разделе; карточка тренировки закрывается.
-                onClient = { id ->
-                    onCard(null)
-                    openClient(id)
-                },
+                // Карточка клиента или группы открывается в своём разделе; при группе карточка тренировки закрывается.
+                onClient = openClientLinked,
                 onGroup = { id ->
                     onCard(null)
                     openGroup(id)
@@ -354,7 +350,7 @@ fun SectionScreen(
                     onBack = onBack,
                     shareText = shareText,
                     onEdit = { id -> onForm(TrainingFormKey.edit(id)) },
-                    onClient = openClient,
+                    onClient = openClientLinked,
                     onGroup = openGroup,
                     onDiary = onDiary,
                     initialClient = ReportsRoute.clientOf(route),
