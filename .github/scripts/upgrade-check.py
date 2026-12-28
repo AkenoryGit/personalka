@@ -1246,7 +1246,9 @@ echo ready
         """Показать «рабочий стол»: 1 — обычные виджеты, 2 — яркие, 3 — картинки из списка виджетов."""
         want = {"page": page, "fold": fold, "loose": loose}
         self.phone.sh(f"am start -W -n {DESK}/.Desk --ei page {page} --ez fold {str(fold).lower()} --ez loose {str(loose).lower()}")
-        until(f"стол, страница {page}", lambda: (s := self.seen_on_desk()) and all(s[k] == v for k, v in want.items()), 30, 0.5)
+        # Запись стола остаётся на диске с прошлого раза, а сам он ещё выезжает: нажатие в эту секунду пропало бы.
+        until(f"стол, страница {page}", lambda: self.phone.front().startswith(DESK + "/") and (s := self.seen_on_desk()) and all(s[k] == v for k, v in want.items()), 30, 0.5)
+        time.sleep(1)
 
     def seen_on_desk(self) -> dict:
         text = self.phone.sh(f"cat /data/data/{DESK}/files/state.json 2>/dev/null", check=False)
@@ -1375,7 +1377,7 @@ echo ready
         p.sh(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
         time.sleep(8)
         p.shot("vidzhety-nazhatie")
-        r.check("Нажатие на виджет открывает приложение", p.front().startswith(APP), p.front())
+        r.check("Нажатие на виджет открывает приложение", p.front().startswith(APP + "/"), p.front())
         if p.seen("Что нового"):
             p.tap("Понятно")
             time.sleep(2)
@@ -1391,7 +1393,9 @@ echo ready
             p.sh(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
             time.sleep(6)
             p.shot("vidzhety-nazhatie-stroka")
-            r.check("Строка большого виджета открывает приложение", p.front().startswith(APP), f"{row['label']}: {' | '.join(p.texts())[:200]}")
+            # На самом столе надписи не прочитать: отсчёт меняется каждую секунду, а чтение ждёт, пока экран замрёт.
+            opened = p.front().startswith(APP + "/")
+            r.check("Строка большого виджета открывает приложение", opened, f"{row['label']}: {' | '.join(p.texts())[:200] if opened else p.front()}")
         self.crashed("виджеты")
         p.stop()
         p.clock(NOW)
