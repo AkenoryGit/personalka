@@ -24,12 +24,14 @@ permissions:
   actions: read
 
 jobs:
+  # Свободный Mac на GitHub бывает не сразу, а задание без него отменяется через 15 минут. Готовые сборки поэтому
+  # достаются из кэша здесь, на Linux: если код приложения не менялся, Mac нужен один — для самой проверки.
   plan:
-    name: Какая сборка в TestFlight
+    name: Какая сборка в TestFlight и что уже собрано
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
-      old: ${{ steps.old.outputs.sha }}
+      missing: ${{ steps.missing.outputs.list }}
     steps:
       # В TestFlight уходит удачный запуск «iPhone» из main; пропущенные запуски (правки только сервера) — не выпуск.
       - name: Последний выпуск
@@ -42,23 +44,66 @@ jobs:
           echo "Прежняя версия — $SHA"
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
+      - name: Код прежней версии
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.old.outputs.sha }}
+
+      - name: Прежняя версия из кэша
+        id: cache-old
+        uses: actions/cache/restore@v6
+        with:
+          path: upgrade-iphone
+          key: upgrade-iphone-Debug-${{ hashFiles('shared/**', 'iosApp/**', 'gradle/**', '*.gradle.kts', 'gradle.properties') }}
+
+      - name: Прежняя версия — проверке
+        if: steps.cache-old.outputs.cache-hit == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: iphone-app-old
+          path: upgrade-iphone
+          retention-days: 1
+
+      - name: Код новой версии
+        uses: actions/checkout@v7
+
+      - name: Новая версия из кэша
+        id: cache-new
+        uses: actions/cache/restore@v6
+        with:
+          path: upgrade-iphone
+          key: upgrade-iphone-Release-${{ hashFiles('shared/**', 'iosApp/**', 'gradle/**', '*.gradle.kts', 'gradle.properties') }}
+
+      - name: Новая версия — проверке
+        if: steps.cache-new.outputs.cache-hit == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: iphone-app-new
+          path: upgrade-iphone
+          retention-days: 1
+
+      - name: Что собрать
+        id: missing
+        run: |
+          LIST=$(jq -nc --arg old "${{ steps.old.outputs.sha }}" --arg new "$GITHUB_SHA" \
+            --arg hasOld "${{ steps.cache-old.outputs.cache-hit }}" --arg hasNew "${{ steps.cache-new.outputs.cache-hit }}" \
+            '[{title: "прежняя версия", file: "old", ref: $old, configuration: "Debug", ready: $hasOld},
+              {title: "новая версия", file: "new", ref: $new, configuration: "Release", ready: $hasNew}]
+             | map(select(.ready != "true"))')
+          echo "$LIST"
+          echo "list=$LIST" >> "$GITHUB_OUTPUT"
+
   # Обе версии — для симулятора: приложение из TestFlight на нём не запускается. Код тот же, новая собрана как для выпуска.
   apps:
     name: Сборка — ${{ matrix.title }}
     needs: plan
+    if: needs.plan.outputs.missing != '[]'
     runs-on: macos-latest
     timeout-minutes: 90
     strategy:
+      fail-fast: false
       matrix:
-        include:
-          - title: прежняя версия
-            file: old
-            ref: ${{ needs.plan.outputs.old }}
-            configuration: Debug
-          - title: новая версия
-            file: new
-            ref: ${{ github.sha }}
-            configuration: Release
+        include: ${{ fromJSON(needs.plan.outputs.missing) }}
     steps:
       - name: Код
         uses: actions/checkout@v7
@@ -122,7 +167,9 @@ jobs:
 
   phone:
     name: iPhone, симулятор
-    needs: apps
+    needs: [plan, apps]
+    # Собирать было нечего — задание «Сборка» пропущено, а проверка всё равно идёт.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.apps.result == 'success' || needs.apps.result == 'skipped') }}
     runs-on: macos-latest
     timeout-minutes: 75
     steps:
