@@ -737,17 +737,33 @@ echo ready
         )
         p.clock(NOW)
         self.trust(ca, name)
-        reply = p.sh(f"ping -c 1 -W 2 {SERVER}", check=False)
-        if "10.0.2.2" not in reply:
-            hosts = self.work / "hosts"
-            hosts.write_text("127.0.0.1 localhost\n::1 ip6-localhost\n" + "".join(f"10.0.2.2 {h}\n" for h in HOSTS))
-            run("adb", "push", str(hosts), "/data/local/tmp/hosts")
-            p.sh("chcon u:object_r:system_file:s0 /data/local/tmp/hosts; chmod 644 /data/local/tmp/hosts; nsenter --mount=/proc/1/ns/mnt -- /system/bin/mount --bind /data/local/tmp/hosts /system/etc/hosts")
-            reply = p.sh(f"ping -c 1 -W 2 {SERVER}", check=False)
-        if "10.0.2.2" not in reply:
-            raise RuntimeError(f"адрес сервера в телефоне ведёт не сюда: {reply[:200]}")
+        self.addresses()
         p.sh("logcat -G 16M; logcat -b all -c", check=False)
         self.r.note("Версии", f"сейчас у людей 0.1.{self.build(self.old)}, проверяется 0.1.{self.build(self.new)}, Android API {self.api}")
+
+    def addresses(self) -> None:
+        """Все три адреса в телефоне ведут на этот компьютер. Одного файла hosts машины мало: 28.12.2026 на одной из них запросы к
+        серверу сюда приходили, а к `api.github.com` — ни разу, и обновления телефон не видел. Поэтому свой файл есть и в телефоне."""
+        p = self.phone
+
+        def astray() -> list[str]:
+            replies = {h: " ".join(p.sh(f"ping -c 1 -W 2 {h} 2>&1", check=False).split()) for h in HOSTS}
+            return [f"{h} → {text[:90] or 'нет ответа'}" for h, text in replies.items() if "10.0.2.2" not in text]
+
+        if before := astray():
+            log("без своего файла hosts телефон не нашёл сюда дорогу: " + "; ".join(before))
+        hosts = self.work / "hosts"
+        hosts.write_text("127.0.0.1 localhost\n::1 ip6-localhost\n" + "".join(f"10.0.2.2 {h}\n" for h in HOSTS))
+        run("adb", "push", str(hosts), "/data/local/tmp/hosts")
+        said = p.sh(
+            "chcon u:object_r:system_file:s0 /data/local/tmp/hosts; chmod 644 /data/local/tmp/hosts; "
+            "nsenter --mount=/proc/1/ns/mnt -- /system/bin/mount --bind /data/local/tmp/hosts /system/etc/hosts 2>&1; "
+            "grep -c 10.0.2.2 /system/etc/hosts",
+            check=False,
+        )
+        log(f"свой файл hosts в телефоне, строк с адресами: {' '.join(said.split())}")
+        if lost := astray():
+            raise RuntimeError("адреса в телефоне ведут не сюда: " + "; ".join(lost))
 
     def fresh(self, apk: Path) -> None:
         """Чистая установка."""
