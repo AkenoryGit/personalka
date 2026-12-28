@@ -14,6 +14,13 @@ on:
       - '.github/workflows/upgrade-iphone.yml'
       - '.github/scripts/upgrade-iphone.py'
   workflow_dispatch:
+    inputs:
+      ios:
+        description: 'Какие iOS проверить: newest — самую новую, oldest — самую старую'
+        default: 'newest oldest'
+      attempt:
+        description: 'Который раз ищется свободный Mac'
+        default: '1'
 
 concurrency:
   group: upgrade-iphone-${{ github.ref }}
@@ -32,7 +39,22 @@ jobs:
     timeout-minutes: 10
     outputs:
       missing: ${{ steps.missing.outputs.list }}
+      phones: ${{ steps.phones.outputs.list }}
     steps:
+      # Две машины: самая новая iOS и самая старая из тех, что на них стоят. У людей телефоны разные, а свободный Mac
+      # находится не всегда.
+      - name: Какие iPhone проверить
+        id: phones
+        env:
+          IOS: ${{ inputs.ios || 'newest oldest' }}
+        run: |
+          LIST=$(jq -nc --arg ios "$IOS" \
+            '[{title: "новая iOS", mac: "macos-latest", ios: "newest"},
+              {title: "старая iOS", mac: "macos-15", ios: "oldest"}]
+             | map(select(.ios as $one | $ios | split(" ") | index($one)))')
+          echo "$LIST"
+          echo "list=$LIST" >> "$GITHUB_OUTPUT"
+
       # В TestFlight уходит удачный запуск «iPhone» из main; пропущенные запуски (правки только сервера) — не выпуск.
       - name: Последний выпуск
         id: old
@@ -165,7 +187,6 @@ jobs:
           path: upgrade-iphone
           retention-days: 1
 
-  # Две машины: самая новая iOS и самая старая из тех, что на них стоят. У людей телефоны разные, а свободная находится не всегда.
   phone:
     name: iPhone, симулятор — ${{ matrix.title }}
     needs: [plan, apps]
@@ -176,13 +197,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - title: новая iOS
-            mac: macos-latest
-            ios: newest
-          - title: старая iOS
-            mac: macos-15
-            ios: oldest
+        include: ${{ fromJSON(needs.plan.outputs.phones) }}
     steps:
       - name: Код
         uses: actions/checkout@v7
@@ -234,3 +249,37 @@ jobs:
           include-hidden-files: true
           retention-days: 1
           if-no-files-found: ignore
+
+  # Mac не нашёлся за 15 минут — GitHub отменяет задание. Проверка встаёт в очередь снова сама, только за тем, чего не было;
+  # после двадцати попыток, это около пяти часов, сдаётся.
+  again:
+    name: Снова в очередь за Mac
+    needs: [plan, apps, phone]
+    if: ${{ !cancelled() && (needs.apps.result == 'cancelled' || needs.phone.result == 'cancelled') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Поставить снова
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IOS: ${{ inputs.ios || 'newest oldest' }}
+          ATTEMPT: ${{ inputs.attempt || '1' }}
+        run: |
+          # Задание без машины — у него нет её имени. Не нашлось её для сборки — проверять нужно всё, что просили.
+          LEFT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=50" \
+            --jq '.jobs[] | select(.conclusion == "cancelled" and (.runner_name // "") == "") | .name')
+          echo "Без машины: ${LEFT:-нет таких}"
+          [ -n "$LEFT" ] || exit 0
+          case "$LEFT" in
+            *Сборка*) NEXT="$IOS" ;;
+            *новая*старая* | *старая*новая*) NEXT="newest oldest" ;;
+            *новая*) NEXT="newest" ;;
+            *) NEXT="oldest" ;;
+          esac
+          if [ "$ATTEMPT" -ge 20 ]; then
+            echo "::error title=iPhone::Свободный Mac не нашёлся за $ATTEMPT попыток. Запустить снова: Actions → «Проверка обновления iPhone»"
+            exit 1
+          fi
+          gh workflow run upgrade-iphone.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f ios="$NEXT" -f attempt=$((ATTEMPT + 1))
