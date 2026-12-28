@@ -470,12 +470,22 @@ final class WidgetBoard {
     @discardableResult
     func text(_ s: String?, _ x: Double, _ y: Double, _ size: Double, _ ink: Ink, _ tint: Tint, _ side: Side = .start, most: Double = .infinity, least: Double = 0.78, solid: Bool = false, secret: Bool = false) -> Double {
         guard let s, !s.isEmpty else { return 0 }
-        let full = width(s, size, ink)
-        let fit = full <= most ? size : max(size * least, size * most / full)
+        let fit = fitting(s, size, ink, most, least: size * least)
         let shown = width(s, fit, ink) <= most + 0.5 ? s : cut(s, fit, ink, most)
         let wide = width(shown, fit, ink)
         texts.append(BoardText(text: shown, until: nil, x: x, baseline: y, size: fit, ink: ink, side: side, tint: solid ? tint : letters(tint), wide: wide, secret: secret))
         return wide
+    }
+
+    /// Размер, с которым надпись умещается в `most`. Чем мельче буквы, тем шире между ними просвет — за один шаг не угадать.
+    private func fitting(_ s: String, _ size: Double, _ ink: Ink, _ most: Double, least: Double = 0) -> Double {
+        var fit = size
+        for _ in 0..<8 {
+            let full = width(s, fit, ink)
+            guard full > most, fit > least else { break }
+            fit = max(least, fit * most / full)
+        }
+        return fit
     }
 
     private func cut(_ s: String, _ size: Double, _ ink: Ink, _ most: Double) -> String {
@@ -487,8 +497,7 @@ final class WidgetBoard {
     /// Отсчёт до `until`: крупный. Больше часа — «1:12:30», поэтому мельче. Возвращает ширину.
     @discardableResult
     func countdown(_ until: Date, _ x: Double, _ y: Double, _ size: Double, _ tint: Tint, _ side: Side, most: Double) -> Double {
-        let full = width(widest(until), size, .heavy)
-        let fit = full <= most ? size : size * most / full
+        let fit = fitting(widest(until), size, .heavy, most)
         let wide = width(widest(until), fit, .heavy)
         texts.append(BoardText(text: "", until: until, x: x, baseline: y, size: fit, ink: .heavy, side: side, tint: letters(tint), wide: wide))
         return wide
@@ -497,8 +506,7 @@ final class WidgetBoard {
     /// Плашка: у `.end` `x` — правый край.
     func pill(_ s: String?, _ x: Double, _ y: Double, _ size: Double, _ tint: Tint, _ back: Tint, _ pad: Double = 10, _ ink: Ink = .semi, _ side: Side = .start, most: Double = .infinity, secret: Bool = false) {
         guard let s, !s.isEmpty else { return }
-        let full = width(s, size, ink)
-        let fit = full + pad * 2 <= most ? size : size * (most - pad * 2) / full
+        let fit = fitting(s, size, ink, most - pad * 2)
         let wide = width(s, fit, ink) + pad * 2
         let left = side == .end ? x - wide : x
         rect(left, y, left + wide, y + size + 11, plate(back), (size + 11) / 2)
@@ -531,8 +539,14 @@ final class WidgetBoard {
 
     func width(_ s: String, _ size: Double, _ ink: Ink) -> Double { measure(s, size, ink) }
 
-    /// Самая широкая запись отсчёта: телефон пишет «25:42», а больше часа — «1:12:30».
-    private func widest(_ until: Date) -> String { until.timeIntervalSince(now) >= 3600 ? "0:00:00" : "00:00" }
+    private func widest(_ until: Date) -> String { Self.digits(until, from: now) }
+
+    /// Место под отсчёт: телефон пишет «25:42», больше часа — «1:12:30», в последние десять минут — «7:16». Ровно по
+    /// цифрам: в месте пошире iOS сдвигает их вправо.
+    static func digits(_ until: Date, from now: Date) -> String {
+        let left = until.timeIntervalSince(now)
+        return left >= 3600 ? "0:00:00" : left >= 600 ? "00:00" : "0:00"
+    }
 
     /// Без фона тёмные буквы не видны: белые с той же прозрачностью.
     private func letters(_ tint: Tint) -> Tint { bare && tint.light < 0.5 ? .white(tint.alpha) : tint }
@@ -571,6 +585,15 @@ enum Kind: String, CaseIterable {
         }
     }
 
+    /// Докуда в этом виджете идёт отсчёт; `nil` — его нет.
+    func until(_ shot: Shot) -> Date? {
+        switch self {
+        case .now, .large: return shot.frame.clock.until
+        case .tyulya: return shot.frame.mascot.until
+        default: return nil
+        }
+    }
+
     /// Какую карточку открывает нажатие; `nil` — «Главную».
     func card(_ shot: Shot?) -> String? {
         guard let f = shot?.frame else { return nil }
@@ -592,7 +615,7 @@ struct Plan {
     let reload: Date
 
     init(_ frames: Frames?, _ kind: Kind, from now: Date) {
-        let list = frames?.shots(from: now, same: kind.same) ?? []
+        let list = Plan.counted(frames?.shots(from: now, same: kind.same) ?? [], kind)
         guard let last = list.last else {
             shots = [(now, nil)]
             reload = now.addingTimeInterval(3600)
@@ -607,6 +630,18 @@ struct Plan {
         let end = frames?.till ?? last.frame.t.addingTimeInterval(86_400)
         shots = list.map { ($0.frame.t, $0) } + [(end, nil)]
         reload = end.addingTimeInterval(3600)
+    }
+
+    /// «10:00» → «9:59», «1:00:00» → «59:59»: цифр меньше, а место под них кадр меряет один раз — с этой секунды нужен
+    /// новый. Кадр, который и так начинался ровно с «10:00», просто приходит секундой позже.
+    private static func counted(_ list: [Shot], _ kind: Kind) -> [Shot] {
+        list.enumerated().flatMap { i, shot -> [Shot] in
+            guard let until = kind.until(shot) else { return [shot] }
+            let start = shot.frame.t, next = i + 1 < list.count ? list[i + 1].frame.t : .distantFuture
+            let turns = [3599.0, 599].map { until.addingTimeInterval(-$0) }.filter { $0 > start && $0 < next }
+            let late = i > 0 && turns.first.map { $0.timeIntervalSince(start) <= 1 } == true
+            return (late ? [] : [shot]) + turns.map(shot.from)
+        }
     }
 }
 

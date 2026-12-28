@@ -391,7 +391,7 @@ object BrightWidgets {
             return
         }
         text(today.label, 16f, 28f, 13f, Ink.SEMI, ink)
-        text(today.big, 16f, 55f, 26f, Ink.HEAVY, ink, max = w - 28, least = .65f)
+        text(today.big, 16f, 55f, 26f, Ink.HEAVY, ink, max = w - 28, least = .55f)
         text(today.bottom, 16f, 152 + more, 13f, Ink.BOLD, white())
     }
 

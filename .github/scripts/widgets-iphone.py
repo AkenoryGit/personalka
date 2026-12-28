@@ -6,6 +6,9 @@
 на «сейчас», и рисует все состояния картинками. Потом настоящие виджеты ставятся на экран «Домой» — днём, ночью, с
 отсчётом и нажатиями. Готовой команды для этого нет, поэтому на выключенном симуляторе правится раскладка экрана.
 
+iPhone зовёт виджеты не сразу: на медленной машине первые кадры приходят через минуты, до этого на экране пусто. Поэтому
+снимок — только когда на диск легли свежие кадры каждого вида.
+
 Итоги — отметками и таблицей в сводке запуска, картинки и журналы — в папке `--out`.
 """
 import argparse
@@ -33,7 +36,10 @@ WIDGETS = ROOT / "iosApp/PersonalkaWidgets"
 HOST = ROOT / "iosApp/tools/widgets/phone/Host.swift"
 EXTENSION = f"{APP}.widgets"
 WIDE = {"large": "large", "money": "medium", "pool": "medium", "lane": "medium", "tyulya": "medium"}
-PAGES = (("large", "money"), ("now", "month", "pool", "lane"), ("tyulya", "bonus", "day", "payday", "now"))
+PAGES = (("large", "now", "month"), ("money", "pool", "lane"), ("tyulya", "bonus", "day", "payday"))
+KINDS = [kind for page in PAGES for kind in page]
+# В этих кадрах нарочно длинная фамилия: многоточие в ней — так и задумано.
+LONG = ("first", "long")
 
 
 def fail(title: str, text: str) -> None:
@@ -101,7 +107,7 @@ def build(work: Path) -> Path:
 # ─── Кадры ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def shifted(text: str, now: int) -> str:
-    """Кадры, у которых первый — сейчас: времена словами остаются прежними, отсчёт идёт по-настоящему."""
+    """Кадры, у которых первый — в [now]: времена словами остаются прежними, отсчёт идёт по-настоящему."""
     frames = json.loads(text)
     delta = now - frames["entries"][0]["t"]
 
@@ -148,7 +154,6 @@ class Check:
         self.frames = Path(args.frames).resolve()
         self.phone = base.Iphone(self.shots, args.ios == "oldest")
         self.r = Results("iPhone", "Виджеты")
-        self.layout: dict | None = None
         self.app: Path | None = None
 
     @property
@@ -159,14 +164,14 @@ class Check:
     def disk(self) -> Path:
         return Path.home() / "Library/Developer/CoreSimulator/Devices" / self.phone.udid / "data"
 
-    def put(self, state: str, pictures=False) -> str:
-        """Положить виджетам кадры [state]; [pictures] — заодно нарисовать все состояния."""
+    def put(self, state: str, pictures=False, ago=0) -> str:
+        """Положить виджетам кадры [state], первый — [ago] секунд назад; [pictures] — заодно нарисовать все состояния."""
         p, folder = self.phone, self.documents
         now = int(time.time())
         shutil.rmtree(folder / "states", ignore_errors=True)
         (folder / "done.txt").unlink(missing_ok=True)
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "frames.json").write_text(shifted((self.frames / f"{state}.json").read_text("utf-8"), now), "utf-8")
+        (folder / "frames.json").write_text(shifted((self.frames / f"{state}.json").read_text("utf-8"), now - ago), "utf-8")
         if pictures:
             (folder / "states").mkdir()
             for file in sorted(self.frames.glob("*.json")):
@@ -177,19 +182,14 @@ class Check:
         log(said.replace("\n", "; "))
         return said
 
-    def home(self) -> None:
-        """Закрыть подставку: видно экран «Домой»."""
-        self.phone.stop()
-
-    def place(self, first: int) -> None:
-        """Виджеты на экран «Домой»: страница [first] — первой. Раскладку SpringBoard читает только при запуске."""
+    def place(self) -> None:
+        """Все виджеты — на экран «Домой», тремя страницами. Раскладку iPhone читает только при запуске."""
         p = self.phone
         p.sim("shutdown", p.udid, timeout=300)
         file = self.disk / "Library/SpringBoard/IconState.plist"
-        if self.layout is None:
-            base.until("экран «Домой» сохранил раскладку", file.exists, 30)
-            self.layout = plistlib.loads(file.read_bytes())
-            shutil.copy(file, self.out / "IconState.plist")
+        base.until("экран «Домой» сохранил раскладку", file.exists, 30)
+        shutil.copy(file, self.out / "IconState.plist")
+        layout = plistlib.loads(file.read_bytes())
 
         def widget(kind: str) -> dict:
             return {
@@ -197,19 +197,42 @@ class Check:
                 "elementType": "widget", "gridSize": WIDE.get(kind, "small"), "iconType": "custom", "uniqueIdentifier": str(uuid.uuid4()).upper(), "widgetIdentifier": f"personalka.{kind}",
             }
 
-        order = PAGES[first:] + PAGES[:first]
-        state = dict(self.layout)
-        state["iconLists"] = [[widget(k) for k in page] for page in order] + list(self.layout["iconLists"])
-        if "listUniqueIdentifiers" in state:
-            state["listUniqueIdentifiers"] = [str(uuid.uuid4()).upper() for _ in order] + list(self.layout["listUniqueIdentifiers"])
-        file.write_bytes(plistlib.dumps(state, fmt=plistlib.FMT_BINARY))
+        # Значок — в нижний ряд: закрыв приложение, iPhone показывает ту страницу, где его значок, а нужна — с виджетами.
+        layout["iconLists"] = [[widget(k) for k in page] for page in PAGES] + [[icon for icon in page if icon != APP] for page in layout["iconLists"]]
+        layout["buttonBar"] = [icon for icon in layout["buttonBar"] if icon != APP] + [APP]
+        if "listUniqueIdentifiers" in layout:
+            layout["listUniqueIdentifiers"] = [str(uuid.uuid4()).upper() for _ in PAGES] + layout["listUniqueIdentifiers"]
+        file.write_bytes(plistlib.dumps(layout, fmt=plistlib.FMT_BINARY))
         (file.parent / "DesiredIconState.plist").unlink(missing_ok=True)
         p.boot()
-        time.sleep(20)
+
+    def drawn(self) -> dict[str, float]:
+        """Когда на диск легли последние кадры каждого вида."""
+        found: dict[str, float] = {}
+        for file in self.disk.rglob("*.chrono-timeline"):
+            kind = re.search(r"/timelines/personalka\.(\w+)/", str(file))
+            if kind:
+                found[kind[1]] = max(found.get(kind[1], 0), file.stat().st_mtime)
+        return found
+
+    def wait(self, since: float, kinds, most: int) -> list[str]:
+        """Дождаться кадров новее [since]; ответ — у каких видов их так и нет."""
+        end = time.time() + most
+        while True:
+            fresh = self.drawn()
+            late = [k for k in kinds if fresh.get(k, 0) < since]
+            if not late or time.time() > end:
+                return late
+            time.sleep(3)
 
     def look(self, dark: bool) -> None:
         self.phone.sim("ui", self.phone.udid, "appearance", "dark" if dark else "light")
         time.sleep(6)
+
+    def page(self, number: int) -> None:
+        """Экран «Домой», страница [number]: первое нажатие закрывает приложение, второе возвращает на первую страницу."""
+        turn = {"swipe": {"start": "90%, 45%", "end": "10%, 45%", "duration": 300}}
+        self.phone.act(f"stranitsa-{number}", {"pressKey": "home"}, base.calm(3), {"pressKey": "home"}, base.calm(3), *[turn, base.calm(3)] * (number - 1))
 
     # ─── Проверки ───
 
@@ -218,40 +241,65 @@ class Check:
         shutil.copytree(self.documents / "pictures", self.out / "pictures", dirs_exist_ok=True)
         count = len(list((self.out / "pictures").glob("*.png")))
         self.r.check("Все состояния нарисованы", count > 300, f"картинок {count}; {said.replace(chr(10), '; ')}")
+        cut = (self.documents / "cut.txt").read_text("utf-8")
+        (self.out / "obrezano.txt").write_text(cut, "utf-8")
+        bad = [line for line in cut.splitlines() if not line.startswith(LONG)]
+        self.r.check("Слова в виджетах не обрезаны", not bad, "; ".join(bad))
 
     def pages(self) -> None:
-        for i, page in enumerate(PAGES):
-            self.place(i)
-            if i == 0:
-                # После перезапуска виджеты берут кадры сами: приложение никто не открывал.
-                self.phone.shot("ekran-1-srazu")
-                time.sleep(4)
-                self.phone.shot("ekran-1-cherez-4-sekundy")
+        """Все виджеты на экране «Домой», днём и ночью."""
+        began = time.time()
+        self.place()
+        # После перезапуска телефона приложение никто не открывал: кадры iPhone берёт сам.
+        late = self.wait(began, KINDS, 180)
+        self.r.note("После перезапуска нарисовались сами", f"все, через {time.time() - began:.0f} с" if not late else "не дождались: " + ", ".join(late))
+        if late:
+            self.put("day")
+            late = self.wait(began, KINDS, 300)
+        self.r.check("iPhone получил рисунки всех виджетов", not late, "нет: " + ", ".join(late) if late else "")
+        for number, kinds in enumerate(PAGES, 1):
+            self.page(number)
             for dark in (False, True):
                 self.look(dark)
-                self.phone.shot(f"ekran-{i + 1}-{'noch' if dark else 'den'}")
+                self.phone.shot(f"ekran-{number}-{'noch' if dark else 'den'}")
             self.look(False)
-            self.r.note(f"Экран {i + 1}", ", ".join(page))
+            self.r.note(f"Экран {number}", ", ".join(kinds))
 
     def again(self) -> None:
         """Приложение поменяло данные — виджеты на экране меняются сами."""
-        self.place(0)
-        for state in ("win", "first"):
+        for state in ("win", "soon", "first", "empty"):
             memory = Memory()
             memory.start()
+            since = time.time()
             self.put(state)
-            self.home()
-            time.sleep(20)
+            late = self.wait(since, KINDS, 180)
+            took = time.time() - since
             memory.stopped = True
-            self.phone.shot(f"dannye-{state}")
-            self.r.note(f"Память расширения, «{state}»", f"до {memory.most:.1f} МБ")
+            for number in range(1, len(PAGES) + 1):
+                self.page(number)
+                self.phone.shot(f"dannye-{state}-{number}")
+            self.r.check(f"Новые данные дошли до виджетов, «{state}»", not late, "нет: " + ", ".join(late) if late else f"через {took:.0f} с, память расширения до {memory.most:.1f} МБ")
+
+    def minutes(self) -> None:
+        """Отсчёт переходит через десять минут: цифр становится меньше, а место их прежнее."""
+        for state, until, number in (("day", 1560, 1), ("break", 3000, 3)):
+            since = time.time()
+            self.put(state, ago=until - 780)
+            self.wait(since, PAGES[number - 1], 120)
+            self.page(number)
+            turn = since + 180
+            time.sleep(max(0.0, turn - 12 - time.time()))
+            for i in range(8):
+                self.phone.shot(f"otschet-{state}-{i + 1}")
+                time.sleep(5)
 
     def taps(self) -> None:
         """Нажатия на большой виджет: деньги — «Главная», строка — своя карточка."""
         p = self.phone
+        since = time.time()
         self.put("day")
-        self.home()
-        time.sleep(15)
+        self.wait(since, PAGES[0], 120)
+        self.page(1)
         tree = run("maestro", "--device", p.udid, "hierarchy", check=False, timeout=600)
         (self.out / "derevo.json").write_text(tree, "utf-8")
         nodes = []
@@ -295,7 +343,8 @@ class Check:
         text = p.sim("spawn", p.udid, "log", "show", "--last", "40m", "--style", "compact", "--predicate",
                      f'process == "PersonalkaWidgets" OR (process == "chronod" AND eventMessage CONTAINS "{EXTENSION}")', check=False, timeout=300)
         (self.out / "zhurnal.txt").write_text(text, "utf-8")
-        bad = [line for line in text.splitlines() if re.search(r"archiv\w* (failed|error)|too large|exceed|unable to|Terminated|jetsam", line, re.I)]
+        # Отказы вызвать виджет сразу после запуска телефона не в счёт: iPhone повторяет сам, а что рисунки дошли, видно по файлам.
+        bad = [line for line in text.splitlines() if re.search(r"archiv\w* (failed|error)|too large|exceed|jetsam|EXC_", line, re.I) and "begin request" not in line]
         self.r.check("Рисунки виджетов приняты", not bad, "\n".join(dict.fromkeys(re.sub(r"^\S+ \S+ ", "", b)[:300] for b in bad))[:1200])
         weights: dict[str, int] = {}
         for file in self.disk.rglob("*.chrono-timeline"):
@@ -309,13 +358,6 @@ class Check:
         crashed = p.crashes()
         self.r.check("Без падений", not crashed, crashed[:1500])
 
-    def about(self) -> None:
-        """Чем на этой iOS выбирается вид значков — пригодится, чтобы снять одноцветные виджеты."""
-        p = self.phone
-        said = [p.sim("spawn", p.udid, "defaults", "read", "com.apple.springboard", check=False)]
-        said += [str(f.relative_to(self.disk)) for f in sorted((self.disk / "Library/SpringBoard").rglob("*")) if f.is_file()]
-        (self.out / "springboard.txt").write_text("\n".join(said), "utf-8")
-
     def all(self) -> None:
         try:
             self.phone.prepare()
@@ -325,7 +367,7 @@ class Check:
             traceback.print_exc()
             self.r.check("Подготовка", False, str(e))
             return
-        for title, step in (("Картинки", self.pictures), ("Экран «Домой»", self.pages), ("Новые данные", self.again), ("Нажатия", self.taps), ("Журналы", self.journals), ("Настройки", self.about)):
+        for title, step in (("Картинки", self.pictures), ("Экран «Домой»", self.pages), ("Новые данные", self.again), ("Последние десять минут", self.minutes), ("Нажатия", self.taps), ("Журналы", self.journals)):
             log(f"=== {title}")
             try:
                 step()

@@ -203,6 +203,13 @@ struct Shot {
 
     var money: Money? { day.money }
 
+    /// Тот же кадр, но с более поздней минуты.
+    func from(_ t: Date) -> Shot {
+        var frame = frame
+        frame.t = t
+        return Shot(frame: frame, day: day, colors: colors)
+    }
+
     /// Цвет места: свой днём и ночью.
     func tint(_ color: Int?, _ dark: Bool) -> Tint {
         guard let color, colors.indices.contains(color), let css = dark ? colors[color].last : colors[color].first, let hex = Int(css.dropFirst(), radix: 16)

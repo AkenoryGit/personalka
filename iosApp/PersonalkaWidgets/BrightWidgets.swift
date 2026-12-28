@@ -335,7 +335,7 @@ extension WidgetBoard {
         }
         guard let today = shot?.frame.today else { return words(Words.noData, 16, 32, 18, .heavy, ink, w - 28) }
         text(today.label, 16, 28, 13, .semi, ink)
-        text(today.big, 16, 55, 26, .heavy, ink, most: w - 28, least: 0.65, secret: true)
+        text(today.big, 16, 55, 26, .heavy, ink, most: w - 28, least: 0.55, secret: true)
         text(today.bottom, 16, 152 + more, 13, .bold, white())
     }
 

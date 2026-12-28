@@ -5,7 +5,7 @@ import WidgetKit
 // Подставка для проверки виджетов на симуляторе iPhone (шаг 5.58): вместо «Персоналки» — без Kotlin, собирается за
 // секунды вместе с кодом виджетов. Собирает её и командует ей `.github/scripts/widgets-iphone.py` через файлы в Documents:
 //   frames.json   — положить кадры в общую папку и попросить виджеты перерисоваться;
-//   states/*.json — нарисовать все виджеты по этим кадрам картинками в pictures/;
+//   states/*.json — нарисовать все виджеты по этим кадрам картинками в pictures/, обрезанные слова — в cut.txt;
 //   opened.txt    — сюда пишется адрес, с которым виджет открыл приложение.
 
 @main
@@ -59,7 +59,7 @@ enum Host {
     private static func draw(_ states: [URL]) -> Int {
         let out = folder.appendingPathComponent("pictures")
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
-        var count = 0
+        var count = 0, cut: [String] = []
         func save(_ view: some View, _ w: Double, _ h: Double, _ dark: Bool, _ name: String) {
             let renderer = ImageRenderer(content: view.frame(width: w, height: h).environment(\.colorScheme, dark ? .dark : .light).environment(\.locale, Locale(identifier: "ru_RU")))
             renderer.scale = 2
@@ -80,7 +80,9 @@ enum Host {
                     let wide = kind.unit.w > 200, large = kind == .large
                     let w = wide ? phone.wide : phone.small, h = large ? phone.high : phone.small
                     let name = "\(state)-\(kind.rawValue)-\(phone.name)"
-                    save(BoardView(kind: kind, entry: entry, part: .whole, dark: false), w, h, false, "\(name)-day")
+                    let day = BoardView(kind: kind, entry: entry, part: .whole, dark: false)
+                    cut += day.board(CGSize(width: w, height: h)).texts.filter { $0.text.hasSuffix("…") }.map { "\(name): \($0.text)" }
+                    save(day, w, h, false, "\(name)-day")
                     save(BoardView(kind: kind, entry: entry, part: .whole, dark: true), w, h, true, "\(name)-night")
                     guard ["day", "evening", "win"].contains(state) else { continue }
                     save(BoardView(kind: kind, entry: entry, part: .whole, dark: true, bare: true).background(Color.black), w, h, true, "\(name)-bare")
@@ -95,6 +97,7 @@ enum Host {
             }
             save(LockNowView(family: .accessoryInline, entry: entry).background(Color.gray), 260, 26, true, "\(state)-lock-393-line")
         }
+        write(cut.joined(separator: "\n"), "cut.txt")
         return count
     }
 }

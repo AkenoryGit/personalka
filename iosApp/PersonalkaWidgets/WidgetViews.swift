@@ -77,13 +77,13 @@ struct BoardView: View {
     var mono = false
 
     var body: some View {
-        GeometryReader { place in
-            let scale: Double = max(0.1, min(place.size.width / kind.unit.w, place.size.height / kind.unit.h))
-            content(board(place.size, scale), scale)
-        }
+        GeometryReader { place in content(board(place.size), scale(place.size)) }
     }
 
-    private func board(_ size: CGSize, _ scale: Double) -> WidgetBoard {
+    private func scale(_ size: CGSize) -> Double { max(0.1, min(size.width / kind.unit.w, size.height / kind.unit.h)) }
+
+    func board(_ size: CGSize) -> WidgetBoard {
+        let scale = scale(size)
         // Буквы меряем в настоящем размере: у мелких просвет между ними шире.
         let board = WidgetBoard(w: size.width / scale, h: size.height / scale, dark: dark, bare: bare, mono: mono, now: entry.date) { text, size, ink in
             NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: size * scale, weight: ink.weight)]).size().width / scale
@@ -294,6 +294,12 @@ struct LockNowView: View {
         return start...end
     }
 
+    /// Вот-вот начнётся: сколько до начала.
+    private var soon: ClosedRange<Date>? {
+        guard running == nil, let start = shown?.clock.until, entry.date < start else { return nil }
+        return entry.date...start
+    }
+
     /// Строка у даты: без имени — его увидят все рядом.
     private var line: some View {
         Text(verbatim: shown.map { $0.id == nil ? $0.label : join($0.type, $0.lockTime) } ?? "Персоналка")
@@ -301,41 +307,56 @@ struct LockNowView: View {
 
     private var rectangle: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let f = shown {
-                title(f).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
-                Text(verbatim: f.name ?? f.clock.sub ?? "—").font(.headline).lineLimit(1).minimumScaleFactor(0.8).privacySensitive(f.name != nil)
+            if let f = shown, let name = f.name {
+                title(f)
+                Text(verbatim: name).font(.headline).lineLimit(1).minimumScaleFactor(0.8).privacySensitive()
                 Text(verbatim: join(f.type, f.lockCount)).font(.caption).lineLimit(1).minimumScaleFactor(0.8)
+            } else if let f = shown {
+                Text(verbatim: f.label).font(.headline).lineLimit(1)
+                Text(verbatim: f.clock.sub ?? "").font(.caption).lineLimit(1).minimumScaleFactor(0.8)
             } else {
-                Text(verbatim: Words.noData).font(.caption)
+                Text(verbatim: Words.noData).font(.caption).lineLimit(1).minimumScaleFactor(0.8)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func title(_ f: Frame) -> Text {
-        guard let running else { return Text(verbatim: join(f.label, f.lockTime)) }
-        return Text(verbatim: "Сейчас · до конца ") + Text(timerInterval: running, countsDown: true).monospacedDigit()
+    @ViewBuilder
+    private func title(_ f: Frame) -> some View {
+        // Отсчёт iOS не ужимает, поэтому слова короткие.
+        if let time = running ?? soon {
+            (Text(verbatim: running == nil ? "До начала " : "До конца ") + Text(timerInterval: time, countsDown: true).monospacedDigit()).font(.caption.weight(.semibold)).lineLimit(1)
+        } else {
+            Text(verbatim: join(f.label, f.lockTime)).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+        }
     }
 
-    /// Кружок: у идущей — сколько осталось, у следующей — когда начало.
+    /// Кружок: у идущей — сколько осталось, у следующей — когда начало, а перед самым началом — сколько до него.
     private var circle: some View {
         ZStack {
             AccessoryWidgetBackground()
             if let running {
-                ProgressView(timerInterval: running, countsDown: true, label: { EmptyView() }, currentValueLabel: {
-                    Text(timerInterval: running, countsDown: true).monospacedDigit().font(.system(size: 11, weight: .semibold)).multilineTextAlignment(.center)
-                })
-                .progressViewStyle(.circular)
-            } else if let f = shown, let time = f.clock.big, let type = f.type {
+                ProgressView(timerInterval: running, countsDown: true, label: { EmptyView() }, currentValueLabel: { EmptyView() }).progressViewStyle(.circular)
+                left(running.upperBound)
+            } else if let f = shown, let type = f.type, soon != nil || f.clock.big != nil {
                 VStack(spacing: 0) {
                     Text(verbatim: type.components(separatedBy: " · ")[0]).font(.system(size: 10, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
-                    Text(verbatim: time).font(.system(size: 14, weight: .bold)).monospacedDigit()
+                    if let soon { left(soon.upperBound) } else { Text(verbatim: f.clock.big ?? "").font(.system(size: 14, weight: .bold)).monospacedDigit() }
                 }
                 .padding(.horizontal, 4)
             } else {
                 Image(systemName: "moon.zzz")
             }
         }
+    }
+
+    /// Отсчёт внутри кружка. Место — ровно по цифрам, как у виджетов экрана «Домой».
+    private func left(_ until: Date) -> some View {
+        let digits = WidgetBoard.digits(until, from: entry.date)
+        let size = digits.count > 5 ? 10.5 : 14
+        let wide = NSAttributedString(string: digits, attributes: [.font: UIFont.monospacedDigitSystemFont(ofSize: size, weight: .bold)]).size().width
+        return Text(timerInterval: min(entry.date, until)...until, countsDown: true)
+            .monospacedDigit().font(.system(size: size, weight: .bold)).lineLimit(1).multilineTextAlignment(.center).frame(width: wide + 1)
     }
 
     private func join(_ parts: String?...) -> String { parts.compactMap { $0 }.joined(separator: " · ") }
