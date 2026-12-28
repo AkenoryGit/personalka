@@ -27,6 +27,7 @@ class WidgetTest {
         daySum = "+1${n}840$n₽", done = 304, planPercent = "30$n% плана", curve = listOf(0, 20, 45, 45, 120, 180, 230, 264),
         ahead = listOf(264, 500, 1000), planLevel = 868, heat = listOf(1, 2, 0, 4, 3, 2, 1), tier = 1, ptCount = 37, tierNext = 101,
         tierToNext = 64, hasTiers = true, paydayDate = LocalDate(2026, 11, 10), paydayAmount = "≈${n}103${n}980$n₽",
+        laterDate = LocalDate(2026, 11, 25), laterAmount = "≈${n}13${n}547$n₽",
     )
 
     private fun day(vararg slots: WidgetSlot) = WidgetDay(sunday, slots.toList(), money, todo = 3)
@@ -152,8 +153,33 @@ class WidgetTest {
         assertNull(v.money?.todayGain)
         assertEquals(WidgetToday("Сегодня", "1${n}тренировка", null), v.today)
         assertNull(v.todo)
-        val december = WidgetDay(LocalDate(2026, 11, 30), emptyList(), money)
-        assertNull(WidgetRules.view(december, LocalDateTime(2026, 12, 1, 8, 0)).money)
+        assertNull(v.noMoney)
+        val december = WidgetRules.view(WidgetDay(LocalDate(2026, 11, 30), emptyList(), money), LocalDateTime(2026, 12, 1, 8, 0))
+        assertNull(december.money)
+        assertEquals("Откройте Персоналку", december.noMoney)
+        assertEquals("Зарплата ещё не настроена", WidgetRules.view(day().copy(money = null), at(12)).noMoney)
+    }
+
+    @Test
+    fun dayAfterPaydayCountsToNextOne() {
+        val payday = WidgetDay(LocalDate(2026, 11, 10), emptyList(), money)
+        assertEquals(LocalDate(2026, 11, 10), WidgetRules.view(payday, LocalDateTime(2026, 11, 10, 20, 0)).money?.paydayDate)
+        val next = WidgetRules.view(payday, LocalDateTime(2026, 11, 11, 7, 0)).money!!
+        assertEquals("14" to "дней", WidgetRules.paydayDays(next.paydayDate!!, LocalDate(2026, 11, 11)))
+        assertEquals("25.11 · ≈${n}13${n}547$n₽", WidgetRules.paydayLine(next))
+        // Дальше выплат не видно — виджет не говорит «сегодня!» второй день подряд.
+        val last = payday.copy(money = money.copy(laterDate = null, laterAmount = null))
+        assertNull(WidgetRules.view(last, LocalDateTime(2026, 11, 11, 7, 0)).money?.paydayDate)
+    }
+
+    @Test
+    fun lockScreenHasTimeAndCountButNoNames() {
+        val d = day(slot("a", sunday, 11), slot("b", sunday, 12, name = "Морозов Д."), slot("t", monday, 7), slot("t2", monday, 8))
+        fun lock(h: Int, m: Int = 0) = WidgetRules.view(d, at(h, m)).let { WidgetRules.lockTime(it) to WidgetRules.lockCount(it) }
+        assertEquals("в${n}11:00" to "сегодня 2", lock(9))
+        assertEquals("до${n}11:50" to "сегодня 2", lock(11, 24))
+        assertEquals("пн${n}09.11${n}07:00" to "завтра 2", lock(13))
+        assertEquals(null to null, WidgetRules.view(day(), at(12)).let { WidgetRules.lockTime(it) to WidgetRules.lockCount(it) })
     }
 
     @Test
@@ -166,8 +192,11 @@ class WidgetTest {
         assertEquals(at(11, 50), WidgetRules.nextUpdate(d, at(11, 45)))
         assertEquals(at(12), WidgetRules.nextUpdate(d, at(11, 50)))
         assertEquals(at(12, 45), WidgetRules.nextUpdate(d, at(12, 30)))
-        // После последней — вечер Тюли, потом полночь, утром — пять часов.
-        assertEquals(at(21), WidgetRules.nextUpdate(d, at(14)))
+        // После последней и в выходной — раз в час: идёт солнце «Дня»; закат, вечер Тюли, полночь, утром — пять часов.
+        assertEquals(at(15), WidgetRules.nextUpdate(d, at(14)))
+        assertEquals(at(8), WidgetRules.nextUpdate(day(), at(7, 10)))
+        assertEquals(at(20, 30), WidgetRules.nextUpdate(d, at(20)))
+        assertEquals(at(21), WidgetRules.nextUpdate(d, at(20, 30)))
         assertEquals(at(0, date = monday), WidgetRules.nextUpdate(d, at(21)))
         assertEquals(at(5), WidgetRules.nextUpdate(d, at(0)))
     }
@@ -201,6 +230,7 @@ class WidgetTest {
         val p = WidgetRules.payday(payouts, sunday)!!
         assertEquals(LocalDate(2026, 11, 10), p.date)
         assertEquals(10_398_300, p.amount)
+        assertEquals(LocalDate(2026, 11, 25), WidgetRules.payday(payouts, LocalDate(2026, 11, 11))?.date)
         assertEquals("2" to "дня", WidgetRules.paydayDays(p.date, sunday))
         assertEquals("" to "сегодня!", WidgetRules.paydayDays(p.date, p.date))
         assertEquals("10.11 · ≈${n}103${n}980$n₽", WidgetRules.paydayLine(money))
@@ -296,8 +326,11 @@ class WidgetTest {
         assertTrue(at(12, 45) in t && at(13) in t && at(21) in t && at(0, date = monday) in t)
         assertTrue(LocalDateTime(2026, 11, 11, 0, 0) == t.last())
         assertEquals(t.sorted().distinct(), t)
-        // Плотные дни — не больше кадров, чем читает виджет.
+        // Плотные дни помещаются все три; дальше сегодняшнего идущая сдвигается реже.
         val busy = WidgetDay(sunday, listOf(sunday, monday, LocalDate(2026, 11, 10)).flatMap { date -> (7..20).map { slot("$date$it", date, it) } }, money)
-        assertEquals(WidgetRules.TIMELINE_MAX, WidgetRules.timeline(busy, ClubTime.plusMinutes(at(0), 1)).size)
+        val all = WidgetRules.timeline(busy, ClubTime.plusMinutes(at(0), 1))
+        assertEquals(LocalDateTime(2026, 11, 11, 0, 0), all.last())
+        assertTrue(all.size < WidgetRules.TIMELINE_MAX, "Кадров: ${all.size}")
+        assertEquals(listOf(0, 15, 30, 45, 50), all.filter { it.date == monday && it.hour == 9 }.map { it.minute })
     }
 }

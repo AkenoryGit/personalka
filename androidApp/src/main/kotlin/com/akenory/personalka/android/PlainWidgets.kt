@@ -69,7 +69,7 @@ object PlainWidgets {
         val m = view?.money
         if (m == null) {
             lull(0f, 58f, w - 22, h - 58, 3.6f)
-            words(if (view == null) WidgetRules.NO_DATA else WidgetRules.SALARY_NOT_SET, 20f, 44f, 22f, Ink.HEAVY, paper.text, w - 60)
+            words(view?.noMoney ?: WidgetRules.NO_DATA, 20f, 44f, 22f, Ink.HEAVY, paper.text, w - 60)
             return
         }
         val more = h - 160
@@ -176,7 +176,7 @@ object PlainWidgets {
         }
         val down = spare * .3f
         if (m == null) {
-            words(if (view == null) WidgetRules.NO_DATA else WidgetRules.SALARY_NOT_SET, 15f, 28 + down, 15.5f, Ink.HEAVY, paper.text, w - 28)
+            words(view?.noMoney ?: WidgetRules.NO_DATA, 15f, 28 + down, 15.5f, Ink.HEAVY, paper.text, w - 28)
             return
         }
         val percent = text(m.percent, w - 15, 26 + down, 13f, Ink.BOLD, paper.text, Side.END)
@@ -243,7 +243,7 @@ object PlainWidgets {
         val wide = w - 340
         when {
             view == null -> words(WidgetRules.NO_DATA, 20f, 60f, 26f, Ink.HEAVY, paper.text, w - 40)
-            m == null -> words(WidgetRules.SALARY_NOT_SET, 20f, 48f, 23f, Ink.HEAVY, paper.text, w - 60)
+            m == null -> words(view.noMoney.orEmpty(), 20f, 48f, 23f, Ink.HEAVY, paper.text, w - 60)
             else -> {
                 val x0 = 190 + wide * .35f
                 val planY = chart(m, x0, 20f, w - 20 - x0, 66f, 3.2f, planFrom = x0 + 36, step = 3)

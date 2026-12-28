@@ -82,7 +82,7 @@ object BrightWidgets {
         if (part != null) pill(WidgetRules.PLAN, 20f, top - 11, 12f, rgb(0x0A3C8F), rgb(0xFFD54A), 9f, Ink.BOLD)
         val room = w - 152 * (1 + more / 160 * .3f)
         if (m == null) {
-            words(if (view == null) WidgetRules.NO_DATA else WidgetRules.SALARY_NOT_SET, 20f, 108 + more, 21f, Ink.HEAVY, white(), room)
+            words(view?.noMoney ?: WidgetRules.NO_DATA, 20f, 108 + more, 21f, Ink.HEAVY, white(), room)
             return
         }
         text(m.monthName, 20f, 78 + more, 14f, Ink.MEDIUM, white(.95f))
@@ -302,7 +302,7 @@ object BrightWidgets {
         }
         when {
             view == null -> words(WidgetRules.NO_DATA, 16f, 34f, 19f, Ink.HEAVY, white(), w - 28)
-            m == null -> words(WidgetRules.SALARY_NOT_SET, 16f, 32f, 17f, Ink.HEAVY, white(), w - 28)
+            m == null -> words(view.noMoney.orEmpty(), 16f, 32f, 17f, Ink.HEAVY, white(), w - 28)
             bonus == null -> text(WidgetRules.NO_TIERS, 16f, 34f, 20f, Ink.HEAVY, white(), max = w - 28)
             else -> {
                 // На последней ступени справа от слов — звезда.
@@ -413,7 +413,7 @@ object BrightWidgets {
         val down = more * .35f
         when {
             view == null -> words(WidgetRules.NO_DATA, 16f, 34f, 19f, Ink.HEAVY, white(), w - 28)
-            m == null -> words(WidgetRules.SALARY_NOT_SET, 16f, 32f, 17f, Ink.HEAVY, white(), w - 28)
+            m == null -> words(view.noMoney.orEmpty(), 16f, 32f, 17f, Ink.HEAVY, white(), w - 28)
             date == null -> words(WidgetRules.NO_PAYDAY, 16f, 32f, 17f, Ink.HEAVY, white(), w - 28)
             open -> {
                 text(WidgetRules.PAYDAY_TODAY, 16f, 28f, 13f, Ink.SEMI, white())
