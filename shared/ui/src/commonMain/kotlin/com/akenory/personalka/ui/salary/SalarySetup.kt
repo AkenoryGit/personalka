@@ -1,5 +1,6 @@
 package com.akenory.personalka.ui.salary
 
+import com.akenory.personalka.ui.components.OptionRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -198,7 +199,8 @@ private fun SalarySetupWizard(
     val advanceDayValue = SalarySetupRules.day(advanceDay)
     val advanceValue = RateRules.money(advance)
     val advanceProblem = RateRules.moneyProblem(advance)
-    val tierProblem = if (tiersOn) RateRules.tierRowsProblem(thresholds, tierBonuses) else null
+    val tierRows = RateRules.filledRows(thresholds, tierBonuses)
+    val tierProblem = if (tiersOn) RateRules.tierRowsProblem(thresholds.take(tierRows), tierBonuses.take(tierRows)) else null
 
     // Введённые ставки: тип → место → суммы; пустые места не пишутся. Со ступенями надбавка — «как в ступенях»,
     // а у уже внесённой ставки — её собственная; без ступеней — только ставка.
@@ -229,11 +231,11 @@ private fun SalarySetupWizard(
                                 Triple(SOURCE_OWN, SalarySetupFormat.OWN, SalarySetupFormat.OWN_NOTE),
                             ).forEachIndexed { i, (key, title, note) ->
                                 if (i > 0) RowDivider()
-                                CheckRow(
+                                OptionRow(
                                     title = title,
                                     subtitle = note,
-                                    checked = source == key,
-                                    onToggle = { source = key },
+                                    selected = source == key,
+                                    onSelect = { source = key },
                                     modifier = Modifier.padding(horizontal = Dimens.space4).testTag(sourceTag(key)),
                                 )
                             }
@@ -255,11 +257,11 @@ private fun SalarySetupWizard(
                         ListCard {
                             schemes.forEachIndexed { i, k ->
                                 if (i > 0) RowDivider()
-                                CheckRow(
+                                OptionRow(
                                     title = SalarySetupFormat.scheme(k),
                                     subtitle = SalarySetupFormat.schemeNote(k),
-                                    checked = pickedScheme == k,
-                                    onToggle = { scheme = k.name },
+                                    selected = pickedScheme == k,
+                                    onSelect = { scheme = k.name },
                                     modifier = Modifier.padding(horizontal = Dimens.space4).testTag(schemeTag(k)),
                                 )
                             }
@@ -296,11 +298,11 @@ private fun SalarySetupWizard(
                     }
                     3 -> {
                         StepTitle(number(3), pages.size, SalarySetupFormat.TIERS_TITLE, SalarySetupFormat.TIERS_TEXT)
-                        SwitchRow(RateFormat.TIERS_ON, tiersOn, { tiersOn = it }, Modifier.testTag(SETUP_TIERS_ON_TAG), subtitle = if (tiersOn) null else RateFormat.TIERS_ON_NOTE)
+                        SwitchRow(RateFormat.BONUS_ON, tiersOn, { tiersOn = it }, Modifier.testTag(SETUP_TIERS_ON_TAG), subtitle = if (tiersOn) RateFormat.BONUS_ON_NOTE else RateFormat.BONUS_OFF_NOTE)
                         if (tiersOn) {
                             TierRows(
                                 thresholds, { thresholds = it }, tierBonuses, { tierBonuses = it }, ::setupTierFromTag, ::setupTierBonusTag,
-                                tierProblem.takeIf { thresholds.all { it.isNotBlank() } },
+                                tierProblem.takeIf { thresholds.take(tierRows).all { it.isNotBlank() } },
                             )
                         }
                         SectionLabel(RateFormat.AS_PT)
@@ -375,7 +377,7 @@ private fun SalarySetupWizard(
                                 advanceDay = advanceDayValue,
                                 salaryDay = salaryDayValue ?: return@BottomAction,
                                 rates = entered,
-                                tiers = wizardTiers(tiersOn, thresholds, tierBonuses, asPt.toSet(), initialTiers),
+                                tiers = wizardTiers(tiersOn, thresholds.take(tierRows), tierBonuses.take(tierRows), asPt.toSet(), initialTiers),
                             )
                             scope.launch { settings.salary.finish(draft, today) }
                             messages.show(SalarySetupFormat.SAVED)

@@ -30,7 +30,7 @@ object GroupRules {
             name.isEmpty() -> put(GroupField.NAME, "Введите название")
             otherNames.any { ClientRules.key(it) == ClientRules.key(name) } -> put(GroupField.NAME, "Такая группа уже есть")
         }
-        if (draft.typeId == null) put(GroupField.TYPE, "Выберите тип")
+        if (draft.typeId == null) put(GroupField.TYPE, "Выберите вид")
         if (draft.locationId == null) put(GroupField.PLACE, "Выберите место")
     }
 

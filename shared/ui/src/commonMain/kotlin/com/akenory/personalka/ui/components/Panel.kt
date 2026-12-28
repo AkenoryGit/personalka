@@ -20,6 +20,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
@@ -30,6 +32,7 @@ import com.akenory.personalka.ui.theme.Dimens
 import com.akenory.personalka.ui.theme.PersonalkaTheme
 
 const val PANEL_TAG = "panel"
+private const val PANEL_FROM = 0.96f
 
 /**
  * Окно поверх экрана (дизайн-система, Dialog): затемнение и карточка по центру, скругление 20, своя одна
@@ -41,10 +44,11 @@ const val PANEL_TAG = "panel"
 @Composable
 fun Panel(title: String, onDismiss: () -> Unit, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val colors = PersonalkaTheme.colors
+    val appear = rememberAppear()
     Box(
         modifier
             .fillMaxSize()
-            .background(colors.scrim)
+            .drawBehind { drawRect(colors.scrim, alpha = appear()) }
             .pointerInput(onDismiss) { detectTapGestures { onDismiss() } },
         contentAlignment = Alignment.Center,
     ) {
@@ -53,6 +57,12 @@ fun Panel(title: String, onDismiss: () -> Unit, modifier: Modifier = Modifier, c
                 .padding(Dimens.space6)
                 .widthIn(max = 420.dp)
                 .fillMaxWidth()
+                .graphicsLayer {
+                    val p = appear()
+                    alpha = p
+                    scaleX = PANEL_FROM + (1f - PANEL_FROM) * p
+                    scaleY = scaleX
+                }
                 .clip(MaterialTheme.shapes.extraLarge)
                 .background(colors.surface)
                 // Нажатие внутри карточки окно не закрывает.

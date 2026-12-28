@@ -29,7 +29,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.akenory.personalka.data.account.AccountRepository
 import com.akenory.personalka.data.backup.BackupRead
 import com.akenory.personalka.data.backup.BackupRepository
-import com.akenory.personalka.data.backup.BackupState
 import com.akenory.personalka.domain.backup.BackupFrequency
 import com.akenory.personalka.domain.backup.BackupRules
 import com.akenory.personalka.domain.backup.Xlsx
@@ -135,6 +134,7 @@ internal fun DataSettingsScreen(
     now: LocalDateTime? = null,
     sync: SyncTools? = null,
     onAccount: () -> Unit = {},
+    onExports: () -> Unit = {},
 ) {
     val backup = tools.repository
     val files = tools.files
@@ -316,6 +316,13 @@ internal fun DataSettingsScreen(
                 }
                 }
 
+                // «Выгрузки» — строкой под копией (шаг 5.51): отдельного пункта «Ещё» у них больше нет.
+                if (part == DataPart.BACKUP) {
+                    ListCard(Modifier.padding(top = Dimens.space4)) {
+                        NavRow(MoreFormat.EXPORTS, onExports, Modifier.testTag(EXPORTS_ROW_TAG), MoreFormat.EXPORTS_NOTE)
+                    }
+                }
+
                 if (part == DataPart.EXPORTS) {
                     OutlineButton(
                         BackupFormat.CALENDAR,
@@ -448,15 +455,6 @@ private fun RestorePanel(copy: BackupRead.Ready, onConfirm: () -> Unit, onDismis
     }
 }
 
-@Composable
-private fun Hint(text: String) {
-    Text(
-        text,
-        modifier = Modifier.padding(top = Dimens.space2),
-        style = MaterialTheme.typography.bodySmall,
-        color = PersonalkaTheme.colors.textMuted,
-    )
-}
 
 /** Строка раздела в «Настройках». */
 

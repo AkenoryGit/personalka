@@ -1,5 +1,8 @@
 package com.akenory.personalka.ui.home
 
+import com.akenory.personalka.ui.theme.Motion
+import com.akenory.personalka.ui.components.rollingAmount
+import com.akenory.personalka.ui.components.motionSpec
 import com.akenory.personalka.ui.theme.PlaceGradient
 import com.akenory.personalka.ui.theme.insetLevel
 import com.akenory.personalka.ui.theme.AuroraColors
@@ -19,6 +22,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -173,6 +177,9 @@ internal const val MONEY_TIER_TAG = "home-money-tier"
 internal const val MONEY_DUTY_TAG = "home-money-duty"
 internal fun todoTag(kind: TodoKind) = "home-todo-${kind.name.lowercase()}"
 internal fun dayRowTag(id: String) = "home-day-$id"
+
+/** С этой ширины «Главная» на разложенном — в две колонки: день и блоки. */
+private val TWO_COLUMNS_FROM = 560.dp
 
 /** Место под «+» внизу ленты: последний пункт не уходит под кнопку. */
 private val FAB_SPACE = 88.dp
@@ -473,7 +480,9 @@ fun HomeScreen(
         onCopy = { id -> scope.launch { if (calendar.copy(id)) messages.show(COPIED) } },
         onDiary = onDiary,
     ) {
-      Box(Modifier.fillMaxSize()) {
+      BoxWithConstraints(Modifier.fillMaxSize()) {
+        // Шаг 5.51: рядом с открытой карточкой на Fold двум колонкам тесно — остаётся одна, со списком дня.
+        val roomy = maxWidth >= TWO_COLUMNS_FROM
         if (wide) {
             Row(Modifier.fillMaxSize()) {
                 Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(dayScroll)) {
@@ -490,7 +499,7 @@ fun HomeScreen(
                     )
                     Spacer(Modifier.height(FAB_SPACE))
                 }
-                Column(
+                if (roomy) Column(
                     Modifier.weight(1f).fillMaxHeight().verticalScroll(scroll).padding(Dimens.space4),
                     verticalArrangement = Arrangement.spacedBy(Dimens.space3),
                 ) {
@@ -934,7 +943,7 @@ private fun MoneyBlock(money: HomeMoney, today: LocalDate, onSalary: () -> Unit)
                 Column(Modifier.testTag(MONEY_MONTH_TAG)) {
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(
-                            MoneyFormat.rub(view.pay.earned),
+                            MoneyFormat.rub(rollingAmount(view.pay.earned)),
                             Modifier.weight(1f),
                             style = MaterialTheme.typography.displayMedium,
                             color = tone.strong,
@@ -1145,10 +1154,13 @@ private fun ChargedBar(done: Float, forecast: Float, tier: Int, onTone: Boolean 
         tier > 1 -> colors.done
         else -> colors.primary
     }
+    // Шаг 5.51: отметили тренировку — полоса подъезжает вместе с суммой.
+    val doneNow by animateFloatAsState(done, motionSpec(Motion.MEDIUM))
+    val forecastNow by animateFloatAsState(forecast, motionSpec(Motion.MEDIUM))
     Box(Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp)).background(track)) {
-        if (forecast > 0f) Box(Modifier.fillMaxWidth(forecast).fillMaxHeight().background(ahead))
+        if (forecast > 0f) Box(Modifier.fillMaxWidth(forecastNow).fillMaxHeight().background(ahead))
         if (done > 0f) {
-            Box(Modifier.fillMaxWidth(done).fillMaxHeight().background(filled)) {
+            Box(Modifier.fillMaxWidth(doneNow).fillMaxHeight().background(filled)) {
                 if (tier >= 3) Sparks()
             }
         }

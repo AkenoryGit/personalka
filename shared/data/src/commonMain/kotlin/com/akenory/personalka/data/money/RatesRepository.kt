@@ -12,7 +12,10 @@ import com.akenory.personalka.domain.money.PayChanges
 import com.akenory.personalka.domain.money.PayRate
 import com.akenory.personalka.domain.money.RateAmounts
 import com.akenory.personalka.domain.money.RateChange
+import com.akenory.personalka.domain.money.RateEdit
 import com.akenory.personalka.domain.money.RateRules
+import com.akenory.personalka.domain.money.RateTable
+import com.akenory.personalka.domain.money.RateTableType
 import com.akenory.personalka.domain.money.SavedRate
 import com.akenory.personalka.domain.money.TierDraft
 import com.akenory.personalka.domain.money.TierRules
@@ -89,6 +92,22 @@ class RatesRepository(private val db: PersonalkaDatabase, private val clock: () 
             }
         }
         return changes.size
+    }
+
+    /** Правки таблицы ставок (шаг 5.51): каждая — в свою версию, по порядку дат. Возвращает число записанных изменений. */
+    suspend fun saveEdits(edits: List<RateEdit>): Int = edits
+        .groupBy { it.typeId to it.from }.entries.sortedBy { it.key.second }
+        .sumOf { (key, list) -> saveRates(key.first, key.second, list.associate { it.placeId to it.amounts }) }
+
+    /** «Получают бонус» с [from] (шаг 5.51): отметка вида и надбавка его ставок. Месяцы до [from] не меняются. */
+    suspend fun saveBonus(typeId: String, from: LocalDate, gets: Boolean) {
+        val type = reference.trainingType(typeId) ?: return
+        val saved = reference.rateVersions(typeId).map { it.saved() }
+        val table = RateTableType(type.id, type.name, type.kind, type.payUnit, type.tierDependent)
+        saveEdits(RateTable.bonusEdits(saved, table, from, gets))
+        // Отметка вида общая на все даты: включается вместе с бонусом, выключается, только пока ставок нет.
+        val flag = gets || (type.tierDependent && saved.isNotEmpty())
+        if (flag != type.tierDependent) reference.upsertTrainingType(type.copy(sync = type.sync.touched(clock()), tierDependent = flag))
     }
 
     /**

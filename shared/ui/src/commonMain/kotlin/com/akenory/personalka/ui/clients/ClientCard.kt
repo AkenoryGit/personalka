@@ -597,10 +597,10 @@ private fun ReliabilityRow(clientId: String, r: Reliability) {
 private fun StatsRow(stats: ClientStats) {
     val colors = PersonalkaTheme.colors
     TileRow(Modifier.padding(start = Dimens.space4, end = Dimens.space4, top = Dimens.space3)) {
-        Tile(RuText.digits(stats.done.toLong()), "проведено", tone = if (stats.done > 0) colors.doneTone() else colors.neutralTone())
-        Tile(RuText.digits(stats.cancelled.toLong()), "отменено")
-        Tile(RuText.digits(stats.charged.toLong()), "со списанием", tone = if (stats.charged > 0) colors.chargedTone() else colors.neutralTone())
-        Tile(ClientFormat.tenths(stats.perMonthTenths), "в месяц")
+        Tile(RuText.digits(stats.done.toLong()), "проведено", tone = if (stats.done > 0) colors.doneTone() else colors.neutralTone(), narrow = true)
+        Tile(RuText.digits(stats.cancelled.toLong()), "отменено", narrow = true)
+        Tile(RuText.digits(stats.charged.toLong()), "со списанием", tone = if (stats.charged > 0) colors.chargedTone() else colors.neutralTone(), narrow = true)
+        Tile(ClientFormat.tenths(stats.perMonthTenths), "в месяц", narrow = true)
     }
 }
 

@@ -65,7 +65,7 @@ class FirstRunUiTest {
         onNodeWithText("Далее").assertIsEnabled().performClick()
 
         // Шаг 2 (5.3а): набор только предложен — ничего не отмечено, тренер отмечает своё.
-        onNodeWithText("Места и типы").assertIsDisplayed()
+        onNodeWithText("Места и виды").assertIsDisplayed()
         onNodeWithText("Зал").assertIsOff()
         onNodeWithText("ББ").assertIsOff().performClick()
         onNodeWithText("ДБ").performClick()
@@ -100,7 +100,7 @@ class FirstRunUiTest {
             assertNull(coach.middleName)
             assertEquals(listOf("ББ", "ДБ"), settings.places.first().map { it.shortName })
             val types = settings.types.first()
-            assertTrue(types.none { it.name == "Кинезио" }, "Неотмеченный тип не создан")
+            assertTrue(types.none { it.name == "Кинезио" }, "Неотмеченный вид не создан")
             val aqua = types.single { it.name == "Аквааэробика" }
             assertEquals(TrainingKind.GROUP, aqua.kind)
             assertEquals(PayUnit.PER_CLIENT, aqua.payUnit)
@@ -120,7 +120,7 @@ class FirstRunUiTest {
 
         // Сначала ничего не отмечено (5.3а).
         onNodeWithText("Готово").assertIsNotEnabled()
-        onNodeWithText("Отметьте хотя бы одно место и один тип.").assertIsDisplayed()
+        onNodeWithText("Отметьте хотя бы одно место и один вид.").assertIsDisplayed()
 
         onNodeWithText("ДБ").performClick()
         onNodeWithText("Готово").assertIsNotEnabled()
@@ -146,9 +146,9 @@ class FirstRunUiTest {
 
         // Повтор названия запрещён; о том же оттенке — только подсказка.
         onNodeWithTag(TYPE_NAME_TAG).performTextInput("Группа")
-        onNodeWithText("Такой тип уже есть").assertIsDisplayed()
+        onNodeWithText("Такой вид уже есть").assertIsDisplayed()
         onNodeWithTag(shadeTag(4)).performScrollTo().performClick()
-        onNodeWithText("Такой же оттенок у типа «Группа»").performScrollTo().assertIsDisplayed()
+        onNodeWithText("Такой же оттенок у вида «Группа»").performScrollTo().assertIsDisplayed()
 
         // Разложили Fold: набранное не пропало.
         width = unfolded

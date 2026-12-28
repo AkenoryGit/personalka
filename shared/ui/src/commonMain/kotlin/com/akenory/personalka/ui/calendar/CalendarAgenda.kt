@@ -1,5 +1,6 @@
 package com.akenory.personalka.ui.calendar
 
+import com.akenory.personalka.ui.components.forFont
 import androidx.compose.ui.graphics.Brush
 import com.akenory.personalka.ui.theme.PlaceGradient
 import androidx.compose.foundation.background
@@ -263,7 +264,7 @@ internal fun EntryRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Dimens.space3),
     ) {
-        Text(time, Modifier.width(TIME_WIDTH), style = MaterialTheme.typography.bodyLarge.tabular(), color = main, textDecoration = decoration)
+        Text(time, Modifier.width(TIME_WIDTH.forFont()), style = MaterialTheme.typography.bodyLarge.tabular(), color = main, textDecoration = decoration)
         Box(Modifier.width(STRIPE_WIDTH).height(STRIPE_HEIGHT).clip(RoundedCornerShape(2.dp)).background(stripe))
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.labelLarge, color = main, textDecoration = decoration, maxLines = 1, overflow = TextOverflow.Ellipsis)

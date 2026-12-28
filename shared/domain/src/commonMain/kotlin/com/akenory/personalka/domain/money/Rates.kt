@@ -211,6 +211,14 @@ object RateRules {
         return "Ступень ${wrong + 2} начинается позже ступени ${wrong + 1}"
     }
 
+    /**
+     * Сколько строк ступеней считать: совсем пустые в конце не в счёт (шаг 5.51) — у кого бонус с одного порога, тому
+     * не надо убирать вторую, пустую строку. Первая строка есть всегда.
+     */
+    fun filledRows(thresholds: List<String>, bonuses: List<String>): Int =
+        maxOf(1, thresholds.indices.indexOfLast { thresholds[it].isNotBlank() || !bonuses.getOrNull(it).isNullOrBlank() } + 1)
+            .coerceAtMost(thresholds.size)
+
     /** Ошибка строк ступеней «порог — надбавка»: сначала пороги ([tierProblem]), потом суммы надбавки. */
     fun tierRowsProblem(thresholds: List<String>, bonuses: List<String>): String? =
         tierProblem(thresholds.map(::threshold)) ?: bonuses.take(thresholds.size).firstNotNullOfOrNull(::moneyProblem)

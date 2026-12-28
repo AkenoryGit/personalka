@@ -1,5 +1,6 @@
 package com.akenory.personalka.ui.settings
 
+import com.akenory.personalka.ui.components.OptionRow
 import com.akenory.personalka.domain.money.SalarySetupRules
 import com.akenory.personalka.domain.account.Feature
 import androidx.compose.foundation.layout.Box
@@ -42,7 +43,6 @@ import com.akenory.personalka.domain.model.PaySchemeKind
 import com.akenory.personalka.domain.money.CoCoachingRules
 import com.akenory.personalka.ui.clients.PersonRow
 import com.akenory.personalka.ui.components.BottomAction
-import com.akenory.personalka.ui.components.CheckRow
 import com.akenory.personalka.ui.components.EmptyState
 import com.akenory.personalka.ui.components.Field
 import com.akenory.personalka.ui.components.ListCard
@@ -174,7 +174,7 @@ internal fun ColleagueEditor(settings: SettingsRepository, id: String?, open: Se
                     ListCard {
                         CoCoachingRules.SCHEMES.forEachIndexed { i, k ->
                             if (i > 0) RowDivider()
-                            CheckRow(
+                            OptionRow(
                                 SalarySetupFormat.scheme(k),
                                 kind == k,
                                 { kindName = k.name },

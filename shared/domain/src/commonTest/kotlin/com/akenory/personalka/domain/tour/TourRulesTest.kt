@@ -64,7 +64,7 @@ class TourRulesTest {
         val nb = RuText.NBSP
         assertEquals(
             "Если клиент отменил, нажмите «Отменить». Предупредил за 1${nb}час или раньше — без списания, позже — " +
-                "со списанием. Это время вы задаёте сами в «Ещё → Календарь».",
+                "со списанием. Это время вы задаёте сами в «Ещё → Отмены».",
             TourFormat.cardCancel(60),
         )
         assertTrue(TourFormat.cardCancel(90).contains("1${nb}час 30${nb}минут"))

@@ -75,7 +75,7 @@ class PayChangesTest {
     fun strings() {
         assertEquals(s("С_01.02.2027 · впереди"), RateFormat.changeRow(d(2, 1), d(12, 9, 2026)))
         assertEquals(s("С_01.02.2027"), RateFormat.changeRow(d(2, 1), d(2, 1)))
-        assertEquals("Ступени · ПТ · Сплит", RateFormat.changeParts(true, listOf("ПТ", "Сплит")))
+        assertEquals("Бонус · ПТ · Сплит", RateFormat.changeParts(true, listOf("ПТ", "Сплит")))
         assertEquals("Пока ничего не меняется", RateFormat.changeParts(false, emptyList()))
         assertEquals(s("Условия с_01.02.2027"), RateFormat.changeTitle(d(2, 1)))
         assertEquals(s("Уже действует: пересчитаются месяцы с февраля_2027"), RateFormat.started(d(2, 10)))

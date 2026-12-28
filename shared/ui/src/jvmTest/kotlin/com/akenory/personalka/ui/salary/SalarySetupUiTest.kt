@@ -39,6 +39,8 @@ import com.akenory.personalka.ui.settings.DUTY_ROUND_UP_TAG
 import com.akenory.personalka.ui.settings.FORECAST_ROW_TAG
 import com.akenory.personalka.ui.settings.forecastTypeTag
 import com.akenory.personalka.ui.settings.PROFILE_ROW_TAG
+import com.akenory.personalka.ui.settings.PAY_EXTRA_ROW_TAG
+import com.akenory.personalka.ui.settings.RATES_ROW_TAG
 import com.akenory.personalka.ui.settings.SCHEME_ROW_TAG
 import com.akenory.personalka.ui.settings.profileSchemeTag
 import com.akenory.personalka.ui.settings.PROFILE_ADVANCE_TAG
@@ -217,25 +219,32 @@ class SalarySetupUiTest {
     fun profileHidesSchemeWithoutChoice() = runComposeUiTest {
         start()
         onNodeWithTag(navTag(Section.MORE)).performClick()
-        awaitNode(hasTestTag(PROFILE_ROW_TAG))
-        onNodeWithTag(PROFILE_ROW_TAG).performClick()
+        awaitNode(hasTestTag(RATES_ROW_TAG))
+        onNodeWithTag(RATES_ROW_TAG).performClick()
         // Категории нет (5.3а) — есть день зарплаты.
         awaitNode(hasTestTag(PAY_DAY_ROW_TAG))
         onNodeWithTag(PAY_DAY_ROW_TAG).assertTextContains(SalarySetupFormat.PAY_DAY_NOT_SET, substring = true)
         // Выбирать не из чего — строки схемы нет.
         onNodeWithTag(SCHEME_ROW_TAG).assertDoesNotExist()
 
+        // «Совместное ведение» осталось в «Профиле».
+        onNodeWithTag(navTag(Section.MORE)).performClick()
+        awaitNode(hasTestTag(PROFILE_ROW_TAG))
+        onNodeWithTag(PROFILE_ROW_TAG).performScrollTo().performClick()
+        awaitNode(hasTestTag(CO_COACHING_TAG))
         onNodeWithTag(CO_COACHING_TAG).performScrollTo().performClick()
         waitUntil(timeoutMillis = 5_000) { runBlocking { settings.salary.coCoaching.first() } }
     }
 
     @Test
     fun profileDutySwitches() = runComposeUiTest {
-        // Шаг 5.44: есть тип «Дежурство» — в «Профиле → Зарплата» два выключателя, оба выключены и пишутся сразу.
+        // Шаг 5.44: есть тип «Дежурство» — в «Оплата → Дополнительно» два выключателя, оба выключены и пишутся сразу.
         start()
         onNodeWithTag(navTag(Section.MORE)).performClick()
-        awaitNode(hasTestTag(PROFILE_ROW_TAG))
-        onNodeWithTag(PROFILE_ROW_TAG).performClick()
+        awaitNode(hasTestTag(RATES_ROW_TAG))
+        onNodeWithTag(RATES_ROW_TAG).performClick()
+        awaitNode(hasTestTag(PAY_EXTRA_ROW_TAG))
+        onNodeWithTag(PAY_EXTRA_ROW_TAG).performScrollTo().performClick()
         awaitNode(hasTestTag(DUTY_ROUND_UP_TAG))
         onNodeWithTag(DUTY_ROUND_UP_TAG).performScrollTo().assertIsOff()
             .assertTextContains(SalarySetupFormat.DUTY_ROUND_UP_OFF, substring = true).performClick()
@@ -251,8 +260,10 @@ class SalarySetupUiTest {
         // Шаг 5.10в: «Что считать в „будет“» — по умолчанию все типы, выключатель пишется в тип сразу.
         start()
         onNodeWithTag(navTag(Section.MORE)).performClick()
-        awaitNode(hasTestTag(PROFILE_ROW_TAG))
-        onNodeWithTag(PROFILE_ROW_TAG).performClick()
+        awaitNode(hasTestTag(RATES_ROW_TAG))
+        onNodeWithTag(RATES_ROW_TAG).performClick()
+        awaitNode(hasTestTag(PAY_EXTRA_ROW_TAG))
+        onNodeWithTag(PAY_EXTRA_ROW_TAG).performScrollTo().performClick()
         awaitNode(hasTestTag(FORECAST_ROW_TAG))
         onNodeWithTag(FORECAST_ROW_TAG).performScrollTo().assertTextContains(SalarySetupFormat.FORECAST_ALL, substring = true)
         onNodeWithTag(FORECAST_ROW_TAG).performClick()
@@ -272,10 +283,10 @@ class SalarySetupUiTest {
         runBlocking { settings.salary.saveScheme(kotlinx.datetime.YearMonth(2026, 1), com.akenory.personalka.domain.money.SalarySetupRules.scheme(LocalDate(2026, 1, 1), PaySchemeKind.NONE, null)) }
         start()
         onNodeWithTag(navTag(Section.MORE)).performClick()
-        awaitNode(hasTestTag(PROFILE_ROW_TAG))
-        onNodeWithTag(PROFILE_ROW_TAG).performClick()
+        awaitNode(hasTestTag(RATES_ROW_TAG))
+        onNodeWithTag(RATES_ROW_TAG).performClick()
         awaitNode(hasText("10-го числа следующего месяца"))
-        onNodeWithTag(PAY_DAY_ROW_TAG).performClick()
+        onNodeWithTag(PAY_DAY_ROW_TAG).performScrollTo().performClick()
         awaitNode(hasTestTag(PROFILE_PAY_DAY_TAG))
         onNodeWithTag(PROFILE_PAY_DAY_TAG).performTextReplacement("7")
         onNodeWithText("Сохранить").performClick()
@@ -288,8 +299,8 @@ class SalarySetupUiTest {
     fun profileSchemeWithHiddenScheme() = runComposeUiTest {
         start(signedIn = true)
         onNodeWithTag(navTag(Section.MORE)).performClick()
-        awaitNode(hasTestTag(PROFILE_ROW_TAG))
-        onNodeWithTag(PROFILE_ROW_TAG).performClick()
+        awaitNode(hasTestTag(RATES_ROW_TAG))
+        onNodeWithTag(RATES_ROW_TAG).performClick()
         awaitNode(hasTestTag(SCHEME_ROW_TAG))
         onNodeWithTag(SCHEME_ROW_TAG).performScrollTo().performClick()
         awaitNode(hasTestTag(profileSchemeTag(PaySchemeKind.HALF_OFFICIAL)))

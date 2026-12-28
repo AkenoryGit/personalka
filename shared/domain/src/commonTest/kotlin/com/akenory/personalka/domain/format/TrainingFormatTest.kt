@@ -61,7 +61,7 @@ class TrainingFormatTest {
             type = "Сплит",
             clientsChanged = true,
         )
-        assertEquals(s("Новый день — пт_23.10. Новое место — ДБ. Новый тип — Сплит. Другие клиенты."), moved)
+        assertEquals(s("Новый день — пт_23.10. Новое место — ДБ. Новый вид — Сплит. Другие клиенты."), moved)
         // Каждую среду, каждое воскресенье — род по первому дню.
         assertEquals(s("Белова_Е. · каждую ср, 09:00"), TrainingFormat.series(s("Белова_Е."), setOf(DayOfWeek.WEDNESDAY), LocalTime(9, 0)))
         assertEquals(s("Белова_Е. · каждую ср."), TrainingFormat.scopeQuestion(s("Белова_Е. · каждую ср"), ""))

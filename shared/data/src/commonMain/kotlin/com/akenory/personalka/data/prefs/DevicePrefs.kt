@@ -37,6 +37,10 @@ interface DevicePrefs {
 
         /** Тема приложения (`AppTheme.code`, шаг 5.33); нет — как в телефоне. */
         const val APP_THEME = "app.theme"
+
+        /** Анимации и виброотклик (шаг 5.51); по умолчанию — да. */
+        const val APP_MOTION = "app.motion"
+        const val APP_HAPTICS = "app.haptics"
     }
 }
 

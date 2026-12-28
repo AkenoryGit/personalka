@@ -213,7 +213,7 @@ object TrainingFormRules {
         marked: Boolean = false,
     ): Map<FormField, String> = buildMap {
         if (type == null) {
-            put(FormField.TYPE, "Выберите тип")
+            put(FormField.TYPE, "Выберите вид")
         } else {
             clientsProblem(draft, type)?.let { put(FormField.CLIENTS, it) }
         }

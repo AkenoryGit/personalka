@@ -79,6 +79,16 @@ object DateFormat {
     /** «октябрь» — подпись месяца под графиком результатов. */
     fun month(date: LocalDate): String = MONTH[date.month.number - 1]
 
+    /**
+     * Месяц для узкой шапки (шаг 5.51), от полного к короткому: «Октябрь 2026», «Октябрь» — если год текущий,
+     * «Окт 2026», «Окт». Берут первое, что помещается, а не обрезают многоточием.
+     */
+    fun monthYearOptions(date: LocalDate, today: LocalDate): List<String> {
+        val name = month(date).replaceFirstChar { it.uppercase() }
+        val brief = name.take(3)
+        return listOfNotNull(monthYear(date), name.takeIf { date.year == today.year }, "$brief$NBSP${date.year}", brief).distinct()
+    }
+
     /** «октября» — для фраз вида «за 20 октября». */
     fun monthGenitive(date: LocalDate): String = MONTH_GENITIVE[date.month.number - 1]
 

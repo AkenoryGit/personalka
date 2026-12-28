@@ -1,5 +1,7 @@
 package com.akenory.personalka.ui.calendar
 
+import com.akenory.personalka.ui.components.fit
+import com.akenory.personalka.ui.components.forFont
 import com.akenory.personalka.data.restrictions.RestrictionSaveResult
 import com.akenory.personalka.domain.restriction.BlockKind
 import com.akenory.personalka.domain.restriction.RestrictionFormRules
@@ -802,6 +804,9 @@ private fun inPlace(place: CalendarPlace?, placeId: String): Boolean = place == 
 /** Строка суммы под числом в строке недели (шаг 5.10г). */
 private val WEEK_MONEY_ROW = 14.dp
 
+/** Кружок числа в строке недели: от крупного шрифта не растёт, растут только подписи (шаг 5.51). */
+private val WEEK_DAY_CIRCLE = 32.dp
+
 /**
  * Строка недели пн–вс под шапкой (ТЗ 5.3): нажатие открывает день, сегодняшнее число — в оранжевом кружке.
  * Свайп по строке — неделя вперёд или назад ([onWeek]); новая неделя въезжает с той стороны, куда листают.
@@ -834,7 +839,7 @@ private fun WeekRow(monday: LocalDate, day: LocalDate, today: LocalDate, onSelec
             .padding(start = Dimens.space3, end = Dimens.space3, bottom = Dimens.space2)
             .clip(MaterialTheme.shapes.medium)
             .background(colors.surface)
-            .height(if (moneyOf != null) Dimens.row + WEEK_MONEY_ROW else Dimens.row)
+            .height(((if (moneyOf != null) Dimens.row + WEEK_MONEY_ROW else Dimens.row) - WEEK_DAY_CIRCLE).forFont() + WEEK_DAY_CIRCLE)
             .padding(horizontal = 2.dp),
     ) {
         repeat(7) { i ->
@@ -876,8 +881,9 @@ private fun WeekRow(monday: LocalDate, day: LocalDate, today: LocalDate, onSelec
                     val m = moneyOf(date)
                     Text(
                         text = m?.let(CalendarMoneyFormat::cell).orEmpty(),
-                        modifier = Modifier.height(WEEK_MONEY_ROW).clearAndSetSemantics { },
+                        modifier = Modifier.height(WEEK_MONEY_ROW.forFont()).clearAndSetSemantics { },
                         style = MaterialTheme.typography.labelSmall.tabular(),
+                        autoSize = MaterialTheme.typography.labelSmall.fit(),
                         fontWeight = m?.weight() ?: FontWeight.Normal,
                         color = m?.let { colors.moneyText(it) } ?: colors.textMuted,
                         maxLines = 1,

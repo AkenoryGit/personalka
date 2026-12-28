@@ -1,5 +1,6 @@
 package com.akenory.personalka.ui.settings
 
+import com.akenory.personalka.ui.components.OptionRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -32,7 +33,6 @@ import com.akenory.personalka.domain.money.RateRules
 import com.akenory.personalka.domain.money.SalarySetupRules
 import com.akenory.personalka.domain.money.Versions
 import com.akenory.personalka.ui.components.BottomAction
-import com.akenory.personalka.ui.components.CheckRow
 import com.akenory.personalka.ui.components.Field
 import com.akenory.personalka.ui.components.ListCard
 import com.akenory.personalka.ui.components.MessageState
@@ -58,6 +58,7 @@ internal const val PAY_DAY_ROW_TAG = "profile-pay-day"
 internal const val PROFILE_PAY_DAY_TAG = "profile-pay-day-field"
 internal const val PROFILE_ADVANCE_DAY_TAG = "profile-advance-day"
 internal const val SCHEME_ROW_TAG = "profile-scheme"
+internal const val PAY_EXTRA_ROW_TAG = "pay-extra"
 internal const val CO_COACHING_TAG = "profile-co-coaching"
 internal const val SALARY_FROM_TAG = "profile-salary-from"
 internal const val PROFILE_ADVANCE_TAG = "profile-advance"
@@ -68,22 +69,19 @@ internal fun forecastTypeTag(id: String) = "forecast-type-$id"
 internal fun profileSchemeTag(k: PaySchemeKind) = "profile-scheme-${k.name}"
 
 /**
- * Зарплатная часть «Профиля» (ТЗ 5.16): день зарплаты и схема выплат на сегодня строками (нажатие — форма с месяцем),
- * выключатель «Совместное ведение групп» — пишется сразу. Схема — только когда есть из чего выбирать или действует
- * не «Вся сумма» (4.11).
+ * «Выплаты» в «Оплате» (ТЗ 5.16; шаг 5.51 — раньше в «Профиле»): день зарплаты и схема выплат на сегодня строками
+ * (нажатие — форма с месяцем), «Дополнительно» — прогноз и дежурства. Схема — только когда есть из чего выбирать или
+ * действует не «Вся сумма» (4.11).
  */
 @Composable
-internal fun ProfileSalaryRows(settings: SettingsRepository, open: Set<Feature>, today: LocalDate, shell: ShellState, scope: CoroutineScope) {
+internal fun PayoutRows(settings: SettingsRepository, open: Set<Feature>, today: LocalDate, shell: ShellState) {
     val schemes by remember(settings) { settings.salary.schemes }.collectAsState(initial = emptyList())
-    val coCoaching by remember(settings) { settings.salary.coCoaching }.collectAsState(initial = false)
     val dutyRoundUp by remember(settings) { settings.salary.dutyRoundUp }.collectAsState(initial = false)
     val dutyOnHome by remember(settings) { settings.salary.dutyOnHome }.collectAsState(initial = false)
     val types by remember(settings) { settings.types }.collectAsState(initial = emptyList())
-    val forecastTypes = forecastTypes(types)
     val scheme = Versions.activeIn(schemes, today.yearMonth) { it.scheme.validFrom }?.scheme
-    SectionLabel(SalarySetupFormat.SALARY)
+    SectionLabel(SalarySetupFormat.PAYOUTS)
     ListCard {
-        // Категории тренера нет (шаг 5.3а): ставки меняются в «Ставках» с даты; здесь — день зарплаты.
         NavRow(
             title = SalarySetupFormat.PAY_DAY,
             subtitle = scheme?.let { SalarySetupFormat.salaryDay(it.salaryDay) } ?: SalarySetupFormat.PAY_DAY_NOT_SET,
@@ -100,46 +98,73 @@ internal fun ProfileSalaryRows(settings: SettingsRepository, open: Set<Feature>,
                 modifier = Modifier.testTag(SCHEME_ROW_TAG),
             )
         }
-        if (forecastTypes.isNotEmpty()) {
+        if (forecastTypes(types).isNotEmpty() || dutyRows(types, dutyRoundUp, dutyOnHome)) {
             RowDivider()
-            NavRow(
-                title = SalarySetupFormat.FORECAST,
-                subtitle = SalarySetupFormat.forecastRow(forecastTypes.filter { !it.inForecast }.map { it.name }),
-                onClick = { shell.open(SettingsRoute.FORECAST) },
-                modifier = Modifier.testTag(FORECAST_ROW_TAG),
-            )
-        }
-        RowDivider()
-        SwitchRow(
-            SalarySetupFormat.CO_COACHING,
-            coCoaching,
-            { on -> scope.launch { settings.salary.saveCoCoaching(on) } },
-            Modifier.padding(horizontal = Dimens.space4).testTag(CO_COACHING_TAG),
-            subtitle = SalarySetupFormat.CO_COACHING_NOTE,
-        )
-        // Дежурства (шаг 5.44): только когда есть действующий тип «Дежурство» — или выключатель уже включён.
-        if (dutyRows(types, dutyRoundUp, dutyOnHome)) {
-            RowDivider()
-            SwitchRow(
-                SalarySetupFormat.DUTY_ROUND_UP,
-                dutyRoundUp,
-                { on -> scope.launch { settings.salary.saveDutyRoundUp(on) } },
-                Modifier.padding(horizontal = Dimens.space4).testTag(DUTY_ROUND_UP_TAG),
-                subtitle = SalarySetupFormat.dutyRoundUpNote(dutyRoundUp),
-            )
-            RowDivider()
-            SwitchRow(
-                SalarySetupFormat.DUTY_ON_HOME,
-                dutyOnHome,
-                { on -> scope.launch { settings.salary.saveDutyOnHome(on) } },
-                Modifier.padding(horizontal = Dimens.space4).testTag(DUTY_ON_HOME_TAG),
-                subtitle = SalarySetupFormat.DUTY_ON_HOME_NOTE,
-            )
+            NavRow(SalarySetupFormat.EXTRA, { shell.open(SettingsRoute.PAY_EXTRA) }, Modifier.testTag(PAY_EXTRA_ROW_TAG), SalarySetupFormat.EXTRA_NOTE)
         }
     }
 }
 
-/** Выключатели дежурств в «Профиле» (шаг 5.44): есть действующий тип «Дежурство» или один из них уже включён. */
+/** «Оплата → Дополнительно» (шаг 5.51): что считать в «будет» (5.10в) и как считать дежурства (5.44). */
+@Composable
+internal fun PayExtraScreen(settings: SettingsRepository, shell: ShellState, scope: CoroutineScope, onBack: () -> Unit) {
+    val dutyRoundUp by remember(settings) { settings.salary.dutyRoundUp }.collectAsState(initial = false)
+    val dutyOnHome by remember(settings) { settings.salary.dutyOnHome }.collectAsState(initial = false)
+    val types by remember(settings) { settings.types }.collectAsState(initial = emptyList())
+    val forecastTypes = forecastTypes(types)
+    Column(Modifier.fillMaxSize()) {
+        TopBar(SalarySetupFormat.EXTRA, onBack = onBack)
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Dimens.space4)) {
+            ListCard(Modifier.padding(top = Dimens.space2)) {
+                if (forecastTypes.isNotEmpty()) {
+                    NavRow(
+                        title = SalarySetupFormat.FORECAST,
+                        subtitle = SalarySetupFormat.forecastRow(forecastTypes.filter { !it.inForecast }.map { it.name }),
+                        onClick = { shell.open(SettingsRoute.FORECAST) },
+                        modifier = Modifier.testTag(FORECAST_ROW_TAG),
+                    )
+                }
+                // Дежурства (шаг 5.44): только когда есть действующий тип «Дежурство» — или выключатель уже включён.
+                if (dutyRows(types, dutyRoundUp, dutyOnHome)) {
+                    if (forecastTypes.isNotEmpty()) RowDivider()
+                    SwitchRow(
+                        SalarySetupFormat.DUTY_ROUND_UP,
+                        dutyRoundUp,
+                        { on -> scope.launch { settings.salary.saveDutyRoundUp(on) } },
+                        Modifier.padding(horizontal = Dimens.space4).testTag(DUTY_ROUND_UP_TAG),
+                        subtitle = SalarySetupFormat.dutyRoundUpNote(dutyRoundUp),
+                    )
+                    RowDivider()
+                    SwitchRow(
+                        SalarySetupFormat.DUTY_ON_HOME,
+                        dutyOnHome,
+                        { on -> scope.launch { settings.salary.saveDutyOnHome(on) } },
+                        Modifier.padding(horizontal = Dimens.space4).testTag(DUTY_ON_HOME_TAG),
+                        subtitle = SalarySetupFormat.DUTY_ON_HOME_NOTE,
+                    )
+                }
+            }
+            Spacer(Modifier.height(Dimens.space6))
+        }
+    }
+}
+
+/** «Совместное ведение групп» (шаг 3.6б) в «Профиле» — пишется сразу. */
+@Composable
+internal fun CoCoachingRow(settings: SettingsRepository, scope: CoroutineScope) {
+    val on by remember(settings) { settings.salary.coCoaching }.collectAsState(initial = false)
+    ListCard {
+        SwitchRow(
+            SalarySetupFormat.CO_COACHING,
+            on,
+            { value -> scope.launch { settings.salary.saveCoCoaching(value) } },
+            Modifier.padding(horizontal = Dimens.space4).testTag(CO_COACHING_TAG),
+            subtitle = SalarySetupFormat.CO_COACHING_NOTE,
+        )
+    }
+}
+
+/** Выключатели дежурств (шаг 5.44): есть действующий тип «Дежурство» или один из них уже включён. */
 internal fun dutyRows(types: List<TrainingTypeEntity>, roundUp: Boolean, onHome: Boolean): Boolean =
     roundUp || onHome || types.any { !it.archived && it.kind == TrainingKind.DUTY }
 
@@ -226,7 +251,7 @@ internal fun SchemeEditor(settings: SettingsRepository, open: Set<Feature>, toda
                 ListCard {
                     choices.forEachIndexed { i, k ->
                         if (i > 0) RowDivider()
-                        CheckRow(
+                        OptionRow(
                             SalarySetupFormat.scheme(k),
                             kind == k,
                             { picked = k.name },

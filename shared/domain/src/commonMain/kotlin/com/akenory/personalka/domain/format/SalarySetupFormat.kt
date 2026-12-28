@@ -24,8 +24,8 @@ object SalarySetupFormat {
     const val RATES_TITLE = "Ставки"
     const val EXAMPLE_TEXT = "Это пример — сверьте со своим расчётным листком и поправьте."
     const val OWN_TEXT = "Впишите, сколько вы получаете за тренировку."
-    const val OTHER_RATES = "Остальные типы — потом в «Ставках и ступенях»: оттуда же правятся и эти."
-    const val TIERS_TITLE = "Ступени"
+    const val OTHER_RATES = "Остальные виды — потом в «Ещё → Оплата»: там же правятся и эти."
+    const val TIERS_TITLE = RateFormat.BONUS
     const val TIERS_TEXT = "Ставка растёт, когда за месяц набирается больше ПТ."
     const val NEXT = "Далее"
     const val DONE = "Готово"
@@ -40,6 +40,9 @@ object SalarySetupFormat {
     const val PAY_DAY = "День зарплаты"
     const val PAY_DAY_NOT_SET = "Настройте зарплату"
     const val SCHEME = "Схема выплат"
+    const val PAYOUTS = "Выплаты"
+    const val EXTRA = "Дополнительно"
+    const val EXTRA_NOTE = "Прогноз и учёт дежурств"
     const val CO_COACHING = "Совместное ведение групп"
     const val CO_COACHING_NOTE = "Группы с коллегами: доли и взаиморасчёт."
 
@@ -55,10 +58,10 @@ object SalarySetupFormat {
 
     // «Что считать в „будет“» (шаг 5.10в)
     const val FORECAST = "Что считать в «будет»"
-    const val FORECAST_ALL = "Все типы"
+    const val FORECAST_ALL = "Все виды"
     const val FORECAST_INTRO = "«Будет» на «Главной» и в «Зарплате» — сколько вы примерно заработаете к концу дня и месяца. " +
         "Здесь можно выбрать, какие тренировки приложение считает в «будет» заранее."
-    const val FORECAST_ON = "Включено — запланированные тренировки типа входят в «будет» по расписанию, в группах — по среднему числу детей."
+    const val FORECAST_ON = "Включено — запланированные тренировки этого вида входят в «будет» по расписанию, в группах — по среднему числу детей."
     const val FORECAST_OFF = "Выключено — заранее не считаются. Проведённые тренировки и отмеченные дети всё равно входят в «Заработано»: " +
         "деньги не теряются, просто появляются после отметки."
     const val FORECAST_PLAN = "Подсказки плана («Хорошо идёте», «Поднажать») всегда считают все тренировки."

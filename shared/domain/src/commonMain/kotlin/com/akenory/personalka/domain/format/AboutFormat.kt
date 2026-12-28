@@ -8,7 +8,7 @@ object AboutFormat {
     const val TITLE = "О приложении"
 
     /** Пояснение пункта «Ещё» — подпись для экранного диктора. */
-    const val NOTE = "Тема, версия, обновление"
+    const val NOTE = "Версия, обновление, журнал ошибок"
 
     const val THEME = "Тема"
 

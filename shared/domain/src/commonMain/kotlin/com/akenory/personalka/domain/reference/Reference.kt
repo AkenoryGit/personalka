@@ -280,7 +280,7 @@ object ReferenceRules {
         val short = draft.shortName.trim()
         when {
             name.isEmpty() -> put(DraftField.NAME, "Введите название")
-            others.any { it.name.trim().equals(name, ignoreCase = true) } -> put(DraftField.NAME, "Такой тип уже есть")
+            others.any { it.name.trim().equals(name, ignoreCase = true) } -> put(DraftField.NAME, "Такой вид уже есть")
         }
         when {
             short.isEmpty() -> put(DraftField.SHORT_NAME, "Введите короткое имя")

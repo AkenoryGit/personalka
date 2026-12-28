@@ -9,6 +9,7 @@ import com.akenory.personalka.ui.theme.raised
 import com.akenory.personalka.ui.theme.PlaceGradient
 import com.akenory.personalka.ui.theme.screenBackground
 import com.akenory.personalka.ui.theme.PlaceColor
+import com.akenory.personalka.ui.components.ButtonRow
 import com.akenory.personalka.ui.components.cardTone
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -1276,13 +1277,13 @@ private fun GroupMembers(
 private fun CardButtonsRow(actions: List<CardAction>, diaryFirst: Boolean, onAction: (CardAction) -> Unit) {
     val colors = PersonalkaTheme.colors
     // Шаг 5.14г: главная — «Сиянием», остальные — одинаковые выпуклые; в ряду из трёх — без значков (подписи
-    // не переносятся: «Дневни / к» на Fold).
+    // не переносятся: «Дневни / к» на Fold). Шаг 5.51: не влезли и так — главная встаёт над остальными.
     val few = actions.size < 3
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(Dimens.space4), horizontalArrangement = Arrangement.spacedBy(Dimens.space2)) {
+        ButtonRow(gap = Dimens.space2, modifier = Modifier.fillMaxWidth().padding(Dimens.space4)) {
             actions.forEachIndexed { i, action ->
                 val text = TrainingCardFormat.action(action)
-                val modifier = Modifier.weight(if (i == 0 && !few) 1.2f else 1f)
+                val modifier = Modifier
                 when (action) {
                     CardAction.DONE, CardAction.ALL_CAME, CardAction.RETURN -> PrimaryButton(text, { onAction(action) }, modifier)
                     CardAction.DIARY ->

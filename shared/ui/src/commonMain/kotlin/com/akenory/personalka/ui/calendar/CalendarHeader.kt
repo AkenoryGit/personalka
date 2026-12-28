@@ -1,5 +1,13 @@
 package com.akenory.personalka.ui.calendar
 
+import com.akenory.personalka.ui.components.fit
+import com.akenory.personalka.ui.components.forFont
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.foundation.layout.BoxWithConstraints
 import com.akenory.personalka.domain.format.CalendarSearchFormat
 import com.akenory.personalka.ui.components.RaisedIconButton
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -110,6 +118,9 @@ internal fun Modifier.weekSwipe(onDays: (Int) -> Unit): Modifier = pointerInput(
 /** Мест больше — на разложенном вместо чипов кнопка со списком, как на сложенном: ряд чипов не помещается. */
 private const val PLACE_CHIPS_MAX = 4
 
+/** Уже этого подписи шапки не помещаются целиком. */
+private val HEADER_FULL_FROM = 390.dp
+
 /**
  * Шапка календаря (ТЗ 5.3, макеты «3 дня» и «Месяц»): месяц и год с «▾» — мини-календарь, «Сегодня», переключатель
  * вида и фильтр мест. На сложенном фильтр — кнопка «Все места ▾» после вида, на разложенном — чипы «Все / ББ / ДБ /
@@ -147,13 +158,23 @@ internal fun CalendarHeader(
     val chips = filter && wide && places.size <= PLACE_CHIPS_MAX
     // Мини-календарь открыт — переживает сложение Fold, как меню тренировки.
     var mini by rememberSaveable { mutableStateOf(false) }
+    // Шаг 5.51: узкий телефон или крупный шрифт — «Все места» короче, «Все»: иначе от месяца остаётся одна стрелка.
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val cramped = maxWidth < HEADER_FULL_FROM.forFont()
     Row(
         modifier = Modifier.fillMaxWidth().height(Dimens.topBar).padding(start = Dimens.space2, end = Dimens.space2),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Dimens.space1),
     ) {
         // Месяц и год с «▾» (макет «Месяц»): нажатие — мини-календарь под ним.
-        Box(Modifier.weight(1f)) {
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val style = MaterialTheme.typography.titleMedium
+            val measurer = rememberTextMeasurer()
+            val room = with(LocalDensity.current) { (maxWidth - Dimens.space2 - Dimens.space1 - 20.dp).toPx() }
+            val title = remember(month, today, style, room) {
+                val options = DateFormat.monthYearOptions(month, today)
+                options.firstOrNull { measurer.measure(it, style, softWrap = false, maxLines = 1).size.width <= room } ?: options.last()
+            }
             Row(
                 modifier = Modifier
                     .heightIn(min = Dimens.touch)
@@ -165,9 +186,11 @@ internal fun CalendarHeader(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = DateFormat.monthYear(month),
-                    modifier = Modifier.weight(1f, fill = false),
-                    style = MaterialTheme.typography.titleMedium,
+                    text = title,
+                    // Диктору — всегда с годом.
+                    modifier = Modifier.weight(1f, fill = false).clearAndSetSemantics { text = AnnotatedString(DateFormat.monthYear(month)) },
+                    style = style,
+                    autoSize = style.fit(),
                     color = colors.text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -224,7 +247,7 @@ internal fun CalendarHeader(
             }
         }
         if (filter && !chips) {
-            HeaderMenu(place?.shortName ?: CalendarFormat.ALL_PLACES, CALENDAR_PLACE_TAG) { close ->
+            HeaderMenu(place?.shortName ?: if (cramped) CalendarFormat.ALL else CalendarFormat.ALL_PLACES, CALENDAR_PLACE_TAG, CalendarFormat.ALL_PLACES.takeIf { place == null }) { close ->
                 MenuChoice(CalendarFormat.ALL_PLACES, place == null) {
                     close()
                     onPlace(null)
@@ -238,11 +261,12 @@ internal fun CalendarHeader(
             }
         }
     }
+    }
 }
 
 /** Кнопка шапки с выпадающим списком (макеты «3 дня»): плашка 36 dp на уровне «сверху» (шаг 5.13б), зона нажатия 48. */
 @Composable
-private fun HeaderMenu(text: String, tag: String, items: @Composable ColumnScope.(close: () -> Unit) -> Unit) {
+private fun HeaderMenu(text: String, tag: String, spoken: String? = null, items: @Composable ColumnScope.(close: () -> Unit) -> Unit) {
     val colors = PersonalkaTheme.colors
     var open by remember { mutableStateOf(false) }
     Box(Modifier.heightIn(min = Dimens.touch), contentAlignment = Alignment.Center) {
@@ -257,7 +281,14 @@ private fun HeaderMenu(text: String, tag: String, items: @Composable ColumnScope
                 .padding(start = Dimens.space3, end = Dimens.space1),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(text, style = MaterialTheme.typography.labelMedium, color = colors.text, maxLines = 1)
+            Text(
+                text,
+                // Диктору — полностью, даже когда на экране коротко.
+                if (spoken == null || spoken == text) Modifier else Modifier.clearAndSetSemantics { this.text = AnnotatedString(spoken) },
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.text,
+                maxLines = 1,
+            )
             Icon(PIcons.ArrowDropDown, contentDescription = null, tint = colors.text, modifier = Modifier.size(20.dp))
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = colors.surface) {

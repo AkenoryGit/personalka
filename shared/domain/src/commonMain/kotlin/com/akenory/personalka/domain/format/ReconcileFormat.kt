@@ -102,7 +102,7 @@ object ReconcileFormat {
     const val NEXT = "Дальше"
     const val CANCEL = "Отмена"
     const val SERVICE_NOTE = "Спросим один раз — дальше такие строки сверяются сами"
-    const val TYPE = "Тип"
+    const val TYPE = "Вид"
     const val PLACE = "Место"
     const val NO_SUCH_CLIENT = "Нет такого клиента"
     const val NAME_NOTE = "Выбор запомнится — в следующий раз спрашивать не будем"
@@ -119,7 +119,7 @@ object ReconcileFormat {
     fun step(n: Int, of: Int): String = "Шаг $n из $of"
 
     /** «Укажите тип и место для «Сплит. ББ»». */
-    fun serviceQuestion(name: String): String = "Укажите тип и место для «$name»"
+    fun serviceQuestion(name: String): String = "Укажите вид и место для «$name»"
 
     /** «Кто это — «Дельфинурова Аделина Олеговна»?» */
     fun nameQuestion(name: String): String = "Кто это — «$name»?"
@@ -227,7 +227,7 @@ object ReconcileFormat {
         val text = when (kind) {
             ReconcileItemKind.ONLY_1C -> in1c
             ReconcileItemKind.UNKNOWN_CLIENT -> "клиента нет в приложении$DOT$in1c"
-            ReconcileItemKind.UNKNOWN_SERVICE -> "услуге не указан тип$DOT$in1c"
+            ReconcileItemKind.UNKNOWN_SERVICE -> "услуге не указан вид$DOT$in1c"
             ReconcileItemKind.ONLY_APP -> "в приложении: $inApp$DOT" + "в 1С нет"
             ReconcileItemKind.STATUS_DIFF ->
                 if (statusDiffers) "в приложении: $inApp$DOT" + "в 1С «${status1c?.let(::status1c).orEmpty()}»"

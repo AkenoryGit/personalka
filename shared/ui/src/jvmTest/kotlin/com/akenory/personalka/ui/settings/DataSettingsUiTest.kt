@@ -127,8 +127,7 @@ class DataSettingsUiTest {
         onNodeWithText(BackupFormat.RESTORE_CONFIRM).performClick()
         awaitNode(hasText("Данные восстановлены из копии от 20.10.2026"))
 
-        // Выгрузки с шага 3.15а — свой пункт «Ещё».
-        onNodeWithContentDescription("Назад").performClick()
+        // Выгрузки с шага 5.51 — здесь же, строкой под копией.
         awaitNode(hasTestTag(EXPORTS_ROW_TAG))
         // Внизу ещё видно сообщение о восстановлении — нажатие действием строки.
         onNodeWithTag(EXPORTS_ROW_TAG).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)

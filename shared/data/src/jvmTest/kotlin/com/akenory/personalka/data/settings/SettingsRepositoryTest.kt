@@ -66,7 +66,7 @@ class SettingsRepositoryTest {
         assertTrue(places.all { it.scope == Scope.COACH && it.sync.coachId == coach.id })
 
         val types = repo.types.first()
-        assertEquals(ReferenceRules.defaultTypes.map { it.name }, types.map { it.name }, "Типы — в порядке ТЗ 3.3")
+        assertEquals(ReferenceRules.defaultTypes.map { it.name }, types.map { it.name }, "Виды — в порядке ТЗ 3.3")
         assertEquals(ReferenceRules.defaultTypes, types.map { it.draft() }, "Всё из заготовок записано без потерь")
         val pt = types.single { it.name == "ПТ" }
         val split = types.single { it.kind == TrainingKind.SPLIT }
@@ -120,7 +120,7 @@ class SettingsRepositoryTest {
         val id = repo.addType(aqua)
 
         val types = repo.types.first()
-        assertEquals("Аквааэробика", types.last().name, "Новый тип — в конце списка")
+        assertEquals("Аквааэробика", types.last().name, "Новый вид — в конце списка")
         val saved = types.last()
         assertEquals(id, saved.id)
         assertEquals(aqua, saved.draft())

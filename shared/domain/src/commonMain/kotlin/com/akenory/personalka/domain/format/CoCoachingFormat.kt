@@ -31,7 +31,7 @@ object CoCoachingFormat {
     const val ARCHIVE = "Убрать в архив"
     const val UNARCHIVE = "Вернуть из архива"
     const val ARCHIVED = "В архиве"
-    const val NO_COLLEAGUES = "Сначала добавьте коллегу: «Ещё → Настройки → Коллеги»."
+    const val NO_COLLEAGUES = "Сначала добавьте коллегу: «Ещё → Коллеги»."
 
     const val OWNER = "На ком числится"
     const val DEFAULT_CONDUCTED = "Кто обычно ведёт"

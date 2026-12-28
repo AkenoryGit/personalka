@@ -1,5 +1,13 @@
 package com.akenory.personalka.ui.shell
 
+import com.akenory.personalka.ui.components.fit
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalHapticFeedback
+import com.akenory.personalka.ui.components.motionSpec
+import com.akenory.personalka.ui.components.tick
+import com.akenory.personalka.ui.theme.Motion
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.foundation.border
 import androidx.compose.ui.zIndex
@@ -147,9 +155,14 @@ private fun NavItem(
 ) {
     val colors = PersonalkaTheme.colors
     val tint = if (selected) colors.text else colors.textMuted
+    val haptic = LocalHapticFeedback.current
+    val plate by animateFloatAsState(if (selected) 1f else 0f, motionSpec(Motion.MEDIUM))
     Column(
         modifier = modifier
-            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+            .selectable(selected = selected, role = Role.Tab) {
+                if (!selected) haptic.tick()
+                onClick()
+            }
             .testTag(navTag(section)),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
@@ -157,10 +170,20 @@ private fun NavItem(
         // Шаг 5.21 (просьба Дмитрия 20.11.2026): вдавлена только подложка выбранного раздела, счётчик дел лежит поверх
         // неё на уровне «сверху» — с тенью и светлой каймой, и вдавление его не обрезает.
         Box(Modifier.size(width = 56.dp, height = 32.dp)) {
+            // Шаг 5.51: подложка раскрывается от середины.
+            if (plate > 0f) {
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .graphicsLayer {
+                            scaleX = PLATE_FROM + (1f - PLATE_FROM) * plate
+                            alpha = plate
+                        }
+                        .insetLevel(CircleShape, colors),
+                )
+            }
             Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .then(if (selected) Modifier.insetLevel(CircleShape, colors) else Modifier),
+                modifier = Modifier.matchParentSize(),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -200,9 +223,12 @@ private fun NavItem(
         Text(
             text = section.title,
             style = MaterialTheme.typography.labelMedium,
+            autoSize = MaterialTheme.typography.labelMedium.fit(),
             color = tint,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
     }
 }
+
+private const val PLATE_FROM = 0.5f

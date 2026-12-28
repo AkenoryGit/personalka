@@ -131,7 +131,7 @@ class ReferenceRulesTest {
             mapOf(DraftField.NAME to "Введите название", DraftField.SHORT_NAME to "Введите короткое имя"),
             ReferenceRules.typeProblems(empty, types),
         )
-        assertEquals("Такой тип уже есть", ReferenceRules.typeProblems(draft.copy(name = " группа "), types)[DraftField.NAME])
+        assertEquals("Такой вид уже есть", ReferenceRules.typeProblems(draft.copy(name = " группа "), types)[DraftField.NAME])
         assertEquals("Не больше 8 знаков", ReferenceRules.typeProblems(draft.copy(shortName = "Аквааэроб"), types)[DraftField.SHORT_NAME])
         assertEquals("От 5 до 600 минут", ReferenceRules.typeProblems(draft.copy(durationMin = 601), types)[DraftField.DURATION])
         assertEquals("От 5 до 600 минут", ReferenceRules.typeProblems(draft.copy(durationMin = 0), types)[DraftField.DURATION])
@@ -193,19 +193,19 @@ class ReferenceRulesTest {
         assertEquals(s("30_мин · 1_клиент"), TypeFormat.setupLine(type("Грудничковое")))
         assertEquals(s("45_мин · до 8_клиентов"), TypeFormat.setupLine(type("Группа").copy(durationMin = 45, maxClients = 8)))
 
-        assertEquals(s("90_мин"), DurationFormat.minutes(90), "У типа длительность минутами, а не «1 ч 30 мин»")
-        assertEquals(s("3_места · 9_типов"), TypeFormat.placesAndTypes(3, 9))
+        assertEquals(s("90_мин"), DurationFormat.minutes(90), "У вида длительность минутами, а не «1 ч 30 мин»")
+        assertEquals(s("3_места · 9_видов"), TypeFormat.placesAndTypes(3, 9))
         // Оттенки в конструкторе типа (шаг 1.13в).
         assertEquals(listOf("Светлый", "Средний", "Яркий", "Тёмный"), ReferenceRules.SHADES.map(TypeFormat::shade))
         assertEquals(listOf("ПТ", "Сплит", "Мини", "Группа"), TypeFormat.shadeSamples(types))
         assertEquals(listOf("ПТ", "Средний", "Яркий", "Тёмный"), TypeFormat.shadeSamples(types.take(1) + type("Дежурство")))
         assertNull(TypeFormat.sameShade(emptyList()))
-        assertEquals("Такой же оттенок у типа «Группа»", TypeFormat.sameShade(listOf("Группа")))
+        assertEquals("Такой же оттенок у вида «Группа»", TypeFormat.sameShade(listOf("Группа")))
         assertEquals(
-            "Такой же оттенок у типов «Сплит», «Грудничковое» и «Кинезио»",
+            "Такой же оттенок у видов «Сплит», «Грудничковое» и «Кинезио»",
             TypeFormat.sameShade(listOf("Сплит", "Грудничковое", "Кинезио")),
         )
-        assertEquals(s("1_место · 1_тип"), TypeFormat.placesAndTypes(1, 1))
+        assertEquals(s("1_место · 1_вид"), TypeFormat.placesAndTypes(1, 1))
         assertEquals(
             "Длительность, оплата и дневник заполнены как у группы — ниже их можно поправить.",
             TypeFormat.presetNote(TrainingKind.GROUP),

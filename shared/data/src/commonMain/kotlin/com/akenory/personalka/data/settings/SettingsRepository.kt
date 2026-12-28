@@ -181,7 +181,7 @@ class SettingsRepository(
 
     /** Новый тип из конструктора. Сплиту сразу назначается, во что он превращается при одном клиенте. Возвращает id. */
     suspend fun addType(draft: TypeDraft): String {
-        val coach = coaches.currentCoach() ?: error("Тип добавляется после первого запуска")
+        val coach = coaches.currentCoach() ?: error("Вид добавляется после первого запуска")
         val now = clock()
         val id = Ids.newId(now)
         val fallback = if (draft.kind == TrainingKind.SPLIT) fallbackFor(draft) else null

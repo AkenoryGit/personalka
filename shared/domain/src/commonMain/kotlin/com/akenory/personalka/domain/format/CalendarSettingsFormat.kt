@@ -10,7 +10,7 @@ import kotlinx.datetime.LocalTime
 object CalendarSettingsFormat {
     private const val DOT = " · "
 
-    const val TITLE = "Календарь"
+    const val TITLE = "Расписание"
     const val WORK_HOURS = "Часы сетки"
     const val WORK_HOURS_NOTE = "Что видно в календаре — часы клуба. Тренировку можно поставить и вне них — сетка этого дня расширится."
     const val DRAG_STEP = "Шаг перетаскивания"

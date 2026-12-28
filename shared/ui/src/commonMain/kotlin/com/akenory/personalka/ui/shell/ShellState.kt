@@ -50,6 +50,7 @@ class ShellState(section: Section = Section.HOME, stacks: Map<Section, List<Stri
 
     /** Нажатие на раздел. Повторное нажатие на открытый раздел возвращает к его началу. */
     fun select(target: Section) {
+        if (guard?.invoke() == true) return
         origin = null
         if (target == section) {
             stacks = stacks - target
@@ -95,6 +96,7 @@ class ShellState(section: Section = Section.HOME, stacks: Map<Section, List<Stri
      * открыто справа, вместе с вложенными экранами («Настройки» → «Места и типы» → «Группы» — только «Группы»).
      */
     fun reset(route: String) {
+        if (guard?.invoke() == true) return
         origin = null
         stacks = stacks + (section to listOf(route))
     }
@@ -103,7 +105,16 @@ class ShellState(section: Section = Section.HOME, stacks: Map<Section, List<Stri
      * «Назад» системы: закрыть верхний экран, иначе вернуться на «Главную». На «Главной» без открытых
      * экранов возвращает `false` — тогда приложение сворачивается, как обычно в Android.
      */
-    fun back(): Boolean = when {
+    fun back(): Boolean = if (guard?.invoke() == true) true else leave()
+
+    /**
+     * Спросить перед уходом (шаг 5.51): экран с несохранёнными суммами отвечает `true` — остаёмся, он уже показал вопрос.
+     * То же при переходе в другой раздел и к другому пункту слева. Ставит и снимает сам экран; ответ «не сохранять» уходит через [leave].
+     */
+    var guard: (() -> Boolean)? = null
+
+    /** «Назад» без вопроса. */
+    fun leave(): Boolean = when {
         stack().isNotEmpty() -> {
             val left = stack().dropLast(1)
             val back = origin?.takeIf { linked }

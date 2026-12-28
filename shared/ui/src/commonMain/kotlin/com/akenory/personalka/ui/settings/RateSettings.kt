@@ -2,6 +2,36 @@ package com.akenory.personalka.ui.settings
 
 import com.akenory.personalka.ui.components.SettingsGroup
 import androidx.compose.foundation.layout.Arrangement
+import com.akenory.personalka.ui.theme.insetLevel
+import com.akenory.personalka.ui.components.toggle
+import com.akenory.personalka.ui.components.tick
+import com.akenory.personalka.ui.components.rememberHeldText
+import com.akenory.personalka.ui.components.CheckBox
+import com.akenory.personalka.domain.money.RateTable
+import com.akenory.personalka.domain.money.RateCell
+import com.akenory.personalka.domain.money.BonusState
+import com.akenory.personalka.domain.format.MoneyFormat
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.Alignment
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -34,26 +64,21 @@ import com.akenory.personalka.domain.model.TrainingKind
 import com.akenory.personalka.domain.money.RateAmounts
 import com.akenory.personalka.domain.money.TierRules
 import com.akenory.personalka.domain.money.PayChanges
-import com.akenory.personalka.domain.money.MoveProblem
 import com.akenory.personalka.domain.money.RateRules
 import com.akenory.personalka.domain.money.SavedRate
 import com.akenory.personalka.domain.money.TierDraft
 import com.akenory.personalka.domain.money.TierScheme
 import com.akenory.personalka.domain.money.Versions
 import com.akenory.personalka.ui.components.BottomAction
-import com.akenory.personalka.ui.components.CheckRow
 import com.akenory.personalka.ui.components.Field
 import com.akenory.personalka.ui.components.ListCard
 import com.akenory.personalka.ui.components.MessageState
 import com.akenory.personalka.ui.components.NavRow
-import com.akenory.personalka.ui.components.PanelActions
-import com.akenory.personalka.ui.components.Panel
 import com.akenory.personalka.ui.components.OutlineButton
 import com.akenory.personalka.ui.components.RowDivider
 import com.akenory.personalka.ui.components.SectionLabel
 import com.akenory.personalka.ui.components.SwitchRow
 import com.akenory.personalka.ui.icons.PIcons
-import com.akenory.personalka.ui.shell.ShellState
 import com.akenory.personalka.ui.shell.TopBar
 import com.akenory.personalka.ui.theme.Dimens
 import com.akenory.personalka.ui.theme.PersonalkaTheme
@@ -90,6 +115,7 @@ internal fun rateFieldTag(place: String?, field: Int) = "rate-${place ?: "any"}-
 internal fun rateBonusTag(place: String?, tier: Int) = "rate-${place ?: "any"}-bonus-$tier"
 internal fun rateHistoryTag(date: LocalDate) = "rate-history-$date"
 internal fun asPtTag(name: String) = "as-pt-$name"
+internal fun bonusTypeTag(name: String) = "gets-bonus-$name"
 
 /** Поле порога ступени [index] + 2 в форме ступеней; ступени 2 и 3 — прежние метки. */
 internal fun tierFromTag(index: Int) = when (index) {
@@ -101,7 +127,6 @@ internal fun tierFromTag(index: Int) = when (index) {
 /** Поле надбавки ступени [index] + 2 в форме ступеней. */
 internal fun tierBonusTag(index: Int) = "tiers-bonus-${index + 2}"
 internal fun changeRowTag(date: LocalDate) = "pay-change-$date"
-internal fun changeTypeTag(name: String) = "pay-change-type-$name"
 
 /** Поля ставки одного места: база, доплата СПТ и своя надбавка на ступенях 2, 3, … */
 private const val BASE = 0
@@ -120,7 +145,7 @@ private fun slots(type: TrainingTypeEntity, places: List<LocationEntity>, saved:
 }
 
 /** Ставки типа, действующие на [date], по местам — для строки списка. */
-private fun cells(type: TrainingTypeEntity, places: List<LocationEntity>, saved: List<SavedRate>, date: LocalDate): List<Pair<String?, RateAmounts?>> {
+internal fun cells(type: TrainingTypeEntity, places: List<LocationEntity>, saved: List<SavedRate>, date: LocalDate): List<Pair<String?, RateAmounts?>> {
     val own = saved.filter { it.rate.typeId == type.id }
     val names = places.associate { it.id to it.shortName }
     return slots(type, places, own).map { slot -> (slot?.let { names[it] }) to RateRules.activeAt(own, slot, date)?.amounts }
@@ -130,218 +155,8 @@ private fun cells(type: TrainingTypeEntity, places: List<LocationEntity>, saved:
 internal fun currentTiers(types: List<TrainingTypeEntity>, tiers: List<TierScheme>, today: LocalDate): TierDraft =
     RateRules.tierDraft(tiers, today.yearMonth, defaultPtTypes(types))
 
-private fun defaultPtTypes(types: List<TrainingTypeEntity>): Set<String> =
+internal fun defaultPtTypes(types: List<TrainingTypeEntity>): Set<String> =
     types.filter { it.countsTowardPt && !it.archived }.map { it.id }.toSet()
-
-/** Строка ступеней под заголовком: надбавка и с какого числа — «надбавка +40 · +70 · с 01.02.2027». */
-private fun tiersSubtitle(draft: TierDraft, from: LocalDate?): String? =
-    listOfNotNull(RateFormat.tierBonuses(draft), from?.let(RateFormat::since)).joinToString(" · ").ifEmpty { null }
-
-/**
- * «Настройки → Ставки и ступени» (ТЗ 5.16, 3.3): ступени этого месяца (сверху: их надбавку берут ставки), типы со
- * ставками по местам на сегодня и
- * «Изменения оплаты» по датам (шаг 5.50). Главная кнопка — «Новые условия с даты»: выбрать день и вписать, что с него
- * меняется.
- */
-@Composable
-internal fun RatesScreen(
-    rates: RatesRepository,
-    places: List<LocationEntity>,
-    types: List<TrainingTypeEntity>,
-    today: LocalDate,
-    shell: ShellState,
-    onBack: (() -> Unit)?,
-) {
-    val saved by remember(rates) { rates.rates }.collectAsState(initial = null)
-    val tiers by remember(rates) { rates.tiers }.collectAsState(initial = null)
-    var picking by rememberSaveable { mutableStateOf(false) }
-    val loaded = saved ?: return
-    val loadedTiers = tiers ?: return
-    val active = Versions.activeIn(loadedTiers, today.yearMonth) { it.validFrom }
-    val tierDraft = currentTiers(types, loadedTiers, today)
-    val changes = PayChanges.list(loaded, loadedTiers)
-    val names = types.associate { it.id to it.name }
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize()) {
-            TopBar(RateFormat.TITLE, onBack = onBack)
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Dimens.space4)) {
-                SectionLabel(RateFormat.TIERS)
-                ListCard {
-                    NavRow(
-                        title = RateFormat.tiers(tierDraft, null),
-                        subtitle = tiersSubtitle(tierDraft, active?.validFrom),
-                        onClick = { shell.open(SettingsRoute.TIERS) },
-                        modifier = Modifier.testTag(TIERS_ROW_TAG),
-                    )
-                }
-                SectionLabel(RateFormat.RATES)
-                ListCard {
-                    types.forEachIndexed { index, type ->
-                        if (index > 0) RowDivider()
-                        NavRow(
-                            title = type.name,
-                            subtitle = RateFormat.summary(cells(type, places, loaded, today), type.payUnit),
-                            onClick = { shell.open(SettingsRoute.rate(type.id)) },
-                            modifier = Modifier.testTag(rateTypeTag(type.name)),
-                        )
-                    }
-                }
-                if (changes.isNotEmpty()) {
-                    SectionLabel(RateFormat.CHANGES)
-                    ListCard {
-                        changes.forEachIndexed { index, change ->
-                            if (index > 0) RowDivider()
-                            NavRow(
-                                title = RateFormat.changeRow(change.date, today),
-                                subtitle = RateFormat.changeParts(change.tiers, change.typeIds.mapNotNull { names[it] }),
-                                onClick = { shell.open(SettingsRoute.change(change.date)) },
-                                modifier = Modifier.testTag(changeRowTag(change.date)),
-                            )
-                        }
-                    }
-                    Hint(RateFormat.CHANGE_NOTE)
-                }
-                Spacer(Modifier.height(Dimens.space6))
-            }
-            BottomAction(text = RateFormat.NEW_CHANGE, onClick = { picking = true }, modifier = Modifier.testTag(NEW_CHANGE_TAG))
-        }
-        if (picking) {
-            DatePickerPanel(PayChanges.defaultDate(today), { picking = false; shell.open(SettingsRoute.change(it)) }, { picking = false })
-        }
-    }
-}
-
-/**
- * Изменение оплаты с даты [date] (ТЗ 5.16, шаг 5.50): что с этого дня меняется — ступени (только с 1-го числа) и
- * ставки по видам. Дата переносит всё изменение целиком, «Удалить изменение» возвращает прежние условия;
- * у обоих — «Отменить».
- */
-@Composable
-internal fun PayChangeScreen(
-    rates: RatesRepository,
-    date: LocalDate,
-    places: List<LocationEntity>,
-    types: List<TrainingTypeEntity>,
-    today: LocalDate,
-    shell: ShellState,
-    messages: MessageState,
-    scope: CoroutineScope,
-    onBack: () -> Unit,
-) {
-    val saved by remember(rates) { rates.rates }.collectAsState(initial = null)
-    val tiers by remember(rates) { rates.tiers }.collectAsState(initial = null)
-    var picking by rememberSaveable { mutableStateOf(false) }
-    var deleting by rememberSaveable { mutableStateOf(false) }
-    val loaded = saved ?: return
-    val loadedTiers = tiers ?: return
-    val change = PayChanges.of(date, loaded, loadedTiers)
-    val empty = change.typeIds.isEmpty() && !change.tiers
-    val placeNames = places.associate { it.id to it.shortName }
-    val typeNames = types.associate { it.id to it.name }
-
-    fun move(to: LocalDate) {
-        if (to == date) return
-        if (empty) {
-            shell.replaceTop(SettingsRoute.change(to))
-            return
-        }
-        when (val problem = PayChanges.moveProblem(date, to, loaded, loadedTiers)) {
-            null -> {
-                shell.replaceTop(SettingsRoute.change(to))
-                scope.launch {
-                    val ids = rates.moveChange(date, to) ?: return@launch
-                    messages.showUndo(RateFormat.moved(to)) {
-                        scope.launch { rates.moveTo(ids, date) }
-                        if (shell.top() == SettingsRoute.change(to)) shell.replaceTop(SettingsRoute.change(date))
-                    }
-                }
-            }
-            MoveProblem.TiersNotFirst -> messages.show(RateFormat.TIERS_NOT_FIRST)
-            MoveProblem.TiersBusy -> messages.show(RateFormat.tiersBusy(to))
-            is MoveProblem.Busy -> {
-                val what = listOfNotNull(typeNames[problem.typeId], problem.placeId?.let { placeNames[it] }).joinToString(" · ")
-                messages.show(RateFormat.busy(to, what))
-            }
-        }
-    }
-
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize()) {
-            TopBar(RateFormat.changeTitle(date), onBack = onBack)
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Dimens.space4)) {
-                SectionLabel(RateFormat.FROM)
-                PickBox(
-                    text = RateFormat.date(date),
-                    icon = PIcons.CalendarMonth,
-                    onClick = { picking = true },
-                    modifier = Modifier.fillMaxWidth().testTag(CHANGE_FROM_TAG),
-                )
-                Hint(if (PayChanges.started(date, today)) RateFormat.started(date) else RateFormat.CHANGE_NOTE)
-                if (empty) Hint(RateFormat.CHANGE_EMPTY)
-
-                SectionLabel(RateFormat.TIERS)
-                if (PayChanges.tiersEditable(date)) {
-                    val draft = RateRules.tierDraft(loadedTiers, date.yearMonth, defaultPtTypes(types))
-                    ListCard {
-                        NavRow(
-                            title = RateFormat.tiers(draft, null),
-                            subtitle = RateFormat.changeTiers(change.tiers, draft),
-                            onClick = { shell.open(SettingsRoute.tiersAt(date.yearMonth)) },
-                            modifier = Modifier.testTag(CHANGE_TIERS_TAG),
-                        )
-                    }
-                } else {
-                    Hint(RateFormat.TIERS_FIRST_ONLY)
-                }
-
-                SectionLabel(RateFormat.RATES)
-                ListCard {
-                    types.forEachIndexed { index, type ->
-                        if (index > 0) RowDivider()
-                        NavRow(
-                            title = type.name,
-                            subtitle = RateFormat.changeType(type.id in change.typeIds, RateFormat.summary(cells(type, places, loaded, date), type.payUnit)),
-                            onClick = { shell.open(SettingsRoute.rateAt(type.id, date)) },
-                            modifier = Modifier.testTag(changeTypeTag(type.name)),
-                        )
-                    }
-                }
-                if (!empty) {
-                    Spacer(Modifier.height(Dimens.space4))
-                    OutlineButton(RateFormat.DELETE_CHANGE, { deleting = true }, Modifier.fillMaxWidth().testTag(DELETE_CHANGE_TAG))
-                }
-                Spacer(Modifier.height(Dimens.space6))
-            }
-        }
-        if (picking) {
-            DatePickerPanel(date, { picking = false; move(it) }, { picking = false })
-        }
-        if (deleting) {
-            val orphans = PayChanges.orphans(date, loaded).map { (typeId, placeId) ->
-                listOfNotNull(typeNames[typeId], placeId?.let { placeNames[it] }).joinToString(" · ")
-            }
-            Panel(RateFormat.deleteTitle(date), onDismiss = { deleting = false }) {
-                Text(RateFormat.DELETE_TEXT, style = MaterialTheme.typography.bodyMedium, color = PersonalkaTheme.colors.text)
-                if (orphans.isNotEmpty()) {
-                    Text(RateFormat.orphans(orphans), style = MaterialTheme.typography.bodyMedium, color = PersonalkaTheme.colors.text)
-                }
-                PanelActions(
-                    primary = RateFormat.DELETE,
-                    onPrimary = {
-                        deleting = false
-                        onBack()
-                        scope.launch {
-                            val ids = rates.deleteChange(date)
-                            messages.showUndo(RateFormat.deleted(date)) { scope.launch { rates.restore(ids) } }
-                        }
-                    },
-                    secondary = RateFormat.KEEP,
-                    onSecondary = { deleting = false },
-                )
-            }
-        }
-    }
-}
 
 /**
  * Ставки одного типа (ТЗ 3.3, шаг 5.50): «Действуют с», по местам — ставка (база) и, если ставка зависит от ступени,
@@ -569,10 +384,13 @@ internal fun TierEditor(
     messages: MessageState,
     scope: CoroutineScope,
     onBack: () -> Unit,
+    places: List<LocationEntity>,
     fixedMonth: YearMonth? = null,
 ) {
     val versions by remember(rates) { rates.tiers }.collectAsState(initial = null)
+    val savedRates by remember(rates) { rates.rates }.collectAsState(initial = null)
     val loaded = versions ?: return
+    val loadedRates = savedRates ?: return
     var monthText by rememberSaveable { mutableStateOf((fixedMonth ?: RateRules.defaultTierMonth(today)).toString()) }
     val month = YearMonth.parse(monthText)
     val initial = RateRules.tierDraft(loaded, month, defaultPtTypes(types))
@@ -584,12 +402,23 @@ internal fun TierEditor(
     var picking by rememberSaveable { mutableStateOf(false) }
     // Архивный тип виден, только пока он в списке: снять отметку можно, поставить новую — нет.
     val countable = types.filter { it.kind != TrainingKind.DUTY && (!it.archived || it.id in pt) }
-    val problem = if (enabled) RateRules.tierRowsProblem(thresholds, bonuses) else null
+    val rows = RateRules.filledRows(thresholds, bonuses)
+    val problem = if (enabled) RateRules.tierRowsProblem(thresholds.take(rows), bonuses.take(rows)) else null
     val from = RateRules.tierFrom(month)
+    val states = countable.associate { it.id to RateTable.bonusState(loadedRates, it.table(), from) }
+    val getting = states.filterValues { it != BonusState.NONE }.keys.toList()
+    var gets by rememberSaveable(monthText) { mutableStateOf(getting) }
+
+    // Бонус включают впервые — его получают виды, что идут в счёт и отмечены «Получает бонус», даже если
+    // их ставки вписаны раньше без надбавки.
+    fun turn(on: Boolean) {
+        enabled = on
+        if (!initial.enabled) gets = if (on) (getting + countable.filter { it.tierDependent && it.id in pt }.map { it.id }).distinct() else getting
+    }
 
     Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize()) {
-            TopBar(RateFormat.TIERS, onBack = onBack)
+        Column(Modifier.fillMaxSize().aboveKeyboard()) {
+            TopBar(RateFormat.BONUS, onBack = onBack)
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Dimens.space4)) {
                 if (fixedMonth == null) {
                     SectionLabel(RateFormat.TIERS_MONTH)
@@ -604,37 +433,44 @@ internal fun TierEditor(
                     Hint(RateFormat.changeTitle(from))
                 }
                 Spacer(Modifier.height(Dimens.space2))
-                SettingsGroup { SwitchRow(RateFormat.TIERS_ON, enabled, { enabled = it }, Modifier.testTag(TIERS_ON_TAG), subtitle = if (enabled) null else RateFormat.TIERS_ON_NOTE) }
+                SettingsGroup { SwitchRow(RateFormat.BONUS_ON, enabled, ::turn, Modifier.testTag(TIERS_ON_TAG), subtitle = if (enabled) RateFormat.BONUS_ON_NOTE else RateFormat.BONUS_OFF_NOTE) }
                 if (enabled) {
                     TierRows(thresholds, { thresholds = it }, bonuses, { bonuses = it }, ::tierFromTag, ::tierBonusTag, problem)
-                }
-                SectionLabel(RateFormat.AS_PT)
-                ListCard {
-                    countable.forEachIndexed { index, type ->
-                        if (index > 0) RowDivider()
-                        CheckRow(
-                            title = type.name + if (type.archived) " · в архиве" else "",
-                            checked = type.id in pt,
-                            onToggle = { on -> pt = if (on) pt + type.id else pt - type.id },
-                            modifier = Modifier.padding(horizontal = Dimens.space4).testTag(asPtTag(type.name)),
+                    // Пример — вид, у которого уже есть ставка: сумма целиком понятнее одной надбавки.
+                    fun paidAt(type: TrainingTypeEntity) = places.firstOrNull { RateTable.value(loadedRates, RateCell(type.id, it.id), from) != null }
+                    val common = countable.filter { it.id in gets && states[it.id] != BonusState.OWN }
+                    val sample = common.firstOrNull { paidAt(it) != null } ?: common.firstOrNull()
+                    val place = sample?.let(::paidAt)
+                    if (problem == null && sample != null) {
+                        BonusCheck(
+                            title = RateFormat.checkTitle(sample.name, place?.shortName),
+                            base = place?.let { RateTable.value(loadedRates, RateCell(sample.id, it.id), from) },
+                            thresholds = thresholds.mapNotNull(RateRules::threshold),
+                            bonuses = RateRules.bonuses(bonuses.take(rows)),
                         )
                     }
                 }
-                Hint(RateFormat.AS_PT_NOTE)
+                SectionLabel(RateFormat.BONUS_TYPES)
+                BonusTypes(countable, states, pt, { pt = it }, gets, { gets = it })
+                Hint(RateFormat.BONUS_TYPES_NOTE)
                 Spacer(Modifier.height(Dimens.space6))
             }
             BottomAction(
                 text = "Сохранить",
                 enabled = problem == null,
                 onClick = {
-                    val parsed = thresholds.map(RateRules::threshold)
+                    val parsed = thresholds.take(rows).map(RateRules::threshold)
                     val draft = TierDraft(
                         enabled = enabled,
                         thresholds = if (parsed.isNotEmpty() && parsed.all { it != null }) parsed.filterNotNull() else initial.thresholds,
                         ptTypeIds = pt.toSet(),
                         bonuses = if (enabled) RateRules.bonuses(bonuses.take(parsed.size)) else initial.bonuses,
                     )
-                    scope.launch { rates.saveTiers(month, draft) }
+                    val switched = countable.filter { (it.id in gets) != (states[it.id] != BonusState.NONE) }
+                    scope.launch {
+                        if (draft != initial || loaded.isEmpty()) rates.saveTiers(month, draft)
+                        switched.forEach { rates.saveBonus(it.id, from, it.id in gets) }
+                    }
                     onBack()
                     messages.show(RateFormat.tiersSaved(from))
                 },
@@ -647,8 +483,8 @@ internal fun TierEditor(
 }
 
 /**
- * Строки ступеней «порог — надбавка» (шаг 5.50): ступень 2, 3, … — с какой ПТ и надбавка к ставкам «как в ступенях»;
- * «Ещё ступень» и «Убрать ступень» (последнюю). Общие у формы ступеней и мастера зарплаты. [problem] — ошибка строк.
+ * Строки бонуса «от 101 ПТ + 40 ₽» (шаги 5.50, 5.51): с какой ПТ за месяц и сколько прибавить; «✕» убирает строку,
+ * «Добавить ступень» — новая снизу. Общие у экрана бонуса и мастера зарплаты. [problem] — ошибка строк.
  */
 @Composable
 internal fun TierRows(
@@ -660,42 +496,192 @@ internal fun TierRows(
     bonusTag: (Int) -> String,
     problem: String?,
 ) {
-    thresholds.forEachIndexed { k, value ->
-        Row(Modifier.padding(top = Dimens.space2), horizontalArrangement = Arrangement.spacedBy(Dimens.space2)) {
-            Field(
-                RateFormat.tierFromLabel(k + 2),
-                value,
-                { v -> onThresholds(thresholds.toMutableList().also { it[k] = v }) },
-                Modifier.weight(1f),
-                error = if (value.isNotBlank() && RateRules.threshold(value) == null) "" else null,
-                keyboardOptions = NUMBER,
-                tag = fromTag(k),
-                placeholder = RateFormat.example(RateRules.exampleFrom(k + 2)),
-            )
-            val bonus = bonuses.getOrElse(k) { "" }
-            MoneyField(
-                RateFormat.TIER_BONUS,
-                bonus,
-                { v -> onBonuses(List(maxOf(bonuses.size, k + 1)) { bonuses.getOrElse(it) { "" } }.toMutableList().also { it[k] = v }) },
-                RateRules.moneyProblem(bonus) != null,
-                Modifier.weight(1f),
-                bonusTag(k),
-            )
+    val colors = PersonalkaTheme.colors
+    val all = List(maxOf(bonuses.size, thresholds.size)) { bonuses.getOrElse(it) { "" } }
+    SectionLabel(RateFormat.BONUS_ROWS)
+    ListCard {
+        thresholds.forEachIndexed { k, value ->
+            if (k > 0) RowDivider()
+            Row(
+                Modifier.fillMaxWidth().padding(start = Dimens.space4, end = Dimens.space1, top = Dimens.space1, bottom = Dimens.space1),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Dimens.space2),
+            ) {
+                Text(RateFormat.FROM_PT, style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                RowField(
+                    value, { v -> onThresholds(thresholds.toMutableList().also { it[k] = v }) }, Modifier.weight(1f).testTag(fromTag(k)),
+                    name = RateFormat.tierFromName(k + 2), error = value.isNotBlank() && RateRules.threshold(value) == null,
+                    placeholder = RateRules.exampleFrom(k + 2).toString(), keyboard = KeyboardType.Number,
+                )
+                Text(RateFormat.PER_PT, style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                Text("+", style = MaterialTheme.typography.titleSmall, color = colors.text)
+                RowField(
+                    all[k], { v -> onBonuses(all.toMutableList().also { it[k] = v }) }, Modifier.weight(1f).testTag(bonusTag(k)),
+                    name = RateFormat.tierBonusName(k + 2), error = RateRules.moneyProblem(all[k]) != null, placeholder = "0", keyboard = KeyboardType.Decimal,
+                )
+                Text("₽", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                if (thresholds.size > 1) {
+                    IconButton(
+                        onClick = {
+                            onThresholds(thresholds.filterIndexed { i, _ -> i != k })
+                            onBonuses(all.filterIndexed { i, _ -> i != k })
+                        },
+                        modifier = Modifier.testTag(if (k == thresholds.lastIndex) REMOVE_TIER_TAG else "$REMOVE_TIER_TAG-$k"),
+                    ) { Icon(PIcons.Close, RateFormat.REMOVE_ROW, tint = colors.textMuted) }
+                } else {
+                    Spacer(Modifier.width(Dimens.space2))
+                }
+            }
+        }
+        if (RateRules.canAddTier(thresholds.size)) {
+            RowDivider()
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clickable(role = Role.Button) { onThresholds(thresholds + ""); onBonuses(all.take(thresholds.size) + "") }
+                    .padding(horizontal = Dimens.space4)
+                    .testTag(ADD_TIER_TAG),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Dimens.space3),
+            ) {
+                Icon(PIcons.Add, null, tint = colors.text)
+                Text(RateFormat.BONUS_ADD, style = MaterialTheme.typography.titleSmall, color = colors.text)
+            }
         }
     }
     problem?.let { ErrorText(it) }
-    Row(Modifier.padding(top = Dimens.space2), horizontalArrangement = Arrangement.spacedBy(Dimens.space2)) {
-        if (RateRules.canAddTier(thresholds.size)) {
-            OutlineButton(RateFormat.ADD_TIER, { onThresholds(thresholds + ""); onBonuses(bonuses.take(thresholds.size) + "") }, Modifier.weight(1f).testTag(ADD_TIER_TAG))
-        }
-        if (thresholds.size > 1) {
-            OutlineButton(RateFormat.REMOVE_TIER, { onThresholds(thresholds.dropLast(1)); onBonuses(bonuses.take(thresholds.size - 1)) }, Modifier.weight(1f).testTag(REMOVE_TIER_TAG))
-        }
-    }
-    Hint(RateFormat.TIERS_BONUS_NOTE)
 }
 
-private val NUMBER = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next)
+/** Короткое поле в строке: подписи рядом, а не над ним; [name] читает программа чтения с экрана. */
+@Composable
+private fun RowField(
+    value: String,
+    onChange: (String) -> Unit,
+    modifier: Modifier,
+    name: String,
+    error: Boolean,
+    placeholder: String,
+    keyboard: KeyboardType,
+) {
+    val colors = PersonalkaTheme.colors
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val held = rememberHeldText(value, onChange)
+    BasicTextField(
+        value = held.shown,
+        onValueChange = held.onChange,
+        modifier = modifier.semantics {
+            contentDescription = name
+            if (error) this.error(name)
+        },
+        singleLine = true,
+        textStyle = MaterialTheme.typography.titleSmall.copy(color = colors.text, textAlign = TextAlign.Center),
+        cursorBrush = SolidColor(colors.primary),
+        keyboardOptions = KeyboardOptions(keyboardType = keyboard, imeAction = ImeAction.Next),
+        interactionSource = interaction,
+        decorationBox = { inner ->
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = Dimens.touch)
+                    .insetLevel(MaterialTheme.shapes.small, colors)
+                    .then(if (error || focused) Modifier.border(2.dp, if (error) colors.error else colors.primary, MaterialTheme.shapes.small) else Modifier)
+                    .padding(horizontal = Dimens.space2),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (value.isEmpty()) Text(placeholder, style = MaterialTheme.typography.titleSmall, color = colors.textMuted)
+                inner()
+            }
+        },
+    )
+}
+
+/** На сколько меняет число ПТ нажатие «−» и «+» в проверке. */
+private const val CHECK_STEP = 5
+
+/** «Проверка» (шаг 5.51): сколько выйдет за тренировку и за месяц при таком числе ПТ — считается тем же правилом, что зарплата. */
+@Composable
+private fun BonusCheck(title: String, base: Long?, thresholds: List<Int>, bonuses: List<Long?>) {
+    val colors = PersonalkaTheme.colors
+    val haptics = LocalHapticFeedback.current
+    var count by rememberSaveable { mutableStateOf(thresholds.firstOrNull() ?: TierRules.T2_FROM) }
+    val bonus = TierRules.bonus(bonuses, TierRules.tierOf(thresholds, count))
+    fun step(by: Int) {
+        haptics.tick()
+        count = (count + by).coerceIn(1, RateRules.MAX_TIER_FROM)
+    }
+    Column(
+        Modifier.padding(top = Dimens.space3).fillMaxWidth().clip(MaterialTheme.shapes.large).background(colors.doneContainer).padding(Dimens.space4),
+        verticalArrangement = Arrangement.spacedBy(Dimens.space1),
+    ) {
+        Text(title, style = MaterialTheme.typography.bodySmall, color = colors.onDoneContainer)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            IconButton({ step(-CHECK_STEP) }, Modifier.testTag(CHECK_LESS_TAG)) { Icon(PIcons.Remove, RateFormat.LESS, tint = colors.onDoneContainer) }
+            Text("$count", Modifier.testTag(CHECK_COUNT_TAG), style = MaterialTheme.typography.headlineSmall, color = colors.onDoneContainer)
+            IconButton({ step(CHECK_STEP) }, Modifier.testTag(CHECK_MORE_TAG)) { Icon(PIcons.Add, RateFormat.MORE, tint = colors.onDoneContainer) }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(if (base != null) RateFormat.checkEach(base, bonus) else RateFormat.checkBonus(bonus), Modifier.testTag(CHECK_EACH_TAG), style = MaterialTheme.typography.bodyMedium, color = colors.onDoneContainer)
+            if (base != null) Text(MoneyFormat.rub((base + bonus) * count), style = MaterialTheme.typography.titleSmall, color = colors.onDoneContainer)
+        }
+    }
+}
+
+/** Две галочки у вида: идёт ли в счёт ПТ и получает ли бонус. */
+@Composable
+private fun BonusTypes(
+    types: List<TrainingTypeEntity>,
+    states: Map<String, BonusState>,
+    counts: List<String>,
+    onCounts: (List<String>) -> Unit,
+    gets: List<String>,
+    onGets: (List<String>) -> Unit,
+) {
+    val colors = PersonalkaTheme.colors
+    val haptics = LocalHapticFeedback.current
+    @Composable
+    fun Tick(list: List<String>, id: String, onChange: (List<String>) -> Unit, name: String, tag: String) {
+        val on = id in list
+        Box(
+            Modifier
+                .width(CHECK_COLUMN)
+                .heightIn(min = 56.dp)
+                .toggleable(on, role = Role.Checkbox) { haptics.toggle(it); onChange(if (it) list + id else list - id) }
+                .semantics { contentDescription = name }
+                .testTag(tag),
+            contentAlignment = Alignment.Center,
+        ) { CheckBox(on) }
+    }
+    ListCard {
+        Row(Modifier.fillMaxWidth().padding(start = Dimens.space4, top = Dimens.space2, bottom = Dimens.space1), verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.weight(1f))
+            listOf(RateFormat.BONUS_COUNTS, RateFormat.BONUS_GETS).forEach {
+                Text(it, Modifier.width(CHECK_COLUMN), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+            }
+        }
+        types.forEach { type ->
+            RowDivider()
+            Row(Modifier.fillMaxWidth().padding(start = Dimens.space4), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(type.name + if (type.archived) " · в архиве" else "", style = MaterialTheme.typography.titleSmall, color = colors.text)
+                    if (states[type.id] == BonusState.OWN && type.id in gets) {
+                        Text(RateFormat.BONUS_OWN, style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                    }
+                }
+                Tick(counts, type.id, onCounts, "${type.name}: ${RateFormat.BONUS_COUNTS}", asPtTag(type.name))
+                Tick(gets, type.id, onGets, "${type.name}: ${RateFormat.BONUS_GETS}", bonusTypeTag(type.name))
+            }
+        }
+    }
+}
+
+private val CHECK_COLUMN = 88.dp
+
+internal const val CHECK_LESS_TAG = "bonus-check-less"
+internal const val CHECK_MORE_TAG = "bonus-check-more"
+internal const val CHECK_COUNT_TAG = "bonus-check-count"
+internal const val CHECK_EACH_TAG = "bonus-check-each"
 
 /** Поле суммы: цифры с запятой, ошибка — рамкой (текст ошибки — один под строкой полей). */
 @Composable
@@ -712,7 +698,7 @@ private fun MoneyField(label: String, value: String, onChange: (String) -> Unit,
 }
 
 @Composable
-private fun Hint(text: String) {
+internal fun Hint(text: String) {
     Text(
         text,
         modifier = Modifier.padding(top = Dimens.space2),

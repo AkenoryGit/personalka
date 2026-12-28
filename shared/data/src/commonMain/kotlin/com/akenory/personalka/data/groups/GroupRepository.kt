@@ -205,7 +205,7 @@ class GroupRepository(private val db: PersonalkaDatabase, private val clock: () 
             id = Ids.newId(now),
             sync = SyncFields.new(coach.id, now),
             name = draft.name.trim(),
-            typeId = requireNotNull(draft.typeId) { "Тип группы не выбран" },
+            typeId = requireNotNull(draft.typeId) { "Вид группы не выбран" },
             locationId = requireNotNull(draft.locationId) { "Место группы не выбрано" },
         ).with(draft.sharing)
         clients.upsertGroup(group)

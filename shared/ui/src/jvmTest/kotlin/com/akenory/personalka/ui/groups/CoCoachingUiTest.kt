@@ -13,7 +13,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
@@ -98,7 +97,7 @@ class CoCoachingUiTest {
         onNodeWithTag(COLLEAGUES_ROW_TAG).assertDoesNotExist()
         runBlocking { settings.salary.saveCoCoaching(true) }
         awaitNode(hasTestTag(COLLEAGUES_ROW_TAG))
-        onNodeWithTag(COLLEAGUES_ROW_TAG).assertContentDescriptionContains(MoreFormat.COLLEAGUES_NOTE, substring = true).performClick()
+        onNodeWithTag(COLLEAGUES_ROW_TAG).performScrollTo().assertContentDescriptionContains(MoreFormat.COLLEAGUES_NOTE, substring = true).performClick()
 
         awaitNode(hasText(CoCoachingFormat.EMPTY))
         onNodeWithText(CoCoachingFormat.NEW).performClick()
@@ -130,12 +129,12 @@ class CoCoachingUiTest {
         runBlocking { settings.salary.saveCoCoaching(true) }
         openMore(null, account)
         awaitNode(hasTestTag(COLLEAGUES_ROW_TAG))
-        onNodeWithTag(COLLEAGUES_ROW_TAG).performClick()
+        onNodeWithTag(COLLEAGUES_ROW_TAG).performScrollTo().performClick()
         awaitNode(hasText(CoCoachingFormat.EMPTY))
         onNodeWithText(CoCoachingFormat.NEW).performClick()
         awaitNode(hasText("Сохранить"))
         onNodeWithTag(COLLEAGUE_NAME_TAG).performTextInput("Лена")
-        onNodeWithTag(colleagueSchemeTag(PaySchemeKind.NONE)).assertIsOn()
+        onNodeWithTag(colleagueSchemeTag(PaySchemeKind.NONE)).assertIsSelected()
         onNodeWithTag(colleagueSchemeTag(PaySchemeKind.HALF_OFFICIAL)).performClick()
         onNodeWithText("Сохранить").performClick()
 

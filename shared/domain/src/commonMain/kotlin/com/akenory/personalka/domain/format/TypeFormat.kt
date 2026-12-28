@@ -106,13 +106,13 @@ object TypeFormat {
      */
     fun sameShade(names: List<String>): String? = when (names.size) {
         0 -> null
-        1 -> "Такой же оттенок у типа «${names.single()}»"
-        else -> "Такой же оттенок у типов " + names.dropLast(1).joinToString(", ") { "«$it»" } + " и «${names.last()}»"
+        1 -> "Такой же оттенок у вида «${names.single()}»"
+        else -> "Такой же оттенок у видов " + names.dropLast(1).joinToString(", ") { "«$it»" } + " и «${names.last()}»"
     }
 
     /** Строка «Мест и типов» в настройках: «3 места · 9 типов». */
     fun placesAndTypes(places: Int, types: Int): String =
-        RuText.count(places, "место", "места", "мест") + DOT + RuText.count(types, "тип", "типа", "типов")
+        RuText.count(places, "место", "места", "мест") + DOT + RuText.count(types, "вид", "вида", "видов")
 
     // --- Оплата напрямую от клиента (шаг 5.3с) ---
 
@@ -120,6 +120,6 @@ object TypeFormat {
     const val DIRECT_SHORT = "оплата напрямую"
     const val DIRECT_TITLE = "Клиент платит мне напрямую"
     const val DIRECT_HINT = "Не через кассу клуба — например, выезд к клиенту. Заработок считается отдельно: без счёта ПТ, ступени, налога и сверки с 1С"
-    const val RATE_NOTE = "Ставку задайте в «Ставках». Пока её нет, тренировки этого типа будут в «Нужно сделать»."
+    const val RATE_NOTE = "Ставку задайте в «Ставках». Пока её нет, тренировки этого вида будут в «Нужно сделать»."
     const val PRICE_NOTE = "Цену тренировки задайте в «Ставках» — по ней считается заработок напрямую."
 }

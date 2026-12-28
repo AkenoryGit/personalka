@@ -121,7 +121,7 @@ object TrainingFormat {
         if (dayChanged) add("Новый день — ${DateFormat.short(start.date)}.")
         if (timeChanged) add("Новое время — ${DateFormat.timeRange(start, end)}.")
         if (place != null) add("Новое место — $place.")
-        if (type != null) add("Новый тип — $type.")
+        if (type != null) add("Новый вид — $type.")
         if (clientsChanged) add("Другие клиенты.")
     }.joinToString(" ")
 

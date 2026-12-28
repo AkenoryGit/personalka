@@ -133,6 +133,14 @@ class FormatTest {
         assertEquals("мая", DateFormat.monthGenitive(LocalDate(2026, 5, 9)))
     }
 
+    /** Узкая шапка календаря (шаг 5.51): год пропадает только у текущего. */
+    @Test
+    fun monthForNarrowHeader() {
+        val today = LocalDate(2026, 10, 20)
+        assertEquals(listOf("Октябрь_2026", "Октябрь", "Окт_2026", "Окт").map(::s), DateFormat.monthYearOptions(today, today))
+        assertEquals(listOf("Май_2027", "Май").map(::s), DateFormat.monthYearOptions(LocalDate(2027, 5, 1), today))
+    }
+
     @Test
     fun weekStartsOnMonday() {
         val monday = LocalDate(2026, 10, 19)

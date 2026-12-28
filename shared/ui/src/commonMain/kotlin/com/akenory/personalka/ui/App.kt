@@ -1,5 +1,7 @@
 package com.akenory.personalka.ui
 
+import com.akenory.personalka.ui.components.FeelProvider
+import com.akenory.personalka.ui.components.FeelState
 import com.akenory.personalka.domain.format.ClientFormat
 import com.akenory.personalka.ui.theme.screenBackground
 import androidx.compose.foundation.background
@@ -141,7 +143,8 @@ fun App(
     var theme by remember(prefs) { mutableStateOf(AppTheme.of(prefs.string(DevicePrefs.APP_THEME))) }
     val dark = theme.isDark(isSystemInDarkTheme())
     LaunchedEffect(theme, dark) { onTheme(theme, dark) }
-    PersonalkaTheme(dark = dark) {
+    val feel = remember(prefs) { FeelState(prefs) }
+    PersonalkaTheme(dark = dark) { FeelProvider(feel) {
         val shell = rememberShellState()
         val messages = remember { MessageState() }
         val now = rememberClubNow(clock)
@@ -527,6 +530,7 @@ fun App(
                                 prefs.putString(DevicePrefs.APP_THEME, it.code)
                             },
                             about = about,
+                            feel = feel,
                         )
                     }
                     form?.let { key ->
@@ -603,7 +607,7 @@ fun App(
                 }
             }
         }
-    }
+    } }
 }
 
 /** Правило списания по умолчанию, пока настройка не прочитана (4.2): 1 час. */

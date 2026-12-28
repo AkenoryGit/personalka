@@ -17,7 +17,7 @@ object CalendarSearchFormat {
 
     /** Подсказки без слова: «Мои дела» — чип «Дела и напоминания». */
     const val HINT_ALL = "Напишите фамилию, группу, место или дело. Все свои дела — чип «Дела и напоминания»"
-    const val HINT_TRAININGS = "Напишите фамилию, группу, тип или место"
+    const val HINT_TRAININGS = "Напишите фамилию, группу, вид или место"
     const val NOTHING = "Ничего не нашлось"
     const val NO_TASKS = "Впереди дел и напоминаний нет"
     const val NOTHING_AHEAD = "Впереди ничего нет"

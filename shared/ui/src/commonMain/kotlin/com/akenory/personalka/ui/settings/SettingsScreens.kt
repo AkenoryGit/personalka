@@ -64,8 +64,10 @@ import com.akenory.personalka.domain.format.RateFormat
 import com.akenory.personalka.domain.format.ReminderFormat
 import com.akenory.personalka.domain.format.TypeFormat
 import com.akenory.personalka.domain.model.TrainingKind
+import com.akenory.personalka.domain.money.RateCell
 import com.akenory.personalka.domain.reference.CoachName
 import com.akenory.personalka.domain.reference.ReferenceRules
+import com.akenory.personalka.domain.format.MoreFormat
 import com.akenory.personalka.ui.components.BottomAction
 import com.akenory.personalka.ui.components.EditableAvatar
 import com.akenory.personalka.ui.components.Field
@@ -102,6 +104,9 @@ object SettingsRoute {
     const val PLACES = "settings/places"
     const val CALENDAR = "settings/calendar"
     const val REMINDERS = "settings/reminders"
+    const val CANCELS = "settings/cancels"
+    const val DIARY = "settings/diary"
+    const val LOOK = "settings/look"
     const val DATA = "settings/data"
     const val SERVER = "settings/server"
     const val EXPORTS = "settings/exports"
@@ -111,9 +116,13 @@ object SettingsRoute {
     const val CABINETS = "settings/cabinets"
     const val RATES = "settings/rates"
     const val TIERS = "settings/tiers"
+    const val BONUS_TYPES = "settings/bonus-types"
+    private const val RATES_EDIT = "settings/rates-edit"
+    private const val CELL = "|"
     const val PAY_DAY = "settings/pay-day"
     const val SCHEME = "settings/scheme"
     const val FORECAST = "settings/forecast"
+    const val PAY_EXTRA = "settings/pay-extra"
     const val COLLEAGUES = "settings/colleagues"
     private const val CHANGE = "settings/pay-change/"
     private const val AT = '@'
@@ -132,6 +141,12 @@ object SettingsRoute {
     /** Ставки типа в изменении оплаты с [date] (шаг 5.50): дата формы не меняется. */
     fun rateAt(typeId: String, date: LocalDate) = "$RATE$typeId$AT$date"
 
+    /** Правка таблицы ставок (шаг 5.51), сразу в клетке [cell]. */
+    fun ratesEdit(cell: RateCell? = null) = if (cell == null) RATES_EDIT else listOf(RATES_EDIT, cell.typeId, cell.placeId.orEmpty(), if (cell.spt) "1" else "").joinToString(CELL)
+
+    /** «Другой бонус у отдельного вида» в условиях с [date]. */
+    fun bonusTypesAt(date: LocalDate) = "$BONUS_TYPES$AT$date"
+
     /** Изменение оплаты с [date] (шаг 5.50). */
     fun change(date: LocalDate) = CHANGE + date
 
@@ -144,8 +159,13 @@ object SettingsRoute {
             route.startsWith(COLLEAGUE)
 
     /** Форма с «✕» во весь экран: на сложенном Fold нижняя панель прячется (макеты «Новый тип»). */
-    fun isForm(route: String?): Boolean = route != null && (route.startsWith(PLACE) || route.startsWith(TYPE) || route.startsWith(COLLEAGUE))
+    fun isForm(route: String?): Boolean = route != null && (route.startsWith(PLACE) || route.startsWith(TYPE) || route.startsWith(COLLEAGUE) || isRatesEdit(route) || route.startsWith(CHANGE))
 
+    internal fun isRatesEdit(route: String): Boolean = route.startsWith(RATES_EDIT)
+    internal fun editCell(route: String): RateCell? =
+        route.split(CELL).takeIf { it.size == 4 }?.let { (_, type, place, spt) -> RateCell(type, place.ifEmpty { null }, spt.isNotEmpty()) }
+    internal fun bonusTypesDate(route: String): LocalDate? =
+        route.substringAfter("$BONUS_TYPES$AT", "").ifEmpty { null }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
     internal fun placeId(route: String): String? = route.removePrefix(PLACE).takeIf { route.startsWith(PLACE) && it != "new" }
     internal fun typeId(route: String): String? = route.removePrefix(TYPE).takeIf { route.startsWith(TYPE) && it != "new" }
     internal fun rateTypeId(route: String): String? = route.removePrefix(RATE).substringBefore(AT).takeIf { route.startsWith(RATE) }
@@ -159,6 +179,9 @@ object SettingsRoute {
 }
 
 internal const val PROFILE_ROW_TAG = "settings-profile"
+internal const val CANCELS_ROW_TAG = "settings-cancels"
+internal const val DIARY_ROW_TAG = "settings-diary"
+internal const val LOOK_ROW_TAG = "settings-look"
 internal const val SERVER_ROW_TAG = "settings-server"
 internal const val EXPORTS_ROW_TAG = "settings-exports"
 internal const val HELPER_ROW_TAG = "settings-helper"
@@ -206,12 +229,15 @@ fun SettingsScreen(
     val close: () -> Unit = { shell.back() }
 
     when {
-        route == SettingsRoute.RATES -> RatesScreen(settings.rates, activePlaces, activeTypes, now.date, shell, onBack)
-        route == SettingsRoute.TIERS -> TierEditor(settings.rates, loadedTypes, now.date, messages, scope, close)
+        route == SettingsRoute.RATES -> RatesScreen(settings, openFeatures(account, now.date), activePlaces, activeTypes, now.date, shell, onBack)
+        SettingsRoute.isRatesEdit(route) -> RatesEditScreen(settings.rates, activePlaces, activeTypes, now.date, SettingsRoute.editCell(route), shell, messages, scope)
+        route.startsWith(SettingsRoute.BONUS_TYPES) ->
+            OtherBonusScreen(settings.rates, activePlaces, activeTypes, now.date, SettingsRoute.bonusTypesDate(route), shell, close)
+        route == SettingsRoute.TIERS -> TierEditor(settings.rates, loadedTypes, now.date, messages, scope, close, activePlaces)
         SettingsRoute.tiersMonth(route) != null ->
-            TierEditor(settings.rates, loadedTypes, now.date, messages, scope, close, fixedMonth = SettingsRoute.tiersMonth(route))
+            TierEditor(settings.rates, loadedTypes, now.date, messages, scope, close, activePlaces, fixedMonth = SettingsRoute.tiersMonth(route))
         SettingsRoute.changeDate(route) != null ->
-            PayChangeScreen(settings.rates, SettingsRoute.changeDate(route)!!, activePlaces, activeTypes, now.date, shell, messages, scope, close)
+            PayChangeScreen(settings.rates, SettingsRoute.changeDate(route)!!, activePlaces, activeTypes, now.date, shell, messages, scope)
         SettingsRoute.rateTypeId(route) != null -> {
             val type = loadedTypes.firstOrNull { it.id == SettingsRoute.rateTypeId(route) } ?: return
             RateEditor(settings.rates, type, activePlaces, loadedTypes, now.date, messages, scope, close, fixedDate = SettingsRoute.rateDate(route))
@@ -220,16 +246,19 @@ fun SettingsScreen(
         route == SettingsRoute.NEW_COLLEAGUE -> ColleagueEditor(settings, null, openFeatures(account, now.date), now.date, messages, scope, close)
         SettingsRoute.colleagueId(route) != null -> ColleagueEditor(settings, SettingsRoute.colleagueId(route), openFeatures(account, now.date), now.date, messages, scope, close)
         route == SettingsRoute.CABINETS -> if (cabinets) CabinetSettingsScreen(settings, messages, scope, onBack, close)
-        route == SettingsRoute.CALENDAR -> CalendarSettingsScreen(calendar.settings, now, messages, scope, onForm, onBack)
+        route == SettingsRoute.CALENDAR -> CalendarSettingsScreen(calendar.settings, now, messages, scope, onForm, onBack, reminders = calendar.reminders)
+        route == SettingsRoute.CANCELS -> CancelSettingsScreen(calendar.settings, calendar.reminders, notifications, scope, onBack)
+        route == SettingsRoute.DIARY -> DiarySettingsScreen(calendar.reminders, notifications, scope, onBack)
         route == SettingsRoute.VACATION -> CalendarSettingsScreen(calendar.settings, now, messages, scope, onForm, onBack, vacation = true)
         route == SettingsRoute.REMINDERS -> ReminderSettingsScreen(calendar.reminders, reminders, notifications, scope, onBack, watch)
-        route == SettingsRoute.DATA -> backup?.let { DataSettingsScreen(it, DataPart.BACKUP, messages, scope, onBack) }
+        route == SettingsRoute.DATA -> backup?.let { DataSettingsScreen(it, DataPart.BACKUP, messages, scope, onBack, onExports = { shell.open(SettingsRoute.EXPORTS) }) }
         route == SettingsRoute.EXPORTS -> backup?.let { DataSettingsScreen(it, DataPart.EXPORTS, messages, scope, onBack) }
         route == SettingsRoute.HELPER -> account?.let { HelperScreen(it, messages, onBack) }
-        route == SettingsRoute.SERVER -> backup?.let { DataSettingsScreen(it, DataPart.SERVER, messages, scope, onBack, account, now, sync) { shell.open(SettingsRoute.ACCOUNT) } }
+        route == SettingsRoute.SERVER -> backup?.let { DataSettingsScreen(it, DataPart.SERVER, messages, scope, onBack, account, now, sync, onAccount = { shell.open(SettingsRoute.ACCOUNT) }) }
         route == SettingsRoute.ACCOUNT -> account?.let { AccountScreen(it, settings, now, messages, scope, close, sync) }
-        route == SettingsRoute.PROFILE -> ProfileScreen(settings, openFeatures(account, now.date), now.date, shell, scope, messages, onBack, close)
+        route == SettingsRoute.PROFILE -> ProfileScreen(settings, scope, messages, onBack, close)
         route == SettingsRoute.PAY_DAY -> PayDayEditor(settings, now.date, messages, scope, close)
+        route == SettingsRoute.PAY_EXTRA -> PayExtraScreen(settings, shell, scope, close)
         route == SettingsRoute.FORECAST -> ForecastTypesScreen(settings, scope, close)
         route == SettingsRoute.SCHEME -> SchemeEditor(settings, openFeatures(account, now.date), now.date, messages, scope, close)
         route == SettingsRoute.PLACES -> PlacesAndTypes(loadedPlaces, loadedTypes, shell, settings, scope, onBack = onBack)
@@ -246,14 +275,14 @@ fun SettingsScreen(
             onClose = close,
         )
         route == SettingsRoute.NEW_TYPE -> TypeEditor(
-            title = "Новый тип",
+            title = "Новый вид тренировки",
             initial = ReferenceRules.newType(activeTypes.filter { it.kind != TrainingKind.DUTY }.map { it.shade }),
             others = activeTypes.map { it.draft() },
             places = activePlaces.map { it.draft() },
             onSave = { draft ->
                 scope.launch { settings.addType(draft) }
                 close()
-                messages.show("Тип «${draft.name.trim()}» добавлен")
+                messages.show("«${draft.name.trim()}» — добавлено")
             },
             onClose = close,
         )
@@ -309,11 +338,11 @@ fun SettingsScreen(
 }
 
 /**
- * «Профиль» (5.16): ФИО тренера с «Сохранить»; ниже — категория и схема выплат с датой, ожидаемый аванс
- * (в схеме) и «Совместное ведение групп» (шаг 3.6б).
+ * «Профиль» (5.16): аватарка, ФИО тренера с «Сохранить» и «Совместное ведение групп» (шаг 3.6б). День зарплаты и
+ * схема выплат — в «Оплате» (шаг 5.51).
  */
 @Composable
-private fun ProfileScreen(settings: SettingsRepository, open: Set<Feature>, today: LocalDate, shell: ShellState, scope: CoroutineScope, messages: MessageState, onBack: (() -> Unit)?, onClose: () -> Unit) {
+private fun ProfileScreen(settings: SettingsRepository, scope: CoroutineScope, messages: MessageState, onBack: (() -> Unit)?, onClose: () -> Unit) {
     val coach by remember(settings) { settings.coach }.collectAsState(initial = null)
     val loaded = coach ?: return
     var last by rememberSaveable(loaded.id) { mutableStateOf(loaded.lastName) }
@@ -343,7 +372,7 @@ private fun ProfileScreen(settings: SettingsRepository, open: Set<Feature>, toda
                 style = MaterialTheme.typography.bodySmall,
                 color = PersonalkaTheme.colors.textMuted,
             )
-            Column { ProfileSalaryRows(settings, open, today, shell, scope) }
+            CoCoachingRow(settings, scope)
             Spacer(Modifier.height(Dimens.space2))
         }
         BottomAction(
@@ -377,7 +406,7 @@ private fun PlacesAndTypes(
     val archivedPlaces = places.filter { it.archived }
     val firstPlace = PlaceColor.of(active.firstOrNull()?.color)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        TopBar("Места и типы", onBack = onBack)
+        TopBar(MoreFormat.PLACES, onBack = onBack)
         Column(Modifier.padding(horizontal = Dimens.space4)) {
             HeaderWithAction("Места", "Место", ADD_PLACE_TAG) { shell.open(SettingsRoute.NEW_PLACE) }
             ListCard {
@@ -393,7 +422,7 @@ private fun PlacesAndTypes(
             }
 
             Spacer(Modifier.height(Dimens.space4))
-            HeaderWithAction("Типы тренировок", "Новый тип", ADD_TYPE_TAG) { shell.open(SettingsRoute.NEW_TYPE) }
+            HeaderWithAction("Виды тренировок", "Новый вид", ADD_TYPE_TAG) { shell.open(SettingsRoute.NEW_TYPE) }
             ListCard {
                 (types.filter { !it.archived } + types.filter { it.archived }).forEachIndexed { index, type ->
                     if (index > 0) RowDivider()

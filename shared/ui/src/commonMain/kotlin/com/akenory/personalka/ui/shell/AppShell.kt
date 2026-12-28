@@ -1,5 +1,10 @@
 package com.akenory.personalka.ui.shell
 
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.runtime.remember
+import com.akenory.personalka.ui.components.enterOn
+import com.akenory.personalka.ui.components.pressScale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -109,8 +114,19 @@ fun AppShell(
                 LocalWide provides wide,
                 LocalContentBottomPadding provides contentPadding.calculateBottomPadding(),
             ) {
-                holder.SaveableStateProvider(shell.section.name) {
-                    content(shell.section)
+                // Шаг 5.51: раздел проявляется на месте, экран поверх — подъезжает справа, «Назад» — слева.
+                val depth = shell.stack().size
+                val before = remember { Depth(shell.section, depth) }
+                val shift = {
+                    val from = if (before.section != shell.section) 0.dp else if (depth >= before.size) ENTER_SHIFT else -ENTER_SHIFT
+                    before.section = shell.section
+                    before.size = depth
+                    from
+                }
+                Box(Modifier.fillMaxSize().enterOn(shell.section to if (wide) null else shell.stack().lastOrNull(), shift)) {
+                    holder.SaveableStateProvider(shell.section.name) {
+                        content(shell.section)
+                    }
                 }
             }
         }
@@ -146,6 +162,10 @@ fun AppShell(
     }
 }
 
+private class Depth(var section: Section, var size: Int)
+
+private val ENTER_SHIFT = 24.dp
+
 /**
  * Кнопка «+» — новая тренировка (шаг 5.13а): «Сияние» с белым «+», уровень «сверху», 56 dp, скругление 16.
  * Одна на экран и не меняется: другое действие — это обычная кнопка.
@@ -154,12 +174,14 @@ fun AppShell(
 private fun NewTrainingButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colors = PersonalkaTheme.colors
     val shape = MaterialTheme.shapes.large
+    val press = remember { MutableInteractionSource() }
     Box(
         modifier
             .size(56.dp)
+            .pressScale(press)
             .raised(shape, colors, elevation = 10)
             .background(AuroraBrush)
-            .clickable(role = Role.Button, onClickLabel = "Новая тренировка", onClick = onClick)
+            .clickable(press, LocalIndication.current, role = Role.Button, onClickLabel = "Новая тренировка", onClick = onClick)
             .testTag(FAB_TAG),
         contentAlignment = Alignment.Center,
     ) {
@@ -172,7 +194,7 @@ private fun NewTrainingButton(onClick: () -> Unit, modifier: Modifier = Modifier
  * Действия справа (индикатор синхронизации, «…») добавят экраны, которым они нужны.
  */
 @Composable
-fun TopBar(title: String, modifier: Modifier = Modifier, onBack: (() -> Unit)? = null, close: Boolean = false) {
+fun TopBar(title: String, modifier: Modifier = Modifier, onBack: (() -> Unit)? = null, close: Boolean = false, action: (@Composable () -> Unit)? = null) {
     val colors = PersonalkaTheme.colors
     Row(
         modifier = modifier
@@ -194,11 +216,12 @@ fun TopBar(title: String, modifier: Modifier = Modifier, onBack: (() -> Unit)? =
         }
         Text(
             text = title,
-            modifier = Modifier.semantics { heading() },
+            modifier = Modifier.weight(1f).semantics { heading() },
             style = MaterialTheme.typography.headlineSmall,
             color = colors.text,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (action != null) action()
     }
 }

@@ -1,5 +1,13 @@
 package com.akenory.personalka.ui.about
 
+import com.akenory.personalka.ui.components.FeelState
+import com.akenory.personalka.ui.settings.LOOK_HAPTICS_TAG
+import com.akenory.personalka.ui.settings.LOOK_MOTION_TAG
+import com.akenory.personalka.ui.settings.LOOK_THEME_TAG
+import com.akenory.personalka.ui.settings.LOOK_ROW_TAG
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
@@ -89,7 +97,15 @@ class AboutUiTest {
         onNodeWithTag(navTag(Section.MORE)).performClick()
         awaitNode(hasTestTag(moreRowTag(MoreItem.ABOUT)))
         onNodeWithTag(moreRowTag(MoreItem.ABOUT)).performScrollTo().performClick()
-        awaitNode(hasTestTag(ABOUT_THEME_TAG))
+        awaitNode(hasText("0.1.567"))
+    }
+
+    /** Тема — в «Оформлении» (шаг 5.51). */
+    private fun ComposeUiTest.openLook() {
+        onNodeWithContentDescription("Назад").performClick()
+        awaitNode(hasTestTag(LOOK_ROW_TAG))
+        onNodeWithTag(LOOK_ROW_TAG).performScrollTo().performClick()
+        awaitNode(hasTestTag(LOOK_THEME_TAG))
     }
 
     @Test
@@ -98,9 +114,10 @@ class AboutUiTest {
         var dark: Boolean? = null
         start(prefs, onTheme = { _, d -> dark = d })
         onNodeWithText("0.1.567").assertExists()
-        onNodeWithText(AboutFormat.theme(AppTheme.SYSTEM)).assertIsSelected()
-        // Без платформы (iPhone, тесты) — только тема и версия.
+        // Без платформы (iPhone, тесты) — только версия.
         absent(ABOUT_CHECK_TAG)
+        openLook()
+        onNodeWithText(AboutFormat.theme(AppTheme.SYSTEM)).assertIsSelected()
 
         onNodeWithText(AboutFormat.theme(AppTheme.DARK)).performClick()
         waitUntil(timeoutMillis = 5_000) { dark == true }
@@ -113,11 +130,25 @@ class AboutUiTest {
     }
 
     @Test
+    fun motionAndHapticsCanBeTurnedOff() = runComposeUiTest {
+        val prefs = MemoryPrefs()
+        start(prefs)
+        openLook()
+        onNodeWithTag(LOOK_MOTION_TAG).performScrollTo().assertIsOn().performClick()
+        onNodeWithTag(LOOK_MOTION_TAG).assertIsOff()
+        onNodeWithTag(LOOK_HAPTICS_TAG).performScrollTo().assertIsOn().performClick()
+        onNodeWithTag(LOOK_HAPTICS_TAG).assertIsOff()
+        val kept = FeelState(prefs)
+        assertEquals(false to false, kept.motion to kept.haptics)
+    }
+
+    @Test
     fun savedThemeOpensDark() = runComposeUiTest {
         val prefs = MemoryPrefs().apply { putString(DevicePrefs.APP_THEME, AppTheme.DARK.code) }
         var dark: Boolean? = null
         start(prefs, onTheme = { _, d -> dark = d })
         assertEquals(true, dark)
+        openLook()
         onNodeWithText(AboutFormat.theme(AppTheme.DARK)).assertIsSelected()
     }
 

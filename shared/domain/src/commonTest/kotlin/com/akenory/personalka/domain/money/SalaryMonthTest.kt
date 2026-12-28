@@ -127,7 +127,7 @@ class SalaryMonthTest {
         val list = pts(10) + t(status = TrainingStatus.PLANNED, day = 20) + t(type = "group", status = TrainingStatus.PLANNED, day = 20, clients = 3) + running
         val plans = mapOf(october to rub(30_000))
         val all = build(input(list), plans)
-        assertTrue(all.shown === all.pay, "Все типы отмечены — «будет» как раньше")
+        assertTrue(all.shown === all.pay, "Все виды отмечены — «будет» как раньше")
         assertEquals(rub(11_470), all.pay.forecast)
         assertEquals(rub(2_000), all.todayAhead)
 

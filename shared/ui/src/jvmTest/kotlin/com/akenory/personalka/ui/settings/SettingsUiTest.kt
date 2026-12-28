@@ -130,7 +130,7 @@ class SettingsUiTest {
         onNodeWithTag(TYPE_SHORT_TAG).performTextInput("Аква")
         onNodeWithText("Сохранить").performClick()
 
-        onNodeWithText("Тип «Аквааэробика» добавлен").assertIsDisplayed()
+        onNodeWithText("«Аквааэробика» — добавлено").assertIsDisplayed()
         awaitNode(hasTestTag(typeRowTag("Аквааэробика")))
         runBlocking { assertTrue(settings.types.first().any { it.shortName == "Аква" }) }
     }

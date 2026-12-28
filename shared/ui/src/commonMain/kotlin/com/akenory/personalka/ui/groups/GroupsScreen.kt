@@ -313,9 +313,9 @@ private fun GroupEditor(
                 tag = GROUP_NAME_TAG,
             )
             Column {
-                FormLabel("Тип")
+                FormLabel("Вид")
                 if (types.isEmpty()) {
-                    Note("Нет типа, который работает как группа. Добавьте его: «Ещё → Настройки → Места и типы».")
+                    Note("Нет вида, который работает как группа. Добавьте его: «Ещё → Места и виды тренировок».")
                 } else {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Dimens.space2)) {
                         types.forEach { type -> ChoiceChip(type.name, typeId == type.id, onClick = { typeId = type.id }) }

@@ -27,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -110,7 +111,11 @@ fun MessageHost(state: MessageState, modifier: Modifier = Modifier) {
     val message = state.current
     val accessibility = LocalAccessibilityManager.current
 
+    val haptic = LocalHapticFeedback.current
+
     if (message != null) {
+        // Сделанное и обратимое действие подтверждается на ощупь (шаг 5.51).
+        LaunchedEffect(message.id) { if (message.actionLabel == MessageState.UNDO_LABEL) haptic.done() }
         LaunchedEffect(message.id) {
             // С TalkBack и другими спецвозможностями Android советует держать сообщение дольше — берём его время.
             val timeout = accessibility?.calculateRecommendedTimeoutMillis(

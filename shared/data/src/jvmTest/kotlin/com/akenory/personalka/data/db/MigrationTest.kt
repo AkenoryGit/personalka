@@ -64,7 +64,7 @@ class MigrationTest {
 
             BundledSQLiteDriver().open(path).useConnection { raw ->
                 assertEquals(PersonalkaDatabase.VERSION.toLong(), raw.long("PRAGMA user_version"))
-                assertEquals(0L, raw.long("SELECT COUNT(*) FROM pragma_table_info('training_type') WHERE name = 'color'"), "Цвет типа удалён")
+                assertEquals(0L, raw.long("SELECT COUNT(*) FROM pragma_table_info('training_type') WHERE name = 'color'"), "Цвет вида удалён")
             }
         } finally {
             listOf("", "-wal", "-shm", "-journal").forEach { File(path + it).delete() }
@@ -307,7 +307,7 @@ class MigrationTest {
             try {
                 val reference = db.referenceDao()
                 val duty = reference.trainingType("t1")!!
-                assertEquals("Дежурство" to 240, duty.name to duty.defaultDurationMin, "Тип не тронут")
+                assertEquals("Дежурство" to 240, duty.name to duty.defaultDurationMin, "Вид не тронут")
                 assertNull(duty.dutyColor, "У прежнего дежурства своего цвета нет — цвет места")
                 reference.upsertTrainingType(duty.copy(dutyColor = "slate"))
                 assertEquals("slate", reference.trainingType("t1")!!.dutyColor)
@@ -568,8 +568,8 @@ class MigrationTest {
             val db = personalkaDatabase(path)
             try {
                 val type = db.referenceDao().trainingType("t1")!!
-                assertEquals("ПТ", type.shortName, "Тип не тронут")
-                assertFalse(type.paidDirect, "Прежние типы — через кассу клуба")
+                assertEquals("ПТ", type.shortName, "Вид не тронут")
+                assertFalse(type.paidDirect, "Прежние виды — через кассу клуба")
                 db.referenceDao().upsertTrainingType(type.copy(paidDirect = true))
                 assertTrue(db.referenceDao().trainingType("t1")!!.paidDirect)
             } finally {
@@ -691,8 +691,8 @@ class MigrationTest {
             val db = personalkaDatabase(path)
             try {
                 val type = db.referenceDao().trainingType("t1")!!
-                assertEquals("Гр", type.shortName, "Тип не тронут")
-                assertTrue(type.inForecast, "Прежние типы — в прогнозе, как было")
+                assertEquals("Гр", type.shortName, "Вид не тронут")
+                assertTrue(type.inForecast, "Прежние виды — в прогнозе, как было")
                 db.referenceDao().upsertTrainingType(type.copy(inForecast = false))
                 assertFalse(db.referenceDao().trainingType("t1")!!.inForecast)
             } finally {

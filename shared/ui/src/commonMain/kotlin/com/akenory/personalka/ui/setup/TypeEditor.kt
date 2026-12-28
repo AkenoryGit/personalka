@@ -313,13 +313,13 @@ fun TypeEditor(
             if (!draft.paidDirect) {
                 SwitchRow(
                     title = "Считать как ПТ",
-                    subtitle = "Идёт в счётчик ПТ и в ступень месяца",
+                    subtitle = "Идёт в счётчик ПТ месяца, по нему считается бонус",
                     checked = draft.countsTowardPt,
                     onToggle = { draft = draft.copy(countsTowardPt = it) },
                 )
                 SwitchRow(
-                    title = "Ставка зависит от ступени",
-                    subtitle = "Своя ставка при 1–100, 101–150 и 151+ ПТ",
+                    title = "Получает бонус за ПТ",
+                    subtitle = "Когда ПТ в месяце много, ставка этого вида выше",
                     checked = draft.tierDependent,
                     onToggle = { draft = draft.copy(tierDependent = it) },
                 )
@@ -397,7 +397,7 @@ private fun KindRow(kind: TrainingKind, selected: Boolean, onSelect: () -> Unit)
  */
 @Composable
 private fun BlockPreview(draft: TypeDraft, places: List<PlaceDraft>) {
-    val name = draft.name.trim().ifEmpty { "Новый тип" }
+    val name = draft.name.trim().ifEmpty { "Новый вид" }
     val shown = places.take(MAX_SAMPLES).ifEmpty { listOf(null) }
     SampleCard {
         shown.forEach { place ->

@@ -1,5 +1,9 @@
 package com.akenory.personalka.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.ui.platform.LocalHapticFeedback
+import com.akenory.personalka.ui.theme.Motion
+import androidx.compose.runtime.getValue
 import androidx.compose.foundation.layout.widthIn
 import com.akenory.personalka.ui.theme.AuroraSolid
 import androidx.compose.ui.semantics.semantics
@@ -116,6 +120,7 @@ fun SurfaceCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.
 /**
  * Плитка с цифрой: «94 / 149» крупно (20 sp, 600), «ПТ проведено» подписью 12 sp. Три-четыре плитки
  * в ряд — [TileRow]. С [onClick] плитка нажимается; с [selected] она ещё и фильтр (клиенты): выбранная — «Сияние» (шаг 5.14).
+ * [narrow] — четыре в ряд: поля уже, чтобы «проведено» читалось без уменьшения (шаг 5.51).
  * Нейтральная плитка — вдавленная (уровень −1, шаг 5.13а), цветная — заливкой своего тона.
  */
 @Composable
@@ -130,6 +135,7 @@ fun RowScope.Tile(
     onClick: (() -> Unit)? = null,
     tag: String? = null,
     compact: Boolean = false,
+    narrow: Boolean = false,
 ) {
     val colors = PersonalkaTheme.colors
     val shape = MaterialTheme.shapes.medium
@@ -155,13 +161,15 @@ fun RowScope.Tile(
             // Шаг 5.14в: плитка с меткой — один узел для диктора и тестов: цифра, подпись и третья строка вместе.
             .then(if (tag != null) Modifier.semantics(mergeDescendants = true) {}.testTag(tag) else Modifier)
             .heightIn(min = Dimens.touch)
-            .padding(horizontal = Dimens.space3, vertical = 10.dp),
+            .padding(horizontal = if (narrow) Dimens.space2 else Dimens.space3, vertical = 10.dp),
     ) {
         Row(verticalAlignment = Alignment.Bottom) {
             // [compact] — суммы в рублях (шаг 5.12б): 17 sp, чтобы «1 478 495 ₽» влезала в треть сложенного Fold.
+            val number = if (compact) MaterialTheme.typography.titleMedium.tabular() else MaterialTheme.typography.titleLarge
             Text(
                 value,
-                style = if (compact) MaterialTheme.typography.titleMedium.tabular() else MaterialTheme.typography.titleLarge,
+                style = number,
+                autoSize = number.fit(),
                 color = if (onAurora) OnAurora else tone.strong,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -170,10 +178,11 @@ fun RowScope.Tile(
                 Text(suffix, style = MaterialTheme.typography.bodySmall, color = if (onAurora) OnAurora else tone.muted, maxLines = 1, modifier = Modifier.padding(bottom = 2.dp))
             }
         }
-        Text(label, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp), color = if (onAurora) OnAurora.copy(alpha = 0.88f) else tone.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        val caption = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp)
+        Text(label, style = caption, autoSize = caption.fit(), color = if (onAurora) OnAurora.copy(alpha = 0.88f) else tone.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
         // Третья строка — «сегодня …» (шаг 5.11д): цифрами, цветом текста, чтобы читалась отдельно от подписи.
         if (note != null) {
-            Text(note, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.labelMedium.tabular(), color = if (onAurora) OnAurora else tone.content, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(note, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.labelMedium.tabular(), autoSize = MaterialTheme.typography.labelMedium.fit(), color = if (onAurora) OnAurora else tone.content, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -198,35 +207,41 @@ fun <T> SegmentTabs(
     tag: (T) -> String? = { null },
 ) {
     val colors = PersonalkaTheme.colors
-    Row(
+    val haptic = LocalHapticFeedback.current
+    val shape = MaterialTheme.shapes.small
+    Box(
         modifier
             .fillMaxWidth()
             .insetLevel(MaterialTheme.shapes.medium, colors)
             .padding(4.dp),
     ) {
-        items.forEach { item ->
-            val isSelected = item == selected
-            val t = tag(item)
-            Box(
-                Modifier
-                    .weight(1f)
-                    .height(40.dp)
-                    .then(
-                        if (isSelected) Modifier.raised(MaterialTheme.shapes.small, colors, elevation = 4).background(AuroraBrush)
-                        else Modifier.clip(MaterialTheme.shapes.small),
+        SlidingHighlight(items.indexOf(selected), items.size, shape)
+        Row(Modifier.fillMaxWidth()) {
+            items.forEach { item ->
+                val isSelected = item == selected
+                val t = tag(item)
+                val ink by animateColorAsState(if (isSelected) OnAurora else colors.text, motionSpec(Motion.MEDIUM))
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(shape)
+                        .selectable(selected = isSelected, role = Role.Tab) {
+                            if (!isSelected) haptic.tick()
+                            onSelect(item)
+                        }
+                        .then(if (t != null) Modifier.testTag(t) else Modifier),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        title(item),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 4.dp),
                     )
-                    .selectable(selected = isSelected, role = Role.Tab) { onSelect(item) }
-                    .then(if (t != null) Modifier.testTag(t) else Modifier),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    title(item),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (isSelected) OnAurora else colors.text,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
+                }
             }
         }
     }

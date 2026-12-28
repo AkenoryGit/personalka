@@ -279,7 +279,7 @@ fun FirstRun(
                     onClose = state::back,
                 )
                 FirstRunPage.NEW_TYPE -> TypeEditor(
-                    title = "Новый тип",
+                    title = "Новый вид",
                     initial = ReferenceRules.newType(state.types.map { it.item }.filter { it.kind != TrainingKind.DUTY }.map { it.shade }),
                     others = state.types.map { it.item },
                     places = state.places.filter { it.on }.map { it.item },
@@ -530,8 +530,8 @@ private fun SetupPage(state: FirstRunState, saving: Boolean, failed: Boolean, on
         ) {
             StepTitle(
                 step = 2,
-                title = "Места и типы",
-                text = "Отметьте, где вы работаете и какие тренировки ведёте. Нет нужного — добавьте; остальное поправите потом в настройках.",
+                title = "Места и виды",
+                text = "Отметьте, где вы работаете и какие тренировки ведёте. Нет нужного — добавьте; остальное поправите потом в «Ещё → Места и виды тренировок».",
             )
             SectionLabel("Места")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(Dimens.space2)) {
@@ -547,7 +547,7 @@ private fun SetupPage(state: FirstRunState, saving: Boolean, failed: Boolean, on
                 }
                 ChoiceChip("Место", selected = false, icon = PIcons.Add, onClick = { state.page = FirstRunPage.NEW_PLACE })
             }
-            SectionLabel("Типы тренировок")
+            SectionLabel("Виды тренировок")
             // Точки типов — оттенками в цвете первого отмеченного места: так блоки будут выглядеть в календаре.
             val firstPlace = PlaceColor.of(state.places.firstOrNull { it.on }?.item?.color)
             ListCard {
@@ -567,7 +567,7 @@ private fun SetupPage(state: FirstRunState, saving: Boolean, failed: Boolean, on
                 ) {
                     Icon(PIcons.Add, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(Dimens.space4))
-                    Text("Новый тип", style = MaterialTheme.typography.bodyLarge, color = colors.text)
+                    Text("Новый вид", style = MaterialTheme.typography.bodyLarge, color = colors.text)
                 }
             }
             Spacer(Modifier.height(Dimens.space4))
@@ -578,7 +578,7 @@ private fun SetupPage(state: FirstRunState, saving: Boolean, failed: Boolean, on
             enabled = state.canFinish && !saving,
             hint = when {
                 failed -> "Не получилось сохранить. Попробуйте ещё раз."
-                !state.canFinish -> "Отметьте хотя бы одно место и один тип."
+                !state.canFinish -> "Отметьте хотя бы одно место и один вид."
                 else -> null
             },
         )

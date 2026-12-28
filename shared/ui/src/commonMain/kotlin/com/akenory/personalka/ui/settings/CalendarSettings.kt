@@ -1,5 +1,7 @@
 package com.akenory.personalka.ui.settings
 
+import com.akenory.personalka.domain.format.ReminderFormat
+import com.akenory.personalka.data.reminders.ReminderSettingsRepository
 import androidx.compose.material3.Icon
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.size
@@ -42,7 +44,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.akenory.personalka.data.calendar.CalendarPrefs
 import com.akenory.personalka.data.calendar.CalendarSettingsRepository
 import com.akenory.personalka.data.calendar.VacationPreview
 import com.akenory.personalka.data.calendar.VacationResult
@@ -124,6 +125,7 @@ internal fun CalendarSettingsScreen(
     onForm: (String) -> Unit,
     onBack: (() -> Unit)?,
     vacation: Boolean = false,
+    reminders: ReminderSettingsRepository? = null,
 ) {
     val prefs by remember(settings) { settings.prefs }.collectAsState(initial = null)
     val zones by remember(settings, now.date) { settings.zones(now) }.collectAsState(initial = null)
@@ -249,11 +251,13 @@ internal fun CalendarSettingsScreen(
                 }
                 Hint(CalendarSettingsFormat.HORIZON_NOTE)
 
-                SectionLabel(CalendarSettingsFormat.CANCEL_NOTICE)
-                Chips(CalendarSettingsRules.CANCEL_NOTICES, loaded.cancelNoticeMinutes, CalendarSettingsFormat::notice, ::noticeTag) {
-                    scope.launch { settings.saveCancelNotice(it) }
+                // «Проведено» само (шаг 5.51: переехало из «Дневника и напоминаний»).
+                val diary = reminders?.let { r -> remember(r) { r.prefs }.collectAsState(initial = null).value }
+                if (reminders != null && diary != null) {
+                    SettingsGroup(Modifier.padding(top = Dimens.space4)) {
+                        SwitchRow(ReminderFormat.AUTO_DONE, diary.autoDone, { on -> scope.launch { reminders.saveAutoDone(on) } }, Modifier.testTag(AUTO_DONE_TAG), ReminderFormat.AUTO_DONE_NOTE)
+                    }
                 }
-                Hint(CalendarSettingsFormat.CANCEL_NOTICE_NOTE)
 
                 zones?.let { lists ->
                     ZoneList(CalendarSettingsFormat.OWN_RESTRICTIONS, lists.own) { onForm(TrainingFormKey.restriction(it)) }
@@ -398,15 +402,6 @@ internal fun Chips(options: List<Int>, selected: Int, label: (Int) -> String, ta
     }
 }
 
-@Composable
-private fun Hint(text: String) {
-    Text(
-        text,
-        modifier = Modifier.padding(top = Dimens.space2),
-        style = MaterialTheme.typography.bodySmall,
-        color = PersonalkaTheme.colors.textMuted,
-    )
-}
 
 /** Список запретов или дежурств; пустой не показывается. [onOpen] `null` — строки только для просмотра. */
 @Composable

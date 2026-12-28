@@ -63,7 +63,7 @@ class ReminderSettingsUiTest {
 
     private fun saved() = runBlocking { calendar.reminders.prefs.first() }
 
-    private fun ComposeUiTest.openReminders(notifications: NotificationAccess? = null) {
+    private fun ComposeUiTest.openReminders(notifications: NotificationAccess? = null, row: String = REMINDERS_ROW_TAG, first: String = DIGEST_TAG) {
         setContent {
             Box(Modifier.size(412.dp, 900.dp)) {
                 App(
@@ -81,22 +81,19 @@ class ReminderSettingsUiTest {
         }
         awaitNode(hasTestTag(navTag(Section.MORE)))
         onNodeWithTag(navTag(Section.MORE)).performClick()
-        awaitNode(hasTestTag(REMINDERS_ROW_TAG))
-        onNodeWithTag(REMINDERS_ROW_TAG).performScrollTo().performClick()
-        awaitNode(hasTestTag(DIGEST_TAG))
+        awaitNode(hasTestTag(row))
+        onNodeWithTag(row).performScrollTo().performClick()
+        awaitNode(hasTestTag(first))
     }
 
     @Test
     fun defaultsAndDigestOffHidesTime() = runComposeUiTest {
         openReminders()
-        // Дневник у нового тренера выключен: кому нужен, включит сам.
-        onNodeWithTag(DIARY_SWITCH_TAG).assertIsOff()
-        onNodeWithTag(AUTO_DONE_TAG).assertIsOn()
         onNodeWithTag(DIGEST_TAG).assertIsOn()
         onNodeWithTag(DIGEST_TIME_TAG).assertIsDisplayed()
         onNodeWithTag(followupDaysTag(14)).onChild().assertIsSelected()
-        // Мгновенные — под «Дополнительно», свёрнутым, пока всё выключено.
-        assertEquals(0, onAllNodes(hasTestTag(INSTANT_DIARY_TAG)).fetchSemanticsNodes().size)
+        // Дневник, надёжность и «Проведено» — в своих пунктах «Ещё» (шаг 5.51).
+        listOf(DIARY_SWITCH_TAG, INSTANT_DIARY_TAG, RELIABILITY_SWITCH_TAG, AUTO_DONE_TAG).forEach { onNodeWithTag(it).assertDoesNotExist() }
 
         onNodeWithTag(DIGEST_TAG).performClick()
         waitUntil(timeoutMillis = 5_000) { !saved().digest }
@@ -109,7 +106,7 @@ class ReminderSettingsUiTest {
     @Test
     fun confirmThresholdChipsUnderReliability() = runComposeUiTest {
         // Шаг 5.37: «Уточнить, придёт ли» включено, порог 75 %; выбрать 50 %, выключить — чипов нет; без надёжности — и строки нет.
-        openReminders()
+        openReminders(row = CANCELS_ROW_TAG, first = RELIABILITY_SWITCH_TAG)
         onNodeWithTag(CONFIRM_SWITCH_TAG).performScrollTo().assertIsOn()
         onNodeWithTag(confirmBelowTag(75)).performScrollTo().onChild().assertIsSelected()
         onNodeWithTag(confirmBelowTag(50)).performScrollTo().performClick()
@@ -147,20 +144,22 @@ class ReminderSettingsUiTest {
     }
 
     @Test
-    fun moreHoldsInstantAndDayPlan() = runComposeUiTest {
+    fun instantGroupAndDayPlan() = runComposeUiTest {
         openReminders(access)
-        onNodeWithTag(DIARY_SWITCH_TAG).performClick()
-        waitUntil(timeoutMillis = 5_000) { saved().diary }
-        onNodeWithTag(MORE_TAG).performScrollTo().performClick()
-        onNodeWithTag(INSTANT_DIARY_TAG).performScrollTo().assertIsOff().performClick()
-        waitUntil(timeoutMillis = 5_000) { saved().instantDiary }
         onNodeWithTag(INSTANT_GROUP_TAG).performScrollTo().performClick()
         waitUntil(timeoutMillis = 5_000) { saved().instantGroup }
         onNodeWithTag(DAY_PLAN_TAG).performScrollTo().assertIsOff().performClick()
         onNodeWithTag(DAY_PLAN_TAG).assertIsOn()
         assertTrue(reminders.dayPlan)
         // Каждое изменение переставляет будильник.
-        waitUntil(timeoutMillis = 5_000) { access.changes >= 3 }
+        waitUntil(timeoutMillis = 5_000) { access.changes >= 2 }
+    }
+
+    @Test
+    fun autoDoneIsInSchedule() = runComposeUiTest {
+        openReminders(row = CALENDAR_ROW_TAG, first = AUTO_DONE_TAG)
+        onNodeWithTag(AUTO_DONE_TAG).performScrollTo().assertIsOn().performClick()
+        waitUntil(timeoutMillis = 5_000) { !saved().autoDone }
     }
 
     @Test
@@ -175,13 +174,15 @@ class ReminderSettingsUiTest {
     }
 
     @Test
-    fun diaryOffHidesInstantDiary() = runComposeUiTest {
-        openReminders()
-        onNodeWithTag(MORE_TAG).performScrollTo().performClick()
-        onNodeWithTag(INSTANT_GROUP_TAG).performScrollTo().assertIsDisplayed()
-        assertFalse(onAllNodes(hasTestTag(INSTANT_DIARY_TAG)).fetchSemanticsNodes().isNotEmpty())
-        onNodeWithTag(DIARY_SWITCH_TAG).performScrollTo().performClick()
+    fun diaryHasOwnItem() = runComposeUiTest {
+        // Дневник у нового тренера выключен: кому нужен, включит сам; напоминание — только при включённом.
+        openReminders(access, row = DIARY_ROW_TAG, first = DIARY_SWITCH_TAG)
+        onNodeWithTag(DIARY_SWITCH_TAG).assertIsOff()
+        onNodeWithTag(INSTANT_DIARY_TAG).assertDoesNotExist()
+        onNodeWithTag(DIARY_SWITCH_TAG).performClick()
         waitUntil(timeoutMillis = 5_000) { saved().diary }
-        onNodeWithTag(INSTANT_DIARY_TAG).performScrollTo().assertIsDisplayed()
+        onNodeWithTag(INSTANT_DIARY_TAG).performScrollTo().assertIsOff().performClick()
+        waitUntil(timeoutMillis = 5_000) { saved().instantDiary }
+        waitUntil(timeoutMillis = 5_000) { access.changes >= 2 }
     }
 }

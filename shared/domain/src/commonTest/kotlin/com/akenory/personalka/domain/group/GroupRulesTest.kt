@@ -21,7 +21,7 @@ class GroupRulesTest {
     @Test
     fun groupFormProblems() {
         assertEquals(
-            mapOf(GroupField.NAME to "Введите название", GroupField.TYPE to "Выберите тип", GroupField.PLACE to "Выберите место"),
+            mapOf(GroupField.NAME to "Введите название", GroupField.TYPE to "Выберите вид", GroupField.PLACE to "Выберите место"),
             GroupRules.problems(GroupDraft(" "), emptyList()),
         )
         assertEquals(

@@ -1,7 +1,12 @@
 package com.akenory.personalka.ui.components
 
+import androidx.compose.ui.unit.offset
+import androidx.compose.ui.layout.layout
 import com.akenory.personalka.ui.theme.AuroraSolid
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,6 +48,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -53,6 +60,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.akenory.personalka.ui.icons.PIcons
 import com.akenory.personalka.ui.theme.Dimens
+import com.akenory.personalka.ui.theme.Motion
 import com.akenory.personalka.ui.theme.PersonalkaTheme
 import com.akenory.personalka.ui.theme.Shade
 import com.akenory.personalka.ui.theme.AuroraBrush
@@ -71,15 +79,17 @@ import com.akenory.personalka.ui.theme.raised
 fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val colors = PersonalkaTheme.colors
     val shape = MaterialTheme.shapes.medium
+    val press = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .heightIn(min = Dimens.button)
+            .pressScale(press)
             .then(if (enabled) Modifier.raised(shape, colors).background(AuroraBrush) else Modifier.clip(shape).background(colors.surfaceAlt))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(press, LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = Dimens.space6, vertical = Dimens.space2),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, style = MaterialTheme.typography.labelLarge, color = if (enabled) OnAurora else colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text, style = MaterialTheme.typography.labelLarge, autoSize = MaterialTheme.typography.labelLarge.fit(), color = if (enabled) OnAurora else colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -100,12 +110,14 @@ fun OutlineButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifi
 private fun RaisedButton(text: String, onClick: () -> Unit, modifier: Modifier, icon: ImageVector?) {
     val colors = PersonalkaTheme.colors
     val shape = MaterialTheme.shapes.medium
+    val press = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
             .heightIn(min = Dimens.button)
+            .pressScale(press)
             .raised(shape, colors, elevation = 4)
             .background(colors.nav)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(press, LocalIndication.current, role = Role.Button, onClick = onClick)
             .padding(horizontal = Dimens.space4, vertical = Dimens.space2),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -114,7 +126,7 @@ private fun RaisedButton(text: String, onClick: () -> Unit, modifier: Modifier, 
             Icon(icon, contentDescription = null, tint = colors.text, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(Dimens.space2))
         }
-        Text(text, style = MaterialTheme.typography.labelLarge, color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text, style = MaterialTheme.typography.labelLarge, autoSize = MaterialTheme.typography.labelLarge.fit(), color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -160,6 +172,7 @@ fun StepLabel(text: String, modifier: Modifier = Modifier) {
 fun PlaceChip(text: String, selected: Boolean, ends: Pair<Color, Color>, ink: Color, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colors = PersonalkaTheme.colors
     val shape = MaterialTheme.shapes.small
+    val haptic = LocalHapticFeedback.current
     Box(modifier.heightIn(min = Dimens.touch), contentAlignment = Alignment.Center) {
         Row(
             Modifier
@@ -167,7 +180,10 @@ fun PlaceChip(text: String, selected: Boolean, ends: Pair<Color, Color>, ink: Co
                 .then(if (selected) Modifier.border(2.dp, colors.text, shape).padding(3.dp) else Modifier)
                 .raised(shape, colors, elevation = 3)
                 .background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(ends.first, ends.second)))
-                .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+                .selectable(selected = selected, role = Role.RadioButton) {
+                    haptic.tick()
+                    onClick()
+                }
                 .padding(horizontal = Dimens.space3),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -302,10 +318,15 @@ fun ChoiceChip(
 ) {
     val colors = PersonalkaTheme.colors
     val shape = MaterialTheme.shapes.small
+    val haptic = LocalHapticFeedback.current
+    val pick = {
+        haptic.tick()
+        onClick()
+    }
     val select = if (toggle) {
-        Modifier.toggleable(value = selected, role = Role.Checkbox, onValueChange = { onClick() })
+        Modifier.toggleable(value = selected, role = Role.Checkbox, onValueChange = { pick() })
     } else {
-        Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+        Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = pick)
     }
     Box(modifier.heightIn(min = Dimens.touch), contentAlignment = Alignment.Center) {
         Row(
@@ -345,28 +366,41 @@ fun ShadeDot(shade: Shade, modifier: Modifier = Modifier, size: Dp = 12.dp) {
 fun CheckBox(checked: Boolean, modifier: Modifier = Modifier) {
     val colors = PersonalkaTheme.colors
     val shape = RoundedCornerShape(4.dp)
-    Box(
-        modifier = modifier
-            .size(20.dp)
-            .then(
-                if (checked) Modifier.background(AuroraSolid, shape)
-                else Modifier.border(2.dp, colors.outline, shape),
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (checked) Icon(PIcons.Check, contentDescription = null, tint = OnAurora, modifier = Modifier.size(16.dp))
+    // Галочка вырастает из центра за 150 мс (шаг 5.51), пустая рамка под ней стоит на месте.
+    val fill by animateFloatAsState(if (checked) 1f else 0f, motionSpec())
+    Box(modifier.size(20.dp).border(2.dp, if (fill < 1f) colors.outline else Color.Transparent, shape), contentAlignment = Alignment.Center) {
+        if (fill > 0f) {
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .graphicsLayer {
+                        scaleX = fill
+                        scaleY = fill
+                        alpha = fill
+                    }
+                    .background(AuroraSolid, shape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(PIcons.Check, contentDescription = null, tint = OnAurora, modifier = Modifier.size(16.dp))
+            }
+        }
     }
 }
 
 /** Строка с флажком: нажимается вся строка, высота 56, подпись и пояснение под ней. */
 @Composable
 fun CheckRow(title: String, checked: Boolean, onToggle: (Boolean) -> Unit, modifier: Modifier = Modifier, subtitle: String? = null) {
+    val haptic = LocalHapticFeedback.current
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .toggleable(value = checked, role = Role.Checkbox, onValueChange = onToggle)
-            .padding(vertical = Dimens.space2),
+            .rowTouch()
+            .toggleable(value = checked, role = Role.Checkbox) {
+                haptic.toggle(it)
+                onToggle(it)
+            }
+            .padding(horizontal = Dimens.space2, vertical = Dimens.space2),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CheckBox(checked, Modifier.padding(start = 2.dp))
@@ -375,16 +409,69 @@ fun CheckRow(title: String, checked: Boolean, onToggle: (Boolean) -> Unit, modif
     }
 }
 
-/** Строка с переключателем (Toggles): настройка в форме, 52 × 32, нажимается вся строка. */
+/** Один вариант из нескольких (шаг 5.51): кружок вместо флажка — видно, что выбрать можно только один. */
 @Composable
-fun SwitchRow(title: String, checked: Boolean, onToggle: (Boolean) -> Unit, modifier: Modifier = Modifier, subtitle: String? = null) {
-    val colors = PersonalkaTheme.colors
+fun OptionRow(title: String, selected: Boolean, onSelect: () -> Unit, modifier: Modifier = Modifier, subtitle: String? = null) {
+    val haptic = LocalHapticFeedback.current
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onToggle)
-            .padding(vertical = Dimens.space2),
+            .rowTouch()
+            .selectable(selected = selected, role = Role.RadioButton) {
+                if (!selected) haptic.tick()
+                onSelect()
+            }
+            .padding(horizontal = Dimens.space2, vertical = Dimens.space2),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioMark(selected, Modifier.padding(start = 2.dp))
+        Spacer(Modifier.width(Dimens.space5))
+        RowText(title, subtitle, Modifier.weight(1f))
+    }
+}
+
+/** Кружок выбора: 20 dp, у выбранного внутри вырастает точка. */
+@Composable
+private fun RadioMark(selected: Boolean, modifier: Modifier = Modifier) {
+    val colors = PersonalkaTheme.colors
+    val fill by animateFloatAsState(if (selected) 1f else 0f, motionSpec())
+    Box(modifier.size(20.dp).border(2.dp, if (selected) AuroraSolid else colors.outline, CircleShape), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .size(10.dp)
+                .graphicsLayer {
+                    scaleX = fill
+                    scaleY = fill
+                    alpha = fill
+                }
+                .background(AuroraSolid, CircleShape),
+        )
+    }
+}
+
+/** Подсветка нажатия шире текста на 8 dp с каждой стороны и со скруглением: строка остаётся на своём месте. */
+private fun Modifier.rowTouch(): Modifier = layout { measurable, constraints ->
+    val extra = Dimens.space2.roundToPx()
+    val placeable = measurable.measure(constraints.offset(horizontal = extra * 2))
+    layout(placeable.width - extra * 2, placeable.height) { placeable.place(-extra, 0) }
+}.clip(RoundedCornerShape(12.dp))
+
+/** Строка с переключателем (Toggles): настройка в форме, 52 × 32, нажимается вся строка. */
+@Composable
+fun SwitchRow(title: String, checked: Boolean, onToggle: (Boolean) -> Unit, modifier: Modifier = Modifier, subtitle: String? = null) {
+    val colors = PersonalkaTheme.colors
+    val haptic = LocalHapticFeedback.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .rowTouch()
+            .toggleable(value = checked, role = Role.Switch) {
+                haptic.toggle(it)
+                onToggle(it)
+            }
+            .padding(horizontal = Dimens.space2, vertical = Dimens.space2),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RowText(title, subtitle, Modifier.weight(1f))
@@ -418,31 +505,33 @@ private fun RowText(title: String, subtitle: String?, modifier: Modifier) {
 @Composable
 fun <T> Segmented(options: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit, modifier: Modifier = Modifier) {
     val colors = PersonalkaTheme.colors
-    Row(
+    val haptic = LocalHapticFeedback.current
+    val shape = RoundedCornerShape(10.dp)
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = Dimens.touch)
             .insetLevel(MaterialTheme.shapes.medium, colors)
             .padding(4.dp),
     ) {
-        options.forEach { option ->
-            val isSelected = option == selected
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 40.dp)
-                    .then(
-                        if (isSelected) Modifier.raised(RoundedCornerShape(10.dp), colors, elevation = 4).background(AuroraBrush)
-                        else Modifier.clip(RoundedCornerShape(10.dp)),
-                    )
-                    .selectable(selected = isSelected, role = Role.RadioButton) { onSelect(option) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label(option),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (isSelected) OnAurora else colors.text,
-                )
+        SlidingHighlight(options.indexOf(selected), options.size, shape)
+        Row(Modifier.fillMaxWidth()) {
+            options.forEach { option ->
+                val isSelected = option == selected
+                val ink by animateColorAsState(if (isSelected) OnAurora else colors.text, motionSpec(Motion.MEDIUM))
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 40.dp)
+                        .clip(shape)
+                        .selectable(selected = isSelected, role = Role.RadioButton) {
+                            if (!isSelected) haptic.tick()
+                            onSelect(option)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(text = label(option), style = MaterialTheme.typography.labelMedium, color = ink)
+                }
             }
         }
     }

@@ -81,7 +81,7 @@ object WaitFormat {
     const val TIME = "Время начала"
     const val PLACE = "Место"
     const val ANY_PLACE = "Любое"
-    const val TYPE = "Тип"
+    const val TYPE = "Вид"
     const val NOTE = "Заметка"
     const val NOTE_HINT = "Своими словами: какие часы удобнее, с кем можно в сплит, до какого числа уехали"
     const val REMIND_FROM = "Напомнить с"
@@ -102,7 +102,7 @@ object WaitFormat {
     fun problem(problem: WaitProblem): String = when (problem) {
         WaitProblem.NO_CLIENT -> "Выберите клиента"
         WaitProblem.NO_KIND -> "Отметьте, что ждёт: постоянное время или разово"
-        WaitProblem.NO_TYPE -> "Выберите тип"
+        WaitProblem.NO_TYPE -> "Выберите вид"
         WaitProblem.UNTIL_PAST -> "Срок уже прошёл"
     }
 
