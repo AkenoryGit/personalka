@@ -115,7 +115,8 @@ data class WidgetToday(val label: String, val big: String, val bottom: String?)
 
 /**
  * Что показывают виджеты в минуту [WidgetRules.view]. [progress] — сколько прошло у идущей, в тысячных; [next] — следующие
- * сегодня, а когда сегодня всё — завтрашние после первой: сколько влезает, и [more] — «ещё 7 · последняя в 20:00».
+ * сегодня, а когда сегодня всё — завтрашние после первой: сколько влезает, и [more] — «ещё 7 · последняя в 20:00»,
+ * а когда сегодня больше никого — «последняя сегодня».
  */
 data class WidgetView(
     val phase: WidgetPhase,
@@ -329,10 +330,10 @@ object WidgetRules {
             },
             progress = if (phase == WidgetPhase.NOW) progress(s!!, now) else null,
             next = later.take(fit).map { row(it) },
-            more = if (rest.isEmpty()) {
-                null
-            } else {
-                "ещё " + RuText.digits(rest.size.toLong()) + DOT + "последняя " + at(rest.last().slot.start)
+            more = when {
+                rest.isNotEmpty() -> "ещё " + RuText.digits(rest.size.toLong()) + DOT + "последняя " + at(rest.last().slot.start)
+                later.isEmpty() && (phase == WidgetPhase.NOW || phase == WidgetPhase.NEXT) -> LAST
+                else -> null
             },
             money = money, todo = todo,
             clock = clock(phase, s, later, total, now),
@@ -478,6 +479,9 @@ object WidgetRules {
     private const val WIDGET_DAYS = 3
 
     const val PAYDAY = "До получки"
+
+    /** В день выплаты: «Получка» и «сегодня!» ([paydayDays]). */
+    const val PAYDAY_TODAY = "Получка"
     const val NO_PAYDAY = "Выплат впереди нет"
     const val NO_TIERS = "Ступеней нет"
     const val TODAY = "Сегодня"
@@ -486,6 +490,9 @@ object WidgetRules {
 
     const val NEXT = "Следующая"
     const val TODAY_DONE = "Сегодня всё"
+
+    /** На месте ленты дня, когда сегодня пусто. */
+    const val NO_TODAY = "Сегодня тренировок нет"
     const val DAY_OFF = "Выходной"
     const val TODO = "Нужно сделать"
     const val NO_DATA = "Откройте Персоналку"

@@ -8,287 +8,265 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Path
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.util.SizeF
 import android.util.TypedValue
-import android.view.View
 import android.widget.RemoteViews
-import androidx.compose.ui.graphics.toArgb
 import com.akenory.personalka.R
+import com.akenory.personalka.android.BrightWidgets.bonus
+import com.akenory.personalka.android.BrightWidgets.day
+import com.akenory.personalka.android.BrightWidgets.lane
+import com.akenory.personalka.android.BrightWidgets.payday
+import com.akenory.personalka.android.BrightWidgets.pool
+import com.akenory.personalka.android.BrightWidgets.tyulya
+import com.akenory.personalka.android.PlainWidgets.large
+import com.akenory.personalka.android.PlainWidgets.medium
+import com.akenory.personalka.android.PlainWidgets.month
+import com.akenory.personalka.android.PlainWidgets.now
 import com.akenory.personalka.domain.ClubTime
+import com.akenory.personalka.domain.format.DateFormat
 import com.akenory.personalka.domain.widget.WidgetCodec
-import com.akenory.personalka.domain.widget.WidgetMoney
+import com.akenory.personalka.domain.widget.WidgetDay
 import com.akenory.personalka.domain.widget.WidgetPhase
-import com.akenory.personalka.domain.widget.WidgetRow
 import com.akenory.personalka.domain.widget.WidgetRules
 import com.akenory.personalka.domain.widget.WidgetView
 import com.akenory.personalka.ui.reminders.AppLink
-import com.akenory.personalka.ui.theme.PlaceColor
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+import kotlinx.datetime.LocalDateTime
 
 /**
- * Рисование виджетов (шаг 5.9) из текста, который положило приложение ([WidgetBridge]). Виджет не ходит в базу:
- * всё, что нужно, уже в тексте, а «сейчас» он считает сам. Нажатие на тренировку — её карточка, на остальное —
- * «Главная».
+ * Виджеты на экране телефона (шаги 5.9 и 5.58) — из текста, который положило приложение ([WidgetBridge]). Виджет не
+ * ходит в базу: всё, что нужно, уже в тексте, а «сейчас» он считает сам. Рисунок — картинкой под точный размер
+ * виджета ([PlainWidgets], [BrightWidgets]), слова и отсчёт — текстом поверх ([WidgetBoard]). Нажатие на тренировку
+ * открывает её карточку, на остальное — «Главную».
  */
 object Widgets {
-    private enum class Kind(val provider: Class<*>, val layout: Int) {
-        LARGE(WidgetLarge::class.java, R.layout.widget_large),
-        MEDIUM(WidgetMedium::class.java, R.layout.widget_medium),
-        SMALL_NOW(WidgetSmallNow::class.java, R.layout.widget_small_now),
-        SMALL_MONTH(WidgetSmallMonth::class.java, R.layout.widget_small_month),
+    /**
+     * Виджет: наименьший размер в единицах макета, своя ли у него ночь, что открывает нажатие и сколько строк «дальше»
+     * помещается по высоте.
+     */
+    internal class Kind(
+        val provider: Class<*>, val w: Float, val h: Float, val night: Boolean = false, val opens: Opens = Opens.HOME,
+        val rows: (Float) -> Int = { WidgetRules.NEXT_ROWS }, val draw: WidgetBoard.(WidgetView?) -> Unit,
+    )
+
+    /** Нажатие на виджет: «Главная», карточка ближайшей тренировки или карточка, только пока она сегодня. */
+    internal enum class Opens { HOME, CARD, TODAY }
+
+    internal val KINDS = listOf(
+        Kind(WidgetLarge::class.java, 340f, PlainWidgets.LARGE_H, night = true, rows = PlainWidgets::rows) { large(it) },
+        Kind(WidgetMedium::class.java, 340f, 160f, night = true) { medium(it) },
+        Kind(WidgetSmallNow::class.java, 160f, 160f, night = true, opens = Opens.CARD) { now(it) },
+        Kind(WidgetSmallMonth::class.java, 160f, 160f, night = true) { month(it) },
+        Kind(BrightPool::class.java, 340f, 160f) { pool(it) },
+        Kind(BrightLane::class.java, 340f, 160f, opens = Opens.CARD) { lane(it) },
+        Kind(BrightTyulya::class.java, 340f, 160f, opens = Opens.TODAY) { tyulya(it) },
+        Kind(BrightBonus::class.java, 160f, 160f) { bonus(it) },
+        Kind(BrightDay::class.java, 160f, 160f) { day(it) },
+        Kind(BrightPayday::class.java, 160f, 160f) { payday(it) },
+    )
+
+    /**
+     * Минута, которую показывают виджеты. [exact] — телефон меняет кадр точно в срок; [millis] — настоящее время: отсчёт
+     * идёт по часам, которые не зависят от перевода времени.
+     */
+    internal class Moment(val now: LocalDateTime, val exact: Boolean, private val millis: Long = System.currentTimeMillis()) {
+        private val elapsed = SystemClock.elapsedRealtime()
+
+        fun base(until: LocalDateTime): Long = elapsed + ClubTime.toMillis(until) - millis
     }
 
-    /** Перерисовать все виджеты на экране и идущую тренировку ([LiveNotice]); поставить будильник на следующую смену. */
-    fun updateAll(context: Context) {
+    /** Что и для каких виджетов нарисовано последним: в ту же минуту то же самое второй раз не рисуется. */
+    private var drawn: String? = null
+
+    /**
+     * Перерисовать все виджеты на экране и идущую тренировку ([LiveNotice]); поставить будильник на следующую смену.
+     * [force] — просит система: рисовать, даже если ничего не изменилось. Вызывать не из главного потока.
+     */
+    @Synchronized
+    fun updateAll(context: Context, force: Boolean = false) {
         val manager = AppWidgetManager.getInstance(context)
         val prefs = (context.applicationContext as PersonalkaApplication).prefs
         val text = prefs.string(WidgetBridge.KEY)
         val day = text?.let(WidgetCodec::decode)
-        val now = ClubTime.now(System.currentTimeMillis())
-        val views = mutableMapOf<Int, WidgetView?>()
-        var any = false
-        Kind.entries.forEach { kind ->
-            manager.getAppWidgetIds(ComponentName(context, kind.provider)).forEach { id ->
-                any = true
-                // Большой виджет показывает столько следующих тренировок, сколько влезает по его высоте (шаг 5.9а).
-                val rows = if (kind == Kind.LARGE) rowsFor(context, manager.getAppWidgetOptions(id)) else WidgetRules.NEXT_ROWS
-                val view = views.getOrPut(rows) { day?.let { WidgetRules.view(it, now, rows) } }
-                val remote = RemoteViews(context.packageName, kind.layout)
-                render(context, kind, remote, view, rows)
-                // Средний и маленькие — текст крупнее под размер виджета (шаг 5.9в); большой заполняется строками.
-                val scale = if (kind == Kind.LARGE) largeFont(context) else WidgetScale.of(manager.getAppWidgetOptions(id), kind != Kind.MEDIUM)
-                WidgetScale.texts(context, remote, texts(kind), scale)
-                manager.updateAppWidget(id, remote)
+        val moment = Moment(ClubTime.now(System.currentTimeMillis() + LEAD_MS), exact(context))
+        val shown = KINDS.flatMap { kind -> manager.getAppWidgetIds(ComponentName(context, kind.provider)).map { Shown(kind, it, sizes(context, kind, manager.getAppWidgetOptions(it))) } }
+        val key = listOf(text, moment.now, moment.exact, dark(context), shown.joinToString { "${it.id} ${it.sizes}" }).joinToString("|")
+        if (force || key != drawn) {
+            shown.forEach { put(context, manager, it, day, moment) }
+            drawn = key
+        }
+        val live = LiveNotice.update(context, prefs, day, moment.now)
+        if ((shown.isNotEmpty() || live) && day != null) schedule(context, ClubTime.toMillis(WidgetRules.nextUpdate(day, moment.now)) - LEAD_MS, moment.exact)
+    }
+
+    private class Shown(val kind: Kind, val id: Int, val sizes: List<Size>)
+
+    /** Размер виджета в dp; [quality] — подробность рисунка: 1 — точка в точку. */
+    internal data class Size(val w: Float, val h: Float, val quality: Float = 1f)
+
+    /**
+     * Размеры, под которые нужен рисунок. Android 12+ называет все сразу (вертикально и боком, на Fold — ещё и второй
+     * экран); раньше — вертикальный и горизонтальный из границ. Размер неизвестен — как в макете.
+     */
+    private fun sizes(context: Context, kind: Kind, options: Bundle): List<Size> {
+        fun size(width: String, height: String) = Size(options.getInt(width).toFloat(), options.getInt(height).toFloat())
+        val tall = size(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)
+        val wide = size(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
+        val all = mutableListOf<Size>()
+        named(options).ifEmpty { listOf(tall, wide) }.forEach { s ->
+            if (s.w > 0 && s.h > 0 && all.size < MAX_SIZES && all.none { away(it, s) < 2 }) all += s
+        }
+        if (all.isEmpty()) return listOf(Size(kind.w, kind.h))
+        if (all.size > 2) return all
+        // Два размера — обычный телефон: второй нужен только при повороте, он рисуется грубее. Больше — Fold: оба экрана в полную силу.
+        val main = if (context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) wide else tall
+        val near = all.minBy { away(it, main) }
+        return all.map { if (it == near) it else it.copy(quality = SPARE) }
+    }
+
+    private fun away(a: Size, b: Size): Float = abs(a.w - b.w) + abs(a.h - b.h)
+
+    @Suppress("DEPRECATION")
+    private fun named(options: Bundle): List<Size> =
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) emptyList() else options.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES).orEmpty().map { Size(it.width, it.height) }
+
+    private fun put(context: Context, manager: AppWidgetManager, shown: Shown, day: WidgetDay?, moment: Moment) {
+        // Картинки вместе — не больше полутора экранов: столько система принимает от виджета.
+        val metrics = context.resources.displayMetrics
+        val area = shown.sizes.sumOf { (it.w * it.h * it.quality * it.quality).toDouble() } * metrics.density * metrics.density * if (twoThemes(shown.kind)) 2 else 1
+        val limit = metrics.widthPixels.toDouble() * metrics.heightPixels * 1.5 * SAFE
+        val fit = if (area > limit) sqrt(limit / area).toFloat() else 1f
+        for (scale in listOf(fit, fit / 2)) {
+            try {
+                manager.updateAppWidget(shown.id, remote(context, shown.kind, shown.sizes.map { it.copy(quality = it.quality * scale) }, day, moment))
+                return
+            } catch (_: IllegalArgumentException) {
+                // Экран меньше, чем думаем (Fold сложен), — картинка вдвое легче.
             }
         }
-        // Яркие виджеты (шаг 5.9б) — из того же расписания и денег.
-        if (BrightWidgets.updateAll(context, manager, day?.let { WidgetRules.view(it, now) }, now.date)) any = true
-        if (LiveNotice.update(context, prefs, day, now)) any = true
-        if (any && day != null) schedule(context, ClubTime.toMillis(WidgetRules.nextUpdate(day, now)))
+    }
+
+    /** Готовый виджет под все его размеры. */
+    internal fun remote(context: Context, kind: Kind, sizes: List<Size>, day: WidgetDay?, moment: Moment): RemoteViews {
+        val views = sizes.map { it to frame(context, kind, it, day, moment) }
+        return when {
+            views.size == 1 -> views[0].second
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> RemoteViews(views.associate { (size, v) -> SizeF(size.w, size.h) to v })
+            else -> RemoteViews(views.maxBy { (size, _) -> size.w }.second, views.minBy { (size, _) -> size.w }.second)
+        }
+    }
+
+    /** День и ночь — обе сразу (Android 12+): тема телефона сменилась — виджет меняется сам, приложение не просыпается. */
+    private fun twoThemes(kind: Kind): Boolean = kind.night && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+    private fun frame(context: Context, kind: Kind, size: Size, day: WidgetDay?, moment: Moment): RemoteViews {
+        val view = day?.let { WidgetRules.view(it, moment.now, kind.rows(size.h / scale(kind, size))) }?.let { if (moment.exact) it else it.withoutCountdown() }
+        val v = RemoteViews(context.packageName, R.layout.widget_scene)
+        val id = view?.id?.takeIf { kind.opens == Opens.CARD || kind.opens == Opens.TODAY && (view.phase == WidgetPhase.NOW || view.phase == WidgetPhase.NEXT) }
+        v.setOnClickPendingIntent(android.R.id.background, open(context, if (id == null) AppLink.Home else AppLink.Card(id)))
+        val light: BoardFrame
+        val dark: BoardFrame
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && twoThemes(kind)) {
+            light = draw(context, kind, size, view, moment.now, dark = false)
+            dark = draw(context, kind, size, view, moment.now, dark = true)
+            v.setIcon(R.id.widget_image, "setImageIcon", Icon.createWithBitmap(light.bitmap), Icon.createWithBitmap(dark.bitmap))
+        } else {
+            light = draw(context, kind, size, view, moment.now, dark = kind.night && dark(context))
+            dark = light
+            v.setImageViewBitmap(R.id.widget_image, light.bitmap)
+        }
+        v.removeAllViews(R.id.widget_texts)
+        light.texts.forEachIndexed { i, t -> v.addView(R.id.widget_texts, text(context, light, t, dark.texts[i].color, moment)) }
+        v.removeAllViews(R.id.widget_taps)
+        light.taps.forEach { tap ->
+            val box = RemoteViews(context.packageName, R.layout.widget_tap)
+            box.setViewPadding(R.id.widget_tap_box, light.at(tap.box.left), light.at(tap.box.top), light.at(light.w - tap.box.right), light.at(light.h - tap.box.bottom))
+            box.setOnClickPendingIntent(R.id.widget_tap, open(context, tap.link))
+            box.setContentDescription(R.id.widget_tap, tap.label)
+            v.addView(R.id.widget_taps, box)
+        }
+        return v
+    }
+
+    /** Во сколько раз виджет крупнее макета: лишняя ширина или высота достаётся рисунку. */
+    private fun scale(kind: Kind, size: Size): Float = minOf(size.w / kind.w, size.h / kind.h)
+
+    private fun draw(context: Context, kind: Kind, size: Size, view: WidgetView?, now: LocalDateTime, dark: Boolean): BoardFrame {
+        val density = context.resources.displayMetrics.density
+        val k = scale(kind, size)
+        val w = size.w / k
+        val h = size.h / k
+        fun points(dp: Float) = (dp * density * size.quality).roundToInt().coerceAtLeast(1)
+        val bitmap = Bitmap.createBitmap(points(size.w), points(size.h), Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.scale(bitmap.width / w, bitmap.height / h)
+        val radius = corner(context) / (k * density)
+        canvas.clipPath(Path().apply { addRoundRect(0f, 0f, w, h, radius, radius, Path.Direction.CW) })
+        val board = WidgetBoard(context, canvas, w, h, dark, now, k * density)
+        kind.draw(board, view)
+        return BoardFrame(bitmap, board.texts, board.taps, k * density, w, h)
     }
 
     /**
-     * Строк под «Сейчас» по высоте виджета: «Деньги», черта, «Сейчас» и «ещё …» занимают около [BASE_DP], каждая
-     * строка — [ROW_DP]; с крупным шрифтом телефона строки выше, и их помещается меньше (шаг 5.54). Высота неизвестна —
-     * как у наименьшего.
+     * Точных будильников телефон не дал («Будильники и напоминания» выключены) — смена кадра может опоздать, и отсчёт ушёл
+     * бы в минус. Вместо него — время: «идёт до 11:50».
      */
-    private fun rowsFor(context: Context, options: Bundle): Int {
-        val height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)
-        if (height <= 0) return WidgetRules.NEXT_ROWS
-        return ((height / largeFont(context) - BASE_DP) / ROW_DP).toInt().coerceIn(1, WidgetRules.MAX_ROWS)
-    }
-
-    /** Большой виджет растёт за шрифтом телефона до [LARGE_FONT]: дальше не помещается даже одна следующая тренировка. */
-    private fun largeFont(context: Context): Float = context.resources.configuration.fontScale.coerceIn(1f, LARGE_FONT)
-
-    private fun texts(kind: Kind): Map<Int, Float> = when (kind) {
-        Kind.MEDIUM -> mapOf(
-            R.id.money_title to 13f, R.id.money_right to 13f, R.id.money_today_label to 13f, R.id.money_month_label to 13f,
-            R.id.today_amount to 26f, R.id.today_will to 13f, R.id.today_pt to 13f,
-            R.id.month_amount to 26f, R.id.month_will to 13f, R.id.month_pt to 13f,
-        )
-        Kind.SMALL_NOW -> mapOf(R.id.small_label to 13f, R.id.now_name to 17f, R.id.now_sub to 13f, R.id.small_when to 15f, R.id.small_count to 13f)
-        Kind.SMALL_MONTH -> mapOf(R.id.month_name to 13f, R.id.month_amount to 26f, R.id.month_will to 13f, R.id.pace_text to 13f, R.id.month_pt to 13f)
-        Kind.LARGE -> LARGE_TEXTS
-    }
-
-    private val ROWS = listOf(
-        intArrayOf(R.id.next1, R.id.next1_time, R.id.next1_stripe, R.id.next1_name, R.id.next1_sub),
-        intArrayOf(R.id.next2, R.id.next2_time, R.id.next2_stripe, R.id.next2_name, R.id.next2_sub),
-        intArrayOf(R.id.next3, R.id.next3_time, R.id.next3_stripe, R.id.next3_name, R.id.next3_sub),
-        intArrayOf(R.id.next4, R.id.next4_time, R.id.next4_stripe, R.id.next4_name, R.id.next4_sub),
-        intArrayOf(R.id.next5, R.id.next5_time, R.id.next5_stripe, R.id.next5_name, R.id.next5_sub),
-        intArrayOf(R.id.next6, R.id.next6_time, R.id.next6_stripe, R.id.next6_name, R.id.next6_sub),
-        intArrayOf(R.id.next7, R.id.next7_time, R.id.next7_stripe, R.id.next7_name, R.id.next7_sub),
-        intArrayOf(R.id.next8, R.id.next8_time, R.id.next8_stripe, R.id.next8_name, R.id.next8_sub),
+    private fun WidgetView.withoutCountdown(): WidgetView = copy(
+        clock = clock.until?.let { clock.copy(note = if (phase == WidgetPhase.NOW) "идёт до" else "начало в", big = DateFormat.time(it.time), until = null) } ?: clock,
+        mascot = mascot.copy(until = null),
     )
 
-    private val LARGE_TEXTS = mapOf(
-        R.id.money_unset to 15f, R.id.money_title to 13f, R.id.money_chip to 12f, R.id.money_today_label to 13f, R.id.money_month_label to 13f,
-        R.id.today_amount to 26f, R.id.today_will to 13f, R.id.today_pt to 13f, R.id.today_cancel to 13f,
-        R.id.month_amount to 26f, R.id.month_will to 13f, R.id.month_pt to 13f, R.id.month_cancel to 13f, R.id.pace_text to 13f,
-        R.id.now_header to 13f, R.id.now_right to 13f, R.id.now_name to 17f, R.id.now_sub to 13f, R.id.more to 13f,
-    ) + ROWS.flatMap { (_, time, _, name, sub) -> listOf(time to 13f, name to 15f, sub to 13f) }
+    private fun BoardFrame.at(value: Float): Int = (value * px).roundToInt()
 
-    private fun render(context: Context, kind: Kind, v: RemoteViews, view: WidgetView?, rows: Int) {
-        v.setOnClickPendingIntent(R.id.widget_root, open(context, AppLink.Home))
-        when (kind) {
-            Kind.LARGE -> {
-                money(v, view?.money, withChip = true)
-                // Крупный шрифт: «Деньги · декабрь» рядом с плашкой ступени обрезается — остаётся месяц.
-                if (largeFont(context) > 1f) view?.money?.let { v.setTextViewText(R.id.money_title, it.monthName) }
-                block(context, v, view, rows)
-            }
-            Kind.MEDIUM -> money(v, view?.money, withChip = false)
-            Kind.SMALL_NOW -> smallNow(context, v, view)
-            Kind.SMALL_MONTH -> smallMonth(v, view?.money)
+    /** Надпись: слой по насыщенности, место — отступами. [night] — её цвет в тёмной теме. */
+    private fun text(context: Context, frame: BoardFrame, t: BoardText, night: Int, moment: Moment): RemoteViews {
+        val layout = when {
+            t.until == null -> t.ink.layout
+            t.pill -> R.layout.widget_clock_pill
+            t.side == Side.END -> R.layout.widget_clock_end
+            else -> R.layout.widget_clock_center
         }
-    }
-
-    private fun money(v: RemoteViews, m: WidgetMoney?, withChip: Boolean) {
-        if (m == null) {
-            v.setViewVisibility(R.id.money, View.GONE)
-            v.setViewVisibility(R.id.money_unset, View.VISIBLE)
-            v.setTextViewText(R.id.money_unset, WidgetRules.SALARY_NOT_SET)
-            return
+        val v = RemoteViews(context.packageName, layout)
+        val id = R.id.widget_text
+        val size = t.size * frame.px
+        val top = frame.at(t.baseline) + WidgetBoard.paintOf(size, t.ink, WidgetBoard.bolder(context)).fontMetricsInt.ascent
+        val left = when (t.side) {
+            Side.START -> frame.at(t.x)
+            Side.CENTER -> frame.at((2 * t.x - frame.w).coerceAtLeast(0f))
+            Side.END -> 0
         }
-        v.setViewVisibility(R.id.money, View.VISIBLE)
-        v.setViewVisibility(R.id.money_unset, View.GONE)
-        v.setTextViewText(R.id.money_title, m.title)
-        if (withChip) {
-            text(v, R.id.money_chip, m.tierChip)
+        val right = when (t.side) {
+            Side.START -> 0
+            Side.CENTER -> frame.at((frame.w - 2 * t.x).coerceAtLeast(0f))
+            Side.END -> frame.at(frame.w - t.x)
+        }
+        v.setViewPadding(id, left, top, right, 0)
+        v.setTextViewTextSize(id, TypedValue.COMPLEX_UNIT_PX, size)
+        if (t.until == null) {
+            v.setTextViewText(id, t.text)
         } else {
-            // Средний: справа вместо плашки ступени — короткая оценка, строк под полосой нет.
-            v.setViewVisibility(R.id.money_chip, View.GONE)
-            text(v, R.id.money_right, m.paceShort)
-            v.setViewVisibility(R.id.money_right_dot, if (m.paceShort != null) View.VISIBLE else View.GONE)
-            v.setImageViewResource(R.id.money_right_dot, if (m.behind) R.drawable.widget_dot_charged else R.drawable.widget_dot_done)
+            v.setChronometer(id, moment.base(t.until), t.text.ifEmpty { null }, true)
+            v.setChronometerCountDown(id, true)
         }
-        v.setTextViewText(R.id.today_amount, m.today)
-        v.setTextViewText(R.id.today_will, m.todayWill)
-        v.setTextViewText(R.id.today_pt, m.todayPt)
-        v.setTextViewText(R.id.month_amount, m.month)
-        v.setTextViewText(R.id.month_will, m.monthWill)
-        v.setTextViewText(R.id.month_pt, m.monthPt)
-        if (withChip) {
-            text(v, R.id.today_cancel, m.todayCancelled)
-            text(v, R.id.month_cancel, m.monthCancelled)
-        }
-        bar(v, m)
-        pace(v, if (withChip) m.pace else null, m.behind)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) v.setColorInt(id, "setTextColor", t.color, night) else v.setTextColor(id, t.color)
+        return v
     }
 
-    private fun bar(v: RemoteViews, m: WidgetMoney) {
-        val done = m.done
-        val forecast = m.forecast
-        if (done == null || forecast == null) {
-            v.setViewVisibility(R.id.plan_bar, View.GONE)
-            return
-        }
-        v.setViewVisibility(R.id.plan_bar, View.VISIBLE)
-        v.setProgressBar(R.id.bar_forecast, 1000, forecast, false)
-        val bonus = m.tier > 1
-        v.setViewVisibility(R.id.bar_done, if (bonus) View.GONE else View.VISIBLE)
-        v.setViewVisibility(R.id.bar_bonus, if (bonus) View.VISIBLE else View.GONE)
-        v.setProgressBar(if (bonus) R.id.bar_bonus else R.id.bar_done, 1000, done, false)
-    }
+    private fun dark(context: Context): Boolean = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
 
-    private fun pace(v: RemoteViews, text: String?, behind: Boolean) {
-        if (text == null) {
-            v.setViewVisibility(R.id.pace_row, View.GONE)
-            return
-        }
-        v.setViewVisibility(R.id.pace_row, View.VISIBLE)
-        v.setTextViewText(R.id.pace_text, text)
-        v.setViewVisibility(R.id.pace_dot_ok, if (behind) View.GONE else View.VISIBLE)
-        v.setViewVisibility(R.id.pace_dot_behind, if (behind) View.VISIBLE else View.GONE)
-    }
-
-    private fun block(context: Context, v: RemoteViews, view: WidgetView?, rows: Int) {
-        if (view == null) {
-            v.setTextViewText(R.id.now_header, WidgetRules.NO_DATA)
-            v.setTextViewText(R.id.now_right, "")
-            v.setViewVisibility(R.id.now_row, View.GONE)
-            (ROWS.map { it[0] } + listOf(R.id.more, R.id.todo_row)).forEach { v.setViewVisibility(it, View.GONE) }
-            return
-        }
-        v.setTextViewText(R.id.now_header, view.header)
-        v.setTextViewText(R.id.now_right, view.right.orEmpty())
-        val id = view.id
-        if (id == null) {
-            v.setViewVisibility(R.id.now_row, View.GONE)
-        } else {
-            v.setViewVisibility(R.id.now_row, View.VISIBLE)
-            v.setTextViewText(R.id.now_name, view.name)
-            v.setTextViewText(R.id.now_sub, view.typePlace)
-            stripe(context, v, R.id.now_stripe, view.color)
-            v.setOnClickPendingIntent(R.id.now_row, open(context, AppLink.Card(id)))
-        }
-        ROWS.forEachIndexed { i, ids -> row(context, v, view.next.getOrNull(i), ids[0], ids[1], ids[2], ids[3], ids[4]) }
-        text(v, R.id.more, view.more)
-        // «Нужно сделать» — когда под «Ближайшей» есть место: вечером и днём без следующих.
-        val todo = view.todo
-        if (todo != null && view.next.size < rows) {
-            v.setViewVisibility(R.id.todo_row, View.VISIBLE)
-            v.setTextViewText(R.id.todo_count, todo.toString())
-            v.setOnClickPendingIntent(R.id.todo_row, open(context, AppLink.Home))
-        } else {
-            v.setViewVisibility(R.id.todo_row, View.GONE)
-        }
-    }
-
-    private fun row(context: Context, v: RemoteViews, r: WidgetRow?, box: Int, time: Int, stripe: Int, name: Int, sub: Int) {
-        if (r == null) {
-            v.setViewVisibility(box, View.GONE)
-            return
-        }
-        v.setViewVisibility(box, View.VISIBLE)
-        v.setTextViewText(time, r.time)
-        v.setTextViewText(name, r.name)
-        v.setTextViewText(sub, r.typePlace)
-        stripe(context, v, stripe, r.color)
-        v.setOnClickPendingIntent(box, open(context, AppLink.Card(r.id)))
-    }
-
-    private fun smallNow(context: Context, v: RemoteViews, view: WidgetView?) {
-        val id = view?.id
-        if (view == null || id == null) {
-            v.setTextViewText(R.id.small_label, view?.label ?: WidgetRules.NO_DATA)
-            v.setTextViewText(R.id.now_name, "")
-            v.setTextViewText(R.id.now_sub, "")
-            v.setTextViewText(R.id.small_when, "")
-            v.setTextViewText(R.id.small_count, "")
-            v.setViewVisibility(R.id.small_progress, View.GONE)
-            return
-        }
-        v.setTextViewText(R.id.small_label, view.label)
-        v.setTextViewText(R.id.now_name, view.name)
-        v.setTextViewText(R.id.now_sub, view.typePlace)
-        v.setTextViewText(R.id.small_when, view.whenText.orEmpty())
-        v.setTextViewText(R.id.small_count, view.count.orEmpty())
-        stripe(context, v, R.id.now_stripe, view.color)
-        val progress = view.progress
-        if (view.phase == WidgetPhase.NOW && progress != null) {
-            v.setViewVisibility(R.id.small_progress, View.VISIBLE)
-            v.setProgressBar(R.id.small_progress, 1000, progress, false)
-        } else {
-            v.setViewVisibility(R.id.small_progress, View.GONE)
-        }
-        v.setOnClickPendingIntent(R.id.widget_root, open(context, AppLink.Card(id)))
-    }
-
-    private fun smallMonth(v: RemoteViews, m: WidgetMoney?) {
-        if (m == null) {
-            v.setTextViewText(R.id.month_name, "")
-            v.setTextViewText(R.id.month_amount, "")
-            v.setTextViewText(R.id.month_will, WidgetRules.SALARY_NOT_SET)
-            v.setViewVisibility(R.id.plan_bar, View.GONE)
-            v.setViewVisibility(R.id.pace_row, View.GONE)
-            v.setTextViewText(R.id.month_pt, "")
-            return
-        }
-        v.setTextViewText(R.id.month_name, m.monthName)
-        v.setTextViewText(R.id.month_amount, m.month)
-        v.setTextViewText(R.id.month_will, m.monthWill)
-        v.setTextViewText(R.id.month_pt, m.ptTier)
-        bar(v, m)
-        pace(v, m.paceTiny, m.behind)
-    }
-
-    private fun text(v: RemoteViews, id: Int, value: String?) {
-        if (value == null) {
-            v.setViewVisibility(id, View.GONE)
-        } else {
-            v.setViewVisibility(id, View.VISIBLE)
-            v.setTextViewText(id, value)
-        }
-    }
-
-    /** Полоска цвета места, как в расписании «Главной». Фон виджета — «Сияние» в обеих темах (шаг 5.17): тон — яркий, ночной. */
-    @Suppress("UNUSED_PARAMETER")
-    private fun stripe(context: Context, v: RemoteViews, id: Int, key: String?) {
-        v.setInt(id, "setBackgroundColor", PlaceColor.of(key).tone(true).stripe.toArgb())
-    }
+    /** Скругление — как у остальных виджетов телефона. */
+    private fun corner(context: Context): Float =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) context.resources.getDimension(android.R.dimen.system_app_widget_background_radius) else CORNER_DP * context.resources.displayMetrics.density
 
     fun open(context: Context, link: AppLink): PendingIntent = PendingIntent.getActivity(
         context,
@@ -299,8 +277,14 @@ object Widgets {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
-    /** Будильник на следующую смену: неточный, без особого разрешения — опоздание на минуту виджету не мешает. */
-    private fun schedule(context: Context, at: Long) {
+    private fun exact(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S || context.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
+
+    /**
+     * Будильник на следующую смену. Телефон он не будит (`RTC`): экран погашен — виджет обновится, когда его включат. Точный,
+     * если телефон разрешает: отсчёт сменяется следующей тренировкой секунда в секунду.
+     */
+    private fun schedule(context: Context, at: Long, exact: Boolean) {
         val alarms = context.getSystemService(AlarmManager::class.java) ?: return
         val intent = PendingIntent.getBroadcast(
             context,
@@ -308,12 +292,19 @@ object Widgets {
             Intent(context, WidgetTick::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        alarms.setAndAllowWhileIdle(AlarmManager.RTC, at, intent)
+        try {
+            if (exact) alarms.setExact(AlarmManager.RTC, at, intent) else alarms.setAndAllowWhileIdle(AlarmManager.RTC, at, intent)
+        } catch (_: SecurityException) {
+            alarms.setAndAllowWhileIdle(AlarmManager.RTC, at, intent)
+        }
     }
 
-    private const val BASE_DP = 310
-    private const val ROW_DP = 27
-    private const val LARGE_FONT = 1.15f
+    /** На столько раньше срока рисуется новый кадр: пока он готов, отсчёт как раз дошёл до нуля. */
+    private const val LEAD_MS = 600L
+    private const val CORNER_DP = 24f
+    private const val MAX_SIZES = 4
+    private const val SAFE = .9
+    private const val SPARE = .6f
     private const val TICK_REQUEST = 5_900
     private const val REQUEST_BASE = 59_000
 }
@@ -323,21 +314,21 @@ class WidgetTick : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext as PersonalkaApplication
         val pending = goAsync()
-        app.refreshWidgets { pending.finish() }
+        app.refreshWidgets(force = false) { pending.finish() }
     }
 }
 
 /** Общее для всех виджетов: система просит обновить — рисуем из сохранённого и пересчитываем. */
 abstract class PersonalkaWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        Widgets.updateAll(context)
         val pending = goAsync()
-        (context.applicationContext as PersonalkaApplication).refreshWidgets { pending.finish() }
+        (context.applicationContext as PersonalkaApplication).refreshWidgets(force = true) { pending.finish() }
     }
 
-    /** Размер виджета поменяли — у большого меняется число строк. */
+    /** Размер виджета поменяли — рисунок под новый. */
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) {
-        Widgets.updateAll(context)
+        val pending = goAsync()
+        (context.applicationContext as PersonalkaApplication).drawWidgets { pending.finish() }
     }
 }
 
@@ -348,37 +339,3 @@ class WidgetMedium : PersonalkaWidget()
 class WidgetSmallNow : PersonalkaWidget()
 
 class WidgetSmallMonth : PersonalkaWidget()
-
-/**
- * Масштаб виджета (шаг 5.9в): слои нарисованы под клетки 4 × 2 ≈ 320 × 146 dp и 2 × 2 ≈ 146 × 146 dp, а на Fold
- * клетки крупнее — текст и картинки растут вместе с виджетом, от 1 до 2 раз, чтобы не оставалось пустого места.
- */
-object WidgetScale {
-    private const val MEDIUM_W = 320f
-    private const val SMALL_W = 146f
-    private const val H = 146f
-
-    fun of(options: Bundle, small: Boolean): Float {
-        val w = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)
-        val h = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)
-        if (w <= 0 || h <= 0) return 1f
-        return minOf(w / (if (small) SMALL_W else MEDIUM_W), h / H).coerceIn(1f, 2f)
-    }
-
-    /**
-     * Текст растёт вместе с виджетом, а крупный шрифт телефона сверх этого не добавляется (шаг 5.54): строки уже занимают
-     * всю высоту, и последние обрезались. Нужен текст крупнее — виджет растягивают.
-     */
-    fun texts(context: Context, v: RemoteViews, sizes: Map<Int, Float>, k: Float) {
-        val unit = if (context.resources.configuration.fontScale > 1f) TypedValue.COMPLEX_UNIT_DIP else TypedValue.COMPLEX_UNIT_SP
-        sizes.forEach { (id, size) -> v.setTextViewTextSize(id, unit, size * k) }
-    }
-
-    fun width(v: RemoteViews, id: Int, dp: Float) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) v.setViewLayoutWidth(id, dp, TypedValue.COMPLEX_UNIT_DIP)
-    }
-
-    fun height(v: RemoteViews, id: Int, dp: Float) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) v.setViewLayoutHeight(id, dp, TypedValue.COMPLEX_UNIT_DIP)
-    }
-}

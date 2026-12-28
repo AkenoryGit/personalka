@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Отсчёт виджета (шаг 5.58): в плашке «через 9:42». Секунды считает сам телефон, приложение не просыпается. -->
+<Chronometer xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_text"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fallbackLineSpacing="false"
+    android:fontFamily="sans-serif"
+    android:gravity="top|center_horizontal"
+    android:includeFontPadding="false"
+    android:maxLines="1"
+    android:textFontWeight="600" />

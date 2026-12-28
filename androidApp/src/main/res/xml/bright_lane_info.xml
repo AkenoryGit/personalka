@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- «Дорожка» 4 × 2 (шаг 5.9б). -->
+<!-- «Дорожка» 4 × 2: Тюля плывёт вместе с тренировкой (шаги 5.9 и 5.58). Обновляет приложение и свой будильник; запасное обновление — раз в 30 минут. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/bright_lane_description"
-    android:initialLayout="@layout/bright_lane"
+    android:initialLayout="@layout/widget_scene"
     android:minWidth="250dp"
     android:minHeight="110dp"
     android:minResizeWidth="250dp"
     android:minResizeHeight="110dp"
-    android:previewLayout="@layout/bright_lane"
+    android:previewImage="@drawable/widget_preview_lane"
     android:resizeMode="horizontal|vertical"
     android:targetCellWidth="4"
     android:targetCellHeight="2"

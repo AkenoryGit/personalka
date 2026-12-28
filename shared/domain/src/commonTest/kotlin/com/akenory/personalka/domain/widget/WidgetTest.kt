@@ -100,7 +100,8 @@ class WidgetTest {
         assertEquals("в${n}07:00", v.lane.pill)
         assertEquals(0, v.lane.progress)
         assertNull(v.progress)
-        assertNull(v.more)
+        // Больше сегодня никого — так и сказано на месте следующих.
+        assertEquals("последняя сегодня", v.more)
         // За 15 минут — отсчёт до начала.
         assertEquals(WidgetClock("до начала", null, at(7), "ПТ · ББ · в${n}07:00", "в${n}07:00"), WidgetRules.view(d, at(6, 45)).clock)
     }

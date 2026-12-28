@@ -1,10 +1,11 @@
 package com.akenory.personalka.android
 
-import com.akenory.personalka.data.account.payTypes
 import android.app.Application
+import android.content.res.Configuration
 import com.akenory.personalka.BuildConfig
 import com.akenory.personalka.data.account.AccountRepository
 import com.akenory.personalka.data.account.androidAccount
+import com.akenory.personalka.data.account.payTypes
 import com.akenory.personalka.data.backup.BackupRepository
 import com.akenory.personalka.data.backup.UpdateCopies
 import com.akenory.personalka.data.backup.fileBackupFolder
@@ -143,15 +144,36 @@ class PersonalkaApplication : Application() {
         }
     }
 
+    /** Fold сложили или разложили, на Android 10–11 сменилась тема — виджеты под новый вид. */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        scope.launch { Widgets.updateAll(this@PersonalkaApplication) }
+    }
+
     private companion object {
         const val CRASH_MAX = 20_000
     }
 
-    /** Будильник или система просят обновить виджеты: пересчитать из базы и сообщить [done] (`goAsync`). */
-    fun refreshWidgets(done: () -> Unit) {
+    /**
+     * Будильник или система просят обновить виджеты: сразу нарисовать из сохранённого, потом пересчитать из базы и сообщить
+     * [done] (`goAsync`). [force] — система ждёт рисунок, даже если с прошлого раза ничего не изменилось.
+     */
+    fun refreshWidgets(force: Boolean, done: () -> Unit) {
         scope.launch {
             try {
+                Widgets.updateAll(this@PersonalkaApplication, force)
                 widgets.refresh()
+            } finally {
+                done()
+            }
+        }
+    }
+
+    /** Размер виджета поменяли: перерисовать сохранённое. */
+    fun drawWidgets(done: () -> Unit) {
+        scope.launch {
+            try {
+                Widgets.updateAll(this@PersonalkaApplication, force = true)
             } finally {
                 done()
             }

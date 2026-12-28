@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- «Заряд бонуса» 2 × 2 (шаг 5.9б). -->
+<!-- «Бонус» 2 × 2: ступени (шаги 5.9 и 5.58). Обновляет приложение и свой будильник; запасное обновление — раз в 30 минут. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/bright_bonus_description"
-    android:initialLayout="@layout/bright_bonus"
+    android:initialLayout="@layout/widget_scene"
     android:minWidth="110dp"
     android:minHeight="110dp"
     android:minResizeWidth="110dp"
     android:minResizeHeight="110dp"
-    android:previewLayout="@layout/bright_bonus"
+    android:previewImage="@drawable/widget_preview_bonus"
     android:resizeMode="horizontal|vertical"
     android:targetCellWidth="2"
     android:targetCellHeight="2"

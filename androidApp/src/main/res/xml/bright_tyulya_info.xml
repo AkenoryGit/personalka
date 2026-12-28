@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- «Тюля» 4 × 2 (шаг 5.9б). -->
+<!-- «Тюля» 4 × 2: настроение дня (шаги 5.9 и 5.58). Обновляет приложение и свой будильник; запасное обновление — раз в 30 минут. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/bright_tyulya_description"
-    android:initialLayout="@layout/bright_tyulya"
+    android:initialLayout="@layout/widget_scene"
     android:minWidth="250dp"
     android:minHeight="110dp"
     android:minResizeWidth="250dp"
     android:minResizeHeight="110dp"
-    android:previewLayout="@layout/bright_tyulya"
+    android:previewImage="@drawable/widget_preview_tyulya"
     android:resizeMode="horizontal|vertical"
     android:targetCellWidth="4"
     android:targetCellHeight="2"

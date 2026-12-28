@@ -13,8 +13,13 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Идущая тренировка на экране блокировки (шаг 5.53): место «живого» уведомления с Android 16. -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
-    <!-- Точный будильник для личных напоминаний «за 5 минут» (шаг 5.10ж): нет разрешения — неточный. -->
-    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- Точный будильник: личные напоминания «за 5 минут» (шаг 5.10ж), начало идущей тренировки (5.53) и отсчёт на виджетах
+         (5.58) — это календарь с напоминаниями. С Android 13 разрешение даётся само (USE_EXACT_ALARM), на Android 12 —
+         «Будильники и напоминания» в настройках телефона; нет его — будильник неточный. -->
+    <uses-permission
+        android:name="android.permission.SCHEDULE_EXACT_ALARM"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <!-- Обновление с GitHub ([UpdatePrompt]): приложение открывает установщик, установку подтверждает человек. Без этого
          разрешения «Скачать» роняет приложение, и обновиться из него больше нельзя — сборка это проверяет (build.yml).
          В сборке для магазина (шаг 5.6) его быть не должно, как и самого предложения (SELF_UPDATE=false). -->
