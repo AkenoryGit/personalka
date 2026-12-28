@@ -18,10 +18,13 @@ android {
         targetSdk = libs.versions.android.targetSdk.get().toInt()
         versionCode = buildNumber
         versionName = "0.1.$buildNumber"
+
+        // Приложение само предлагает обновиться с GitHub (5.33). В сборке для магазина — false: там обновляет магазин (шаг 5.6).
+        buildConfigField("boolean", "SELF_UPDATE", "true")
     }
 
     signingConfigs {
-        // Один ключ для всех отладочных сборок: APK из любой сборки ставится поверх прежнего без удаления.
+        // Один ключ для всех сборок, отладочной и обычной: APK из любой ставится поверх прежнего без удаления.
         // Ключ для RuStore будет отдельный и в репозиторий не попадёт (шаг 5.6).
         getByName("debug") {
             storeFile = file("debug.keystore")
@@ -34,6 +37,13 @@ android {
     buildTypes {
         getByName("debug") {
             signingConfig = signingConfigs.getByName("debug")
+        }
+        // Обычная сборка (шаг 5.57) — её и получают люди: R8 выбрасывает неиспользуемое, приложение меньше и быстрее.
+        getByName("release") {
+            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
 

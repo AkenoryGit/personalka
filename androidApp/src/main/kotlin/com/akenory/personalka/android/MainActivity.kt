@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
                 }
             } else {
                 Main(app, backup, sync, cabinets, voice, photos, max, notifications)
-                if (BuildConfig.DEBUG && updates.update != null) {
+                if (BuildConfig.SELF_UPDATE && updates.update != null) {
                     val theme = AppTheme.of(app.prefs.string(DevicePrefs.APP_THEME))
                     PersonalkaTheme(dark = theme.isDark(isSystemInDarkTheme())) { UpdatePrompt(updates) }
                 }
@@ -153,7 +153,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (BuildConfig.DEBUG) updates.onEntry(about)
+        if (BuildConfig.SELF_UPDATE) updates.onEntry(about)
         if (shown) (application as PersonalkaApplication).syncRunner.now()
         shown = true
     }

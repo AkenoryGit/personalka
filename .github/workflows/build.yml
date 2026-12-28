@@ -1,5 +1,5 @@
 # Сборка «Персоналки» при каждом push: тесты всех модулей, проверки Android (lint) и APK.
-# APK из ветки main — в релизе «Последняя сборка», ссылка постоянная:
+# APK из ветки main — в релизе «Последняя сборка», ссылка постоянная. С шага 5.57 это обычная сборка (release), не отладочная:
 # https://github.com/AkenoryGit/personalka/releases/download/latest-build/personalka.apk
 # Артефакты Actions не используются: их хранилище на аккаунте общее и ограничено 500 МБ.
 # Отсюда же сервер (personalka-server.jar) берёт «Выкладка сервера» — deploy.yml.
@@ -62,13 +62,13 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          ./gradlew check :androidApp:assembleDebug :wearApp:assembleDebug :tools:import:importJar :server:serverJar :shared:ui:compileKotlinIosArm64 --continue --console=plain --stacktrace 2>&1 | tee build-log.txt
+          ./gradlew check :androidApp:assembleRelease :wearApp:assembleDebug :tools:import:importJar :server:serverJar :shared:ui:compileKotlinIosArm64 --continue --console=plain --stacktrace 2>&1 | tee build-log.txt
 
       - name: Что внутри APK
         if: success()
         shell: bash
         run: |
-          APK=androidApp/build/outputs/apk/debug/androidApp-debug.apk
+          APK=androidApp/build/outputs/apk/release/androidApp-release.apk
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           set +e
           {
@@ -109,7 +109,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp androidApp/build/outputs/apk/debug/androidApp-debug.apk personalka.apk
+          cp androidApp/build/outputs/apk/release/androidApp-release.apk personalka.apk
           cp wearApp/build/outputs/apk/debug/wearApp-debug.apk personalka-watch.apk
           # «Сборка N» в описании читает приложение: «О приложении → Проверить обновление» (шаг 5.33) — формат не менять.
           gh release delete latest-build --yes --cleanup-tag || true
