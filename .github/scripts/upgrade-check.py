@@ -1040,10 +1040,12 @@ echo ready
         p.tap("Все пришли")
         time.sleep(1)
         p.shot("itog-gruppa-otmechena")
+        # Панель вкладок видна и под карточкой, поэтому закрыта ли она — по самой карточке.
         for _ in range(3):
-            if p.seen("Календарь"):
+            if not p.seen(re.compile("^Состав")):
                 break
             p.back()
+            time.sleep(1)
         p.top()
         row = p.scroll_to("Итог декабря")
         p.shot("itog-na-glavnoi")
