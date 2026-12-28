@@ -415,7 +415,9 @@ class HelperTest {
         assertContains(refused(key, "get_client") { put("client", id); put("clientt", "x") }, "«clientt»")
         val text = ok(key, "get_client") { put("client", "Орлов") }.toString()
         assertContains(text, "Артём")
-        assertFalse("Тайная" in text || "900" in text)
+        // Номер ищем без идентификаторов: в случайном id «900» тоже встречается, и тест изредка падал зря.
+        val shown = text.replace(Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"), "id")
+        assertFalse("Тайная" in shown || "900" in shown, shown)
         assertEquals(0, ok(key, "list_actions")["actions"]!!.jsonArray.size)
 
         ok(key, "update_training") { put("training_id", id); put("time", "18:00"); put("scope", "following") }
