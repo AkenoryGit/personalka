@@ -1262,6 +1262,8 @@ echo ready
         p.stop()
         p.clock(NOW.replace(hour=14, minute=0))
         p.sh("cmd uimode night no", check=False)
+        # Обновление здесь ставит проверка: окно «Есть новая версия» не нужно.
+        self.offer(self.old)
         self.fresh(self.old)
         p.start()
         p.wait("Начать на телефоне", 90)
