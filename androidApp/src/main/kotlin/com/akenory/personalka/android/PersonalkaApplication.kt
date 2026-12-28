@@ -156,12 +156,12 @@ class PersonalkaApplication : Application() {
 
     /**
      * Будильник или система просят обновить виджеты: сразу нарисовать из сохранённого, потом пересчитать из базы и сообщить
-     * [done] (`goAsync`). [force] — система ждёт рисунок, даже если с прошлого раза ничего не изменилось.
+     * [done] (`goAsync`). [asked] — их система ждёт, даже если с прошлого раза ничего не изменилось.
      */
-    fun refreshWidgets(force: Boolean, done: () -> Unit) {
+    fun refreshWidgets(asked: IntArray = IntArray(0), done: () -> Unit) {
         scope.launch {
             try {
-                Widgets.updateAll(this@PersonalkaApplication, force)
+                Widgets.updateAll(this@PersonalkaApplication, asked)
                 widgets.refresh()
             } finally {
                 done()
@@ -169,11 +169,11 @@ class PersonalkaApplication : Application() {
         }
     }
 
-    /** Размер виджета поменяли: перерисовать сохранённое. */
-    fun drawWidgets(done: () -> Unit) {
+    /** Размер виджета [id] поменяли: перерисовать сохранённое. */
+    fun drawWidget(id: Int, done: () -> Unit) {
         scope.launch {
             try {
-                Widgets.updateAll(this@PersonalkaApplication, force = true)
+                Widgets.updateAll(this@PersonalkaApplication, intArrayOf(id))
             } finally {
                 done()
             }

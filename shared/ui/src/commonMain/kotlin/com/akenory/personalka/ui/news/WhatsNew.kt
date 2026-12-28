@@ -95,9 +95,10 @@ private fun NewsRow(news: News) {
 private fun look(news: News): Pair<ImageVector, PlaceColor> = when (news) {
     News.SEARCH -> PIcons.Search to PlaceColor.SLATE
     News.PAY -> PIcons.TableChart to PlaceColor.GREEN
+    News.WIDGETS -> PIcons.Widgets to PlaceColor.SKY
     News.HIDE_SUMS -> PIcons.VisibilityOff to PlaceColor.INDIGO
     News.LIVE -> PIcons.Timer to PlaceColor.TEAL
     News.HELPER -> PIcons.Chat to PlaceColor.VIOLET
     News.COLLECT -> PIcons.Trophy to PlaceColor.AMBER
-    News.MONTH -> PIcons.CalendarMonth to PlaceColor.SKY
+    News.MONTH -> PIcons.CalendarMonth to PlaceColor.EMERALD
 }

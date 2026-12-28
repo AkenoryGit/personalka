@@ -10,6 +10,7 @@ object WhatsNewFormat {
     fun title(news: News): String = when (news) {
         News.SEARCH -> "Поиск в «Ещё»"
         News.PAY -> "Оплата одной таблицей"
+        News.WIDGETS -> "Новые виджеты"
         News.HIDE_SUMS -> "Скрыть суммы"
         News.LIVE -> "Идущая тренировка"
         News.HELPER -> HelperFormat.TITLE
@@ -20,6 +21,7 @@ object WhatsNewFormat {
     fun note(news: News): String = when (news) {
         News.SEARCH -> "Любая настройка находится по слову"
         News.PAY -> "Все ставки видны сразу"
+        News.WIDGETS -> "Тюля, отсчёт и график на экране телефона"
         News.HIDE_SUMS -> "Глаз рядом с «Деньги»"
         News.LIVE -> "Сколько осталось — на экране блокировки"
         News.HELPER -> "Скажите, что записать или перенести"

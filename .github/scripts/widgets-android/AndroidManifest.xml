@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Подставка вместо рабочего стола телефона: только для проверки виджетов на эмуляторе, в «Персоналку» не входит. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.akenory.personalka.desk">
+
+    <uses-permission android:name="android.permission.BIND_APPWIDGET" />
+
+    <queries>
+        <package android:name="com.akenory.personalka" />
+    </queries>
+
+    <application
+        android:debuggable="true"
+        android:label="Стол">
+        <activity
+            android:name="com.akenory.personalka.desk.Desk"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:theme="@android:style/Theme.DeviceDefault.DayNight" />
+    </application>
+</manifest>

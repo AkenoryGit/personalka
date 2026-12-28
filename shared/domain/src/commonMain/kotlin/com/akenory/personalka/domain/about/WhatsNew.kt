@@ -1,13 +1,13 @@
 package com.akenory.personalka.domain.about
 
 /** Новое в приложении для окна «Что нового» (ТЗ 5.1, шаг 5.56). Порядок — в каком строки стоят в окне; слова — `WhatsNewFormat`. */
-enum class News { SEARCH, PAY, HIDE_SUMS, LIVE, HELPER, COLLECT, MONTH }
+enum class News { SEARCH, PAY, WIDGETS, LIVE, HELPER, HIDE_SUMS, COLLECT, MONTH }
 
 /**
  * Окно «Что нового» — один раз после обновления. Кто поставил приложение впервые, его не видит: для него всё новое.
  *
- * Следующему выпуску, о котором есть что рассказать, — новое значение [RELEASE] и свои строки в [News]. Рассказывать
- * нечего — [RELEASE] не менять: окна не будет.
+ * Следующему выпуску, о котором есть что рассказать, — новое значение [RELEASE] и свои строки в [News], они же —
+ * в `.github/testflight.txt`: его люди с iPhone читают в TestFlight. Рассказывать нечего — [RELEASE] не менять: окна не будет.
  */
 object WhatsNewRules {
     const val RELEASE = "2026-12"

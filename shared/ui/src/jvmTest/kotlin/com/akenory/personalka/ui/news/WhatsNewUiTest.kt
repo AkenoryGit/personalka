@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import com.akenory.personalka.data.prefs.DevicePrefs
 import com.akenory.personalka.data.prefs.MemoryPrefs
 import com.akenory.personalka.data.settings.SettingsRepository
+import com.akenory.personalka.domain.about.News
 import com.akenory.personalka.domain.about.WhatsNewRules
 import com.akenory.personalka.domain.format.WhatsNewFormat
 import com.akenory.personalka.ui.App
@@ -40,6 +41,7 @@ import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** «Что нового» после обновления (ТЗ 5.1, шаг 5.56, макет `new-screens/`, экран 1). С `AUDIT_SHOTS=папка` — снимки. */
 @OptIn(ExperimentalTestApi::class)
@@ -93,7 +95,7 @@ class WhatsNewUiTest {
         awaitNode(hasTestTag(NEWS_TAG))
         onNodeWithText("Идущая тренировка").assertIsDisplayed()
         // Аккаунта нет — вместо ChatGPT и Claude следующая строка.
-        onNodeWithText("Взносы и справки").assertIsDisplayed()
+        onNodeWithText("Скрыть суммы").assertIsDisplayed()
         assertNull(prefs.string(DevicePrefs.NEWS_SEEN))
         shot("news")
         onNodeWithText(WhatsNewFormat.OK).performClick()
@@ -127,7 +129,7 @@ class WhatsNewUiTest {
         start(access = Access(false), width = 344, height = 640, font = 1.3f)
         awaitNode(hasTestTag(NEWS_TAG))
         assertEquals(0, onAllNodes(hasText("Идущая тренировка")).fetchSemanticsNodes().size)
-        onNodeWithText("Итог месяца").performScrollTo().assertIsDisplayed()
+        onNodeWithText("Взносы и справки").performScrollTo().assertIsDisplayed()
         shot("news-small")
         onNodeWithText(WhatsNewFormat.OK).performScrollTo().performClick()
         closed()
@@ -145,6 +147,13 @@ class WhatsNewUiTest {
         mainClock.autoAdvance = true
         onNodeWithTag(navTag(Section.HOME)).performClick()
         awaitNode(hasTestTag(NEWS_TAG))
+    }
+
+    @Test
+    fun testFlightTellsSameNews() {
+        // «Что проверить» в TestFlight — те же новости; идущей тренировки на iPhone нет.
+        val text = File("../../.github/testflight.txt").readText()
+        (News.entries - News.LIVE).forEach { assertTrue(WhatsNewFormat.title(it) in text, WhatsNewFormat.title(it)) }
     }
 
     private companion object {

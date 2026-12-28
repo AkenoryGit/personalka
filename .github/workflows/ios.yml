@@ -1,8 +1,9 @@
-# «Персоналка» для iPhone в TestFlight (шаг 5.1в): по кнопке GitHub собирает приложение на Mac и выгружает
-# сборку в App Store Connect — через 20–40 минут она в TestFlight на телефоне. Свой Mac для этого не нужен.
+# «Персоналка» для iPhone в TestFlight (шаг 5.1в): GitHub собирает приложение на Mac и выгружает сборку в App Store
+# Connect. Свой Mac для этого не нужен.
 # С 08.11.2026 репозиторий снова открытый — минуты Actions бесплатны (решение Дмитрия): сборка идёт сама при push,
 # если менялось приложение iPhone, общий код или Gradle. В ветках шагов — только архив (проверка, что собирается и
-# подписывается), в TestFlight выгружается сборка из main или по кнопке (Actions → «iPhone» → Run workflow).
+# подписывается). Из main — выпуск для всех: сборка выгружается, отправляется на проверку Apple и открывается внешним
+# тестировщикам (шаг 5.59), дальше TestFlight сам сообщает людям. Кнопка в ветке шага выгружает сборку, но людям не открывает.
 # Подпись — автоматическая по ключу App Store Connect API
 # (секреты ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 — их задаёт Дмитрий); без них выгрузка пропускается.
 # Номер сборки — число коммитов (фаза «Build Number» в Xcode), версия — MARKETING_VERSION в iosApp/Configuration/Config.xcconfig.
@@ -11,6 +12,10 @@ name: iPhone
 
 on:
   workflow_dispatch:
+    inputs:
+      attempt:
+        description: 'Который раз ищется свободный Mac'
+        default: '1'
   push:
     branches: [main, 'step-*']
     paths:
@@ -20,9 +25,10 @@ on:
       - '*.gradle.kts'
       - '.github/workflows/ios.yml'
 
+# Выпуск из main новый push не снимает: правка только сервера иначе оставила бы людей с iPhone без обновления.
 concurrency:
   group: ios-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -33,6 +39,9 @@ jobs:
     name: Сборка iPhone и TestFlight
     runs-on: macos-latest
     timeout-minutes: 90
+    outputs:
+      version: ${{ steps.result.outputs.version }}
+      build: ${{ steps.result.outputs.build }}
     env:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
@@ -134,6 +143,7 @@ jobs:
           python3 .github/scripts/revoke_runner_cert.py "${{ steps.key.outputs.path }}"
 
       - name: Итоги в отметки
+        id: result
         if: always() && steps.key.outputs.ready == 'true'
         shell: bash
         run: |
@@ -143,7 +153,9 @@ jobs:
           elif grep -q "Upload succeeded" ios-log.txt 2>/dev/null; then
             VERSION=$(/usr/libexec/PlistBuddy -c "Print :ApplicationProperties:CFBundleShortVersionString" "$INFO")
             BUILD=$(/usr/libexec/PlistBuddy -c "Print :ApplicationProperties:CFBundleVersion" "$INFO")
-            echo "::notice title=iPhone: TestFlight::Сборка $VERSION ($BUILD) выгружена; после обработки Apple (10–30 мин) — в TestFlight"
+            echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+            echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+            echo "::notice title=iPhone: выгружена::Сборка $VERSION ($BUILD) в App Store Connect"
           else
             ERRORS=$(grep -E "error:|error " ios-log.txt 2>/dev/null | grep -v "^\s*$" | sort -u | tail -15)
             if grep -q "maximum number of certificates" ios-log.txt 2>/dev/null; then
@@ -154,3 +166,51 @@ jobs:
             echo "::error title=iPhone: ошибка::${ERRORS:-нет журнала сборки}"
           fi
           rm -f "${{ steps.key.outputs.path }}"
+
+  # Выгруженная сборка сама к людям не приходит: её нужно отправить на проверку Apple и открыть внешней группе.
+  # Не вышло (Apple долго обрабатывает или просит повторить позже) — перезапустить только это задание, Mac не нужен.
+  people:
+    name: TestFlight — открыть людям
+    needs: testflight
+    if: github.ref == 'refs/heads/main' && needs.testflight.outputs.build != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+    steps:
+      - name: Код
+        uses: actions/checkout@v7
+      - name: Открыть
+        env:
+          VERSION: ${{ needs.testflight.outputs.version }}
+          BUILD: ${{ needs.testflight.outputs.build }}
+        run: |
+          python3 -m pip install --quiet --break-system-packages pyjwt cryptography
+          python3 .github/scripts/testflight.py release --version "$VERSION" --build "$BUILD"
+
+  # Mac не нашёлся за 15 минут — GitHub отменяет задание. Выпуск встаёт в очередь снова сам, как проверки iPhone.
+  again:
+    name: Снова в очередь за Mac
+    needs: testflight
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.testflight.result != 'success' && needs.testflight.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Поставить снова
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATTEMPT: ${{ inputs.attempt || '1' }}
+        run: |
+          LEFT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=50" \
+            --jq '.jobs[] | select(.conclusion == "cancelled" and (.runner_name // "") == "") | .name')
+          echo "Без машины: ${LEFT:-нет таких}"
+          [ -n "$LEFT" ] || exit 0
+          if [ "$ATTEMPT" -ge 20 ]; then
+            echo "::error title=iPhone: ошибка::Свободный Mac не нашёлся за $ATTEMPT попыток. Запустить снова: Actions → «iPhone», ветка main"
+            exit 1
+          fi
+          gh workflow run ios.yml --repo "$GITHUB_REPOSITORY" --ref main -f attempt=$((ATTEMPT + 1))

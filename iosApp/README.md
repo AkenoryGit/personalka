@@ -10,6 +10,8 @@
 | `iosApp/ContentView.swift` | Экраны Compose на весь экран; PDF, открытый в приложении, — в «Сверки» |
 | `iosApp/Info.plist`, `PrivacyInfo.xcprivacy` | Русский язык, открытие PDF, манифест приватности App Store |
 | `iosApp/Assets.xcassets` | Значок (рисует `tools/icon.swift` из `docs/mockups/icon/icon-master.svg`) и цвет заставки |
+| `PersonalkaWidgets/` | Виджеты — раздел [ниже](#виджеты) |
+| `tools/widgets/` | Проверка виджетов без iPhone и без Mac |
 
 Платформенные части на Kotlin — `iosMain` модулей:
 
@@ -28,7 +30,15 @@
 
 ## TestFlight
 
-Обычно — само (шаг 5.1в): после push в `main` workflow «iPhone» (`.github/workflows/ios.yml`) собирает приложение на машине Mac GitHub и выгружает в TestFlight по ключу App Store Connect API (секреты `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8`, ключ с ролью «Администратор»). **Сертификаты (шаг 5.3ж).** Машина GitHub каждый раз чистая, и Xcode при архивации создаёт по ключу API новый сертификат «Apple Development»; у Apple их число ограничено, и 29.10.2026 сборка упала с «maximum number of certificates». Теперь шаг «Отзыв временного сертификата» в конце каждой сборки отзывает сертификат этой машины (`.github/scripts/revoke_runner_cert.py`, по серийному номеру из её связки ключей — чужие не трогает). Выпуск подписывается облачным сертификатом Apple и от этого не зависит. Если ошибка всё же повторится: developer.apple.com → Certificates → отозвать старые «Apple Development» с пометкой «Created via API» → перезапустить сборку «iPhone».
+Обычно — само (шаги 5.1в и 5.59). Push в `main` — это выпуск для всех, как и на Android. Workflow «iPhone» (`.github/workflows/ios.yml`) идёт тремя заданиями:
+
+1. **«Сборка iPhone и TestFlight»**, Mac: архив и выгрузка в App Store Connect. Ключ — App Store Connect API (секреты `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8`, роль «Администратор»).
+2. **«TestFlight — открыть людям»**, Linux: `.github/scripts/testflight.py release` ждёт обработки у Apple, пишет «Что проверить» из `.github/testflight.txt`, включает уведомление, отправляет сборку на проверку Apple и открывает её внешней группе. Одной выгрузки мало: сборки 529 и 533 людям так и не пришли. После одобрения TestFlight сам сообщает людям о новой версии, а у кого включено автоматическое обновление — ставит её. Задание упало — перезапустить только его: сделанное пропускается, Mac не нужен.
+3. **«Снова в очередь за Mac»**: свободный Mac не нашёлся за 15 минут — выпуск ставится в очередь снова, до 20 раз.
+
+Перед выпуском обновить `.github/testflight.txt`; те же новости — в окне «Что нового» (`domain/about/WhatsNew.kt`), расхождение ловит тест `testFlightTellsSameNews`. Что сейчас в TestFlight — workflow «TestFlight, состояние» (`testflight.yml`): только читает, имён и почт не печатает. Порядок выпуска проверяет `test-testflight.py` на подставном App Store Connect. **Кнопка «Run workflow» у «iPhone» в ветке шага тоже выгружает сборку, но людям не открывает.**
+
+**Сертификаты (шаг 5.3ж).** Машина GitHub каждый раз чистая, и Xcode при архивации создаёт по ключу API новый сертификат «Apple Development»; у Apple их число ограничено, и 29.10.2026 сборка упала с «maximum number of certificates». Теперь шаг «Отзыв временного сертификата» в конце каждой сборки отзывает сертификат этой машины (`.github/scripts/revoke_runner_cert.py`, по серийному номеру из её связки ключей — чужие не трогает). Выпуск подписывается облачным сертификатом Apple и от этого не зависит. Если ошибка всё же повторится: developer.apple.com → Certificates → отозвать старые «Apple Development» с пометкой «Created via API» → перезапустить сборку «iPhone».
 
 Вручную с Mac (шаг 5.1б) — так:
 
@@ -42,3 +52,18 @@ xcodebuild -exportArchive -archivePath ~/tools/Personalka.xcarchive -exportOptio
 ```
 
 Release-сборке Kotlin/Native мало 3 ГБ из `gradle.properties` — на Mac в `~/.gradle/gradle.properties` стоит `org.gradle.jvmargs=-Xmx6g`. Архив и выгрузка — 15–20 минут, обработка в App Store Connect — ещё 10–30.
+
+## Виджеты
+
+Расширение `PersonalkaWidgets`: десять виджетов, обычные и яркие (ТЗ [5.2](../docs/tz/5.2.md), шаг 5.58, [макет](../docs/mockups/widgets/README.md)). Kotlin в нём нет: приложение заранее пишет кадры — тексты и числа на каждый момент дня — в App Group `group.com.akenory.personalka`, ключ `widget.timeline` (`shared/ui/src/iosMain/.../ios`, правила и фразы — `domain/widget/Widget.kt`). Виджет только рисует.
+
+| Файл | Что |
+| --- | --- |
+| `Model.swift` | Чтение кадров |
+| `WidgetBoard.swift` | Доска: холст, шрифт, подгонка текста под место |
+| `PlainWidgets.swift`, `BrightWidgets.swift` | Сцены, обычные и яркие |
+| `WidgetViews.swift` | Показ на экране, живой отсчёт, нажатия, экран блокировки |
+| `Sample.swift` | Пример для списка виджетов |
+| `PersonalkaWidgets.swift` | Сами виджеты. `kind` не менять: по нему уже стоящие виджеты сменят вид сами |
+
+Проверить без Mac: `iosApp/tools/widgets/run.py` рисует все сцены картинками на Linux — нужны Swift, шрифт Inter и Chromium, порядок запуска — в начале файла. На симуляторе — workflow «Виджеты iPhone» (`widgets-iphone.yml`, `.github/scripts/widgets-iphone.py`): собирает виджеты настоящим Xcode, ставит их на экран «Домой», снимает днём и ночью, нажимает, смотрит журнал и память. Вместо приложения там подставка `tools/widgets/phone/Host.swift`.

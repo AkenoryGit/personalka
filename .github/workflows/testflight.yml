@@ -1,0 +1,42 @@
+# TestFlight (шаг 5.59): что там сейчас и проверка шага, который открывает новую сборку людям. Здесь ничего не меняется:
+# выпускает только «iPhone» из main. Имён и почт не печатает: репозиторий открытый. Запуск — кнопкой или при изменении скриптов.
+name: TestFlight, состояние
+
+on:
+  push:
+    branches: ['step-*']
+    paths:
+      - '.github/workflows/testflight.yml'
+      - '.github/scripts/testflight.py'
+      - '.github/scripts/test-testflight.py'
+      - '.github/testflight.txt'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  status:
+    name: Сборки и группы
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+    steps:
+      - name: Код
+        uses: actions/checkout@v7
+      - name: Библиотеки
+        run: python3 -m pip install --quiet --break-system-packages pyjwt cryptography
+      - name: Выпуск на подставном App Store Connect
+        run: python3 .github/scripts/test-testflight.py
+      - name: Состояние
+        run: |
+          set -o pipefail
+          python3 .github/scripts/testflight.py status | tee -a "$GITHUB_STEP_SUMMARY"
+      # Ключ, адреса и поля — настоящие; последняя сборка читается, меняться ничего не должно.
+      - name: Проба выпуска без изменений
+        run: |
+          set -o pipefail
+          python3 .github/scripts/testflight.py release --dry | tee -a "$GITHUB_STEP_SUMMARY"

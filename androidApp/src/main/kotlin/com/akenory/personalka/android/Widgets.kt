@@ -89,11 +89,11 @@ object Widgets {
     private var drawn: String? = null
 
     /**
-     * Перерисовать все виджеты на экране и идущую тренировку ([LiveNotice]); поставить будильник на следующую смену.
-     * [force] — просит система: рисовать, даже если ничего не изменилось. Вызывать не из главного потока.
+     * Перерисовать виджеты на экране и идущую тренировку ([LiveNotice]); поставить будильник на следующую смену. Ничего не
+     * изменилось — рисуются только [asked]: их ждёт система. Вызывать не из главного потока.
      */
     @Synchronized
-    fun updateAll(context: Context, force: Boolean = false) {
+    fun updateAll(context: Context, asked: IntArray = IntArray(0)) {
         val manager = AppWidgetManager.getInstance(context)
         val prefs = (context.applicationContext as PersonalkaApplication).prefs
         val text = prefs.string(WidgetBridge.KEY)
@@ -101,10 +101,9 @@ object Widgets {
         val moment = Moment(ClubTime.now(System.currentTimeMillis() + LEAD_MS), exact(context))
         val shown = KINDS.flatMap { kind -> manager.getAppWidgetIds(ComponentName(context, kind.provider)).map { Shown(kind, it, sizes(context, kind, manager.getAppWidgetOptions(it))) } }
         val key = listOf(text, moment.now, moment.exact, dark(context), shown.joinToString { "${it.id} ${it.sizes}" }).joinToString("|")
-        if (force || key != drawn) {
-            shown.forEach { put(context, manager, it, day, moment) }
-            drawn = key
-        }
+        val same = key == drawn
+        shown.filter { !same || it.id in asked }.forEach { put(context, manager, it, day, moment) }
+        drawn = key
         val live = LiveNotice.update(context, prefs, day, moment.now)
         if ((shown.isNotEmpty() || live) && day != null) schedule(context, ClubTime.toMillis(WidgetRules.nextUpdate(day, moment.now)) - LEAD_MS, moment.exact)
     }
@@ -314,7 +313,7 @@ class WidgetTick : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext as PersonalkaApplication
         val pending = goAsync()
-        app.refreshWidgets(force = false) { pending.finish() }
+        app.refreshWidgets { pending.finish() }
     }
 }
 
@@ -322,13 +321,13 @@ class WidgetTick : BroadcastReceiver() {
 abstract class PersonalkaWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         val pending = goAsync()
-        (context.applicationContext as PersonalkaApplication).refreshWidgets(force = true) { pending.finish() }
+        (context.applicationContext as PersonalkaApplication).refreshWidgets(ids) { pending.finish() }
     }
 
     /** Размер виджета поменяли — рисунок под новый. */
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) {
         val pending = goAsync()
-        (context.applicationContext as PersonalkaApplication).drawWidgets { pending.finish() }
+        (context.applicationContext as PersonalkaApplication).drawWidget(id) { pending.finish() }
     }
 }
 

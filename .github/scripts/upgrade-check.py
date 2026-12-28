@@ -9,8 +9,8 @@
 поэтому промах с адресом закончится ошибкой, а не записью в чужие данные.
 
 Сценарии: A — обновление с данными и неотправленной правкой, C — итог месяца 2 января, B — старая и новая версия на
-одном аккаунте, D — первая установка и обновление с выдачей разрешения. Итоги — отметками и таблицей в сводке запуска,
-экраны — в папке `--out`.
+одном аккаунте, D — первая установка и обновление с выдачей разрешения, E — виджеты, которые уже стоят на экране телефона
+(вместо рабочего стола — программа из `widgets-android/`). Итоги — отметками и таблицей в сводке запуска, экраны — в папке `--out`.
 """
 import argparse
 import email
@@ -42,6 +42,8 @@ from pathlib import Path
 
 APP = "com.akenory.personalka"
 DATA = f"/data/data/{APP}"
+DESK = "com.akenory.personalka.desk"
+WIDGETS = 10
 SERVER = "trener.planovo-app.ru"
 HOSTS = (SERVER, "api.github.com", "github.com")
 RELEASE = "/repos/AkenoryGit/personalka/releases/tags/latest-build"
@@ -679,10 +681,36 @@ class Scenarios:
     # — подготовка —
 
     @staticmethod
-    def build(apk: Path) -> int:
-        tools = sorted(Path(os.environ["ANDROID_HOME"], "build-tools").iterdir(), key=lambda p: [int(x) if x.isdigit() else 0 for x in p.name.split(".")])
-        got = re.search(r"versionCode='(\d+)'", run(str(tools[-1] / "aapt2"), "dump", "badging", str(apk)))
+    def newest(folder: str) -> Path:
+        """Самая новая версия инструментов Android на этом компьютере."""
+        def number(p: Path) -> list[int]:
+            return [int(x) for x in re.findall(r"\d+", p.name)]
+
+        return max((p for p in Path(os.environ["ANDROID_HOME"], folder).iterdir() if number(p)), key=number)
+
+    @classmethod
+    def build(cls, apk: Path) -> int:
+        got = re.search(r"versionCode='(\d+)'", run(str(cls.newest("build-tools") / "aapt2"), "dump", "badging", str(apk)))
         return int(got.group(1))
+
+    def desk_app(self) -> Path:
+        """Собрать «рабочий стол» с виджетами: один файл Java, без Gradle."""
+        source = Path(__file__).resolve().parent / "widgets-android"
+        tools, android = self.newest("build-tools"), self.newest("platforms") / "android.jar"
+        folder = self.work / "desk"
+        shutil.rmtree(folder, ignore_errors=True)
+        (folder / "classes").mkdir(parents=True)
+        apk = folder / "desk.apk"
+        run(str(tools / "aapt2"), "link", "-I", str(android), "--manifest", str(source / "AndroidManifest.xml"), "--min-sdk-version", "29", "--target-sdk-version", "36", "-o", str(folder / "base.apk"))
+        run("javac", "-nowarn", "--release", "17", "-classpath", str(android), "-d", str(folder / "classes"), str(source / "Desk.java"))
+        run(str(tools / "d8"), "--lib", str(android), "--min-api", "29", "--output", str(folder), *(str(p) for p in (folder / "classes").rglob("*.class")))
+        with zipfile.ZipFile(folder / "base.apk", "a") as pack:
+            pack.write(folder / "classes.dex", "classes.dex")
+        run(str(tools / "zipalign"), "-f", "4", str(folder / "base.apk"), str(apk))
+        key = folder / "desk.keystore"
+        run("keytool", "-genkeypair", "-keystore", str(key), "-storepass", "personalka", "-alias", "desk", "-keyalg", "RSA", "-validity", "30", "-dname", "CN=desk")
+        run(str(tools / "apksigner"), "sign", "--ks", str(key), "--ks-pass", "pass:personalka", str(apk))
+        return apk
 
     def offer(self, apk: Path) -> None:
         """Что лежит в «Последней сборке»."""
@@ -1212,11 +1240,142 @@ echo ready
         r.check("Новому человеку «Что нового» не показывается", not p.seen("Что нового"))
         self.crashed("новый человек")
 
+    # — E —
+
+    def desk(self, page: int, fold=False) -> None:
+        """Показать «рабочий стол»: 1 — обычные виджеты, 2 — яркие, 3 — картинки из списка виджетов."""
+        self.phone.sh(f"am start -W -n {DESK}/.Desk --ei page {page} --ez fold {'true' if fold else 'false'}")
+        until(f"стол, страница {page}", lambda: (s := self.seen_on_desk()) and s["page"] == page and s["fold"] == fold, 30, 0.5)
+
+    def seen_on_desk(self) -> dict:
+        text = self.phone.sh(f"cat /data/data/{DESK}/files/state.json 2>/dev/null", check=False)
+        return json.loads(text) if text.strip() else {}
+
+    def redrawn(self) -> bool:
+        """На столе новые виджеты: у каждого рисунок во весь размер, ни один не «не удалось загрузить»."""
+        cells = self.seen_on_desk()["cells"]
+        return bool(cells) and all(c["picture"] and not c["broken"] for c in cells)
+
+    def widgets(self) -> None:
+        """E: виджеты прежней версии стоят на экране, приложение обновляется — новые приходят сами, открывать его не нужно."""
+        p, r = self.phone, self.r
+        p.stop()
+        p.clock(NOW.replace(hour=14, minute=0))
+        p.sh("cmd uimode night no", check=False)
+        self.fresh(self.old)
+        p.start()
+        p.wait("Начать на телефоне", 90)
+        p.seed(gzip.decompress(Path(self.args.seed).read_bytes()), self.work)
+        p.start()
+        p.wait("Календарь", 60)
+        time.sleep(4)
+        run("adb", "uninstall", DESK, check=False)
+        run("adb", "install", "-r", str(self.desk_app()), timeout=300)
+        p.sh(f"appwidget grantbind --package {DESK} --user 0")
+        count = 0
+        for page in (1, 2):
+            self.desk(page)
+            time.sleep(6)
+            state = self.seen_on_desk()
+            count += sum(1 for c in state["cells"] if c["texts"] and not c["broken"])
+            p.shot(f"vidzhety-prezhnie-{page}")
+        r.check("Прежние виджеты стоят на экране", count == WIDGETS, f"{count} из {WIDGETS}")
+
+        # Приложение закрыто: обновлять виджеты после установки должен сам Android.
+        self.desk(1)
+        p.sh(f"am kill {APP}", check=False)
+        p.install(self.new)
+        began = time.time()
+        until("обычные виджеты сменились", self.redrawn, 120, 1)
+        took = time.time() - began
+        r.check("Виджеты сменились сами, приложение не открывали", True, f"через {took:.0f} с после установки")
+        time.sleep(3)
+        p.shot("vidzhety-novye-1")
+        plain = self.seen_on_desk()["cells"]
+        self.desk(2)
+        until("яркие виджеты сменились", self.redrawn, 60, 1)
+        time.sleep(2)
+        p.shot("vidzhety-novye-2")
+        cells = {c["name"]: c for c in plain + self.seen_on_desk()["cells"]}
+        lines = [f"{name}: {c['picture']}, {' · '.join(c['texts'])}" for name, c in cells.items()]
+        r.check("Все новые виджеты нарисованы", len(cells) == WIDGETS and all(len(c["texts"]) > 1 for c in cells.values()), "\n".join(lines))
+
+        self.desk(3)
+        time.sleep(3)
+        p.shot("vidzhety-spisok")
+        kinds = self.seen_on_desk()["kinds"]
+        r.check("В списке виджетов у каждого картинка", len(kinds) == WIDGETS and all(k["picture"] for k in kinds), "; ".join(f"{k['label']} {k['picture']}" for k in kinds))
+
+        # Ночь: на Android 12 и новее в виджете сразу обе картинки, раньше её рисует приложение.
+        self.desk(1)
+        day = {c["name"]: c["light"] for c in self.seen_on_desk()["cells"]}
+        p.sh("cmd uimode night yes")
+        try:
+            until("ночь на столе", lambda: self.seen_on_desk()["night"] and self.redrawn(), 40, 1)
+            time.sleep(6)
+            p.shot("vidzhety-noch-1")
+            night = {c["name"]: c["light"] for c in self.seen_on_desk()["cells"]}
+            r.check("Ночью обычные виджеты тёмные", all(night[name] < light / 2 for name, light in day.items()), "; ".join(f"{name} {light} → {night[name]}" for name, light in day.items()))
+            self.desk(2)
+            time.sleep(3)
+            p.shot("vidzhety-noch-2")
+        finally:
+            p.sh("cmd uimode night no")
+        time.sleep(3)
+
+        if self.api >= 31:
+            # Складной телефон называет четыре размера сразу — картинок вчетверо больше, а предел у системы тот же.
+            for page in (1, 2):
+                self.desk(page, fold=True)
+                time.sleep(6)
+                p.shot(f"vidzhety-skladnoi-{page}")
+                state = self.seen_on_desk()["cells"]
+                r.check(f"Складной телефон, {'обычные' if page == 1 else 'яркие'}", self.redrawn(), "; ".join(f"{c['name']} {c['picture']}" for c in state))
+
+        # Начало тренировки: отсчёт дошёл до нуля — виджет сам показывает идущую.
+        self.desk(1)
+        p.clock(NOW.replace(hour=15, minute=9, second=5))
+        until("отсчёт до начала", lambda: "до начала" in " ".join(self.on_desk("WidgetSmallNow")["texts"]), 40, 1)
+        p.shot("vidzhety-skoro")
+        until("идущая тренировка", lambda: "осталось" in " ".join(self.on_desk("WidgetSmallNow")["texts"]), 90, 0.5)
+        late = (datetime.fromtimestamp(int(p.sh("date +%s").strip()), CLUB) - NOW.replace(hour=15, minute=10, second=0)).total_seconds()
+        p.shot("vidzhety-idet")
+        r.check("Тренировка началась — виджет сменился сам", late < 8, f"через {late:.0f} с после начала: {' · '.join(self.on_desk('WidgetSmallNow')['texts'])}")
+
+        # Нажатие на виджет — первое открытие после обновления.
+        x1, y1, x2, y2 = self.on_desk("WidgetSmallNow")["box"]
+        p.sh(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
+        time.sleep(8)
+        p.shot("vidzhety-nazhatie")
+        r.check("Нажатие на виджет открывает приложение", p.front().startswith(APP), p.front())
+        if p.seen("Что нового"):
+            p.tap("Понятно")
+            time.sleep(2)
+            p.shot("vidzhety-nazhatie-posle-novostei")
+        words = p.texts()
+        r.check("Открыта карточка этой тренировки", any("Разминка 200" in t for t in words), " | ".join(words)[:300])
+        self.desk(1)
+        rows = self.on_desk("WidgetLarge")["taps"]
+        r.note("Нажатия большого виджета", "; ".join(t["label"] for t in rows))
+        row = next((t for t in rows if t["label"] not in ("", "null")), None)
+        if row:
+            x1, y1, x2, y2 = row["box"]
+            p.sh(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
+            time.sleep(6)
+            p.shot("vidzhety-nazhatie-stroka")
+            r.check("Строка большого виджета открывает приложение", p.front().startswith(APP), f"{row['label']}: {' | '.join(p.texts())[:200]}")
+        self.crashed("виджеты")
+        p.stop()
+        p.clock(NOW)
+
+    def on_desk(self, name: str) -> dict:
+        return next(c for c in self.seen_on_desk()["cells"] if c["name"] == name)
+
     def all(self) -> None:
         plan = (
             ("A: обновление", self.upgrade), ("A: обход разделов", self.walk), ("A: файлы", self.files), ("A: срок соревнования", self.due),
             ("C: итог месяца", self.new_year),
-            ("B: две версии вместе", self.mixed), ("D: новый человек", self.newcomer),
+            ("B: две версии вместе", self.mixed), ("D: новый человек", self.newcomer), ("E: виджеты", self.widgets),
         )
         try:
             self.prepare()
