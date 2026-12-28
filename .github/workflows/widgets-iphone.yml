@@ -74,7 +74,7 @@ jobs:
     name: Виджеты, симулятор — ${{ matrix.title }}
     needs: frames
     runs-on: ${{ matrix.mac }}
-    timeout-minutes: 60
+    timeout-minutes: 80
     strategy:
       fail-fast: false
       matrix:

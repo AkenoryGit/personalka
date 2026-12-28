@@ -337,7 +337,7 @@ class Check:
         since = time.time()
         self.put("day")
         self.wait(since, PAGES[0], 120)
-        nodes, icons = [], []
+        nodes = []
 
         def walk(node: dict) -> None:
             a = node.get("attributes", {})
@@ -347,27 +347,27 @@ class Check:
             for child in node.get("children", []):
                 walk(child)
 
-        for _ in range(3):
-            self.page(1)
-            tree = run("maestro", "--device", p.udid, "hierarchy", check=False, timeout=600)
-            (self.out / "derevo.json").write_text(tree, "utf-8")
-            nodes.clear()
-            if "{" in tree:
-                walk(json.loads(tree[tree.index("{"):]))
-            icons = [(b, t) for t, b in nodes if "Персоналка" in t and b[2] - b[0] > 250 and 300 < b[3] - b[1] < 450]
-            if icons:
-                break
-        else:
-            self.r.check("Большой виджет найден на экране", False, "; ".join(f"{t.strip()} {b}" for t, b in nodes if t.strip())[:800])
+        # У Maestro свой значок, и iPhone, закрывая его, открывает страницу с ним: какая она, не угадать. Но ряды на всех
+        # страницах одни: большой виджет занимает место широкого и ряда под ним.
+        tree = run("maestro", "--device", p.udid, "hierarchy", check=False, timeout=600)
+        (self.out / "derevo.json").write_text(tree, "utf-8")
+        if "{" in tree:
+            walk(json.loads(tree[tree.index("{"):]))
+        boxes = sorted((b for t, b in nodes if "Виджет" in t and "Персоналка" in t), key=lambda b: b[1])
+        wide = next((b for b in boxes if b[2] - b[0] > 250), None)
+        if not wide:
+            self.r.check("Виджеты найдены на экране", False, "; ".join(f"{t.strip()} {b}" for t, b in nodes if t.strip())[:800])
             return
-        left, top, right, bottom = icons[0][0]
+        left, top, right, bottom = wide
+        if bottom - top < 300:
+            bottom = next(b[3] for b in boxes if b[1] >= bottom)
         want = {"dengi": (0.3, 0.12), "seichas": (0.3, 0.57), "stroka-1": (0.4, 0.74), "stroka-2": (0.4, 0.83)}
         got = {}
         for name, (x, y) in want.items():
             file = self.documents / "opened.txt"
             file.unlink(missing_ok=True)
             try:
-                p.act(f"nazhatie-{name}", {"pressKey": "home"}, {"tapOn": {"point": f"{int(left + (right - left) * x)},{int(top + (bottom - top) * y)}"}})
+                p.act(f"nazhatie-{name}", *self.turned(1), {"tapOn": {"point": f"{int(left + (right - left) * x)},{int(top + (bottom - top) * y)}"}})
             except RuntimeError as e:
                 log(str(e))
             for _ in range(10):

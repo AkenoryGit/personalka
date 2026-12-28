@@ -202,19 +202,24 @@ class Iphone:
         """Нажатия одним заходом. Имена экранов — [shot]; не дошло до конца — ошибка со словами Maestro и экраном."""
         flow = self.work / f"{name}.yaml"
         flow.write_text(f"appId: {APP}\n---\n" + "".join(f"- {json.dumps(s, ensure_ascii=False)}\n" for s in steps), encoding="utf-8")
-        log(f"— {name}")
-        done = subprocess.run(
-            ["maestro", "--device", self.udid, "test", "--debug-output", str(self.work / "maestro"), str(flow)],
-            cwd=self.out, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900,
-        )
-        said = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", done.stdout.decode(errors="replace"))
-        print(said, flush=True)
-        if done.returncode != 0:
-            self.shot(f"oshibka-{name}")
-            tree = run("maestro", "--device", self.udid, "hierarchy", check=False, timeout=300)
-            (self.out / f"oshibka-{name}.json").write_text(tree, encoding="utf-8")
-            bad = [line.strip() for line in said.splitlines() if re.search(r"FAILED|Element not found|Assertion|Exception|rror", line)]
-            raise RuntimeError(f"{name}: " + "; ".join(dict.fromkeys(bad))[:900])
+        for again in (False, True):
+            log(f"— {name}" + (", ещё раз" if again else ""))
+            done = subprocess.run(
+                ["maestro", "--device", self.udid, "test", "--debug-output", str(self.work / "maestro"), str(flow)],
+                cwd=self.out, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900,
+            )
+            said = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", done.stdout.decode(errors="replace"))
+            print(said, flush=True)
+            if done.returncode == 0:
+                return
+            # Ни одного проваленного шага, а Maestro сдался: у него оборвалась связь с симулятором. Приложение ни при чём.
+            if re.search(r"FAILED|not found|Assertion", said):
+                break
+        self.shot(f"oshibka-{name}")
+        tree = run("maestro", "--device", self.udid, "hierarchy", check=False, timeout=300)
+        (self.out / f"oshibka-{name}.json").write_text(tree, encoding="utf-8")
+        bad = [line.strip() for line in said.splitlines() if re.search(r"FAILED|Element not found|Assertion|Exception|rror", line)]
+        raise RuntimeError(f"{name}: " + ("; ".join(dict.fromkeys(bad))[:900] or "у Maestro оборвалась связь с симулятором"))
 
     def crashes(self) -> str:
         """Отчёты о падениях приложения и виджетов, появившиеся за время проверки."""
