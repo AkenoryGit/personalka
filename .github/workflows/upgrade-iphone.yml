@@ -255,7 +255,8 @@ jobs:
   again:
     name: Снова в очередь за Mac
     needs: [plan, apps, phone]
-    if: ${{ !cancelled() && (needs.apps.result == 'cancelled' || needs.phone.result == 'cancelled') }}
+    # Снятое задание для следующих — не «отменено», а «не удалось»; были ли машины, видно только по самим заданиям.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.phone.result != 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
