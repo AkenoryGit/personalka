@@ -260,7 +260,12 @@ class Check:
 
     def leaf(self, name: str) -> None:
         """Снимки всех страниц одним заходом: каждый новый заход — ещё полминуты."""
-        self.phone.act(name, *self.turned(1), base.shot(f"{name}-1"), *(x for n in range(2, len(PAGES) + 1) for x in (self.TURN, base.calm(3), base.shot(f"{name}-{n}"))))
+        try:
+            self.phone.act(name, *self.turned(1), base.shot(f"{name}-1"), *(x for n in range(2, len(PAGES) + 1) for x in (self.TURN, base.calm(3), base.shot(f"{name}-{n}"))))
+        finally:
+            # Maestro кладёт снимки в свою скрытую папку, а её GitHub в архив не берёт.
+            for file in (self.phone.work / "maestro").rglob("takeScreenshot/*.png"):
+                shutil.move(file, self.shots / file.name)
 
     # ─── Проверки ───
 
