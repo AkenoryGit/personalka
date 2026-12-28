@@ -324,7 +324,8 @@ class Scenarios:
         p, r = self.phone, self.r
         p.act(
             "itog", OPEN, see("nav-HOME", timeout=90), tap("nav-MORE"), find("more-reports"), tap("more-reports"),
-            tap("reports-prev"), find("month-result-link"), tap("month-result-link"), see("month-card-share"),
+            # Строка бывает уже «видна», но под нижней панелью: на iPhone 16 нажатие уходило мимо.
+            tap("reports-prev"), find("month-result-link"), LIST, calm(2), tap("month-result-link"), see("month-card-share"),
             calm(), shot("itog-kartochka"),
             tap("month-card-share"), calm(8),
         )
