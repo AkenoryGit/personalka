@@ -1,0 +1,1103 @@
+#!/usr/bin/env python3
+"""Проверка обновления на эмуляторе Android (шаг 5.59) — её запускает `.github/workflows/upgrade.yml`.
+
+Телефон проходит тот же путь, что и люди: стоит сборка, которая опубликована сейчас, в ней данные и вход в аккаунт,
+дальше новую версию предлагает и ставит само приложение. Потом сверяется база до и после, очередь правок и сервер.
+
+Настоящие сервер и GitHub не участвуют. Их адреса на время проверки ведут сюда: сервер собран из этого же кода и стоит
+на чистой базе PostgreSQL, вместо страницы релиза отвечает [Front]. Дорога к настоящему серверу закрыта в iptables,
+поэтому промах с адресом закончится ошибкой, а не записью в чужие данные.
+
+Сценарии: A — обновление с данными и неотправленной правкой, C — итог месяца 2 января, B — старая и новая версия на
+одном аккаунте, D — первая установка и обновление с выдачей разрешения. Итоги — отметками и таблицей в сводке запуска,
+экраны — в папке `--out`.
+"""
+import argparse
+import email
+import email.header
+import gzip
+import hashlib
+import http.client
+import http.server
+import json
+import os
+import re
+import shlex
+import shutil
+import socketserver
+import sqlite3
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+from collections import namedtuple
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+APP = "com.akenory.personalka"
+DATA = f"/data/data/{APP}"
+SERVER = "trener.planovo-app.ru"
+HOSTS = (SERVER, "api.github.com", "github.com")
+RELEASE = "/repos/AkenoryGit/personalka/releases/tags/latest-build"
+APK = "/AkenoryGit/personalka/releases/download/latest-build/personalka.apk"
+LOCAL = "http://127.0.0.1:8090"
+SCHEMA = max(int(p.stem) for p in Path(__file__).resolve().parents[2].glob("shared/data/schemas/*/*.json"))
+CLUB = timezone(timedelta(hours=5))
+NOW = datetime(2026, 12, 28, 16, 20, tzinfo=CLUB)
+NEW_YEAR = datetime(2027, 1, 2, 10, 5, tzinfo=CLUB)
+MAIL = "coach@example.com"
+PASSWORD = "Proverka-2026"
+
+Node = namedtuple("Node", "text desc cls x1 y1 x2 y2 click checked enabled pkg")
+
+
+def log(text: str) -> None:
+    print(f"{time.strftime('%H:%M:%S')} {text}", flush=True)
+
+
+def run(*cmd, check=True, timeout=120, data=None, binary=False, env=None):
+    done = subprocess.run(cmd, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, env=env)
+    if check and done.returncode != 0:
+        raise RuntimeError(f"{' '.join(map(str, cmd))[:300]} → {done.returncode}: {(done.stderr or done.stdout).decode(errors='replace')[-600:]}")
+    return done.stdout if binary else done.stdout.decode(errors="replace")
+
+
+def until(what: str, probe, timeout=60, pause=1.0):
+    """Ждать, пока [probe] не ответит чем-то непустым."""
+    end = time.time() + timeout
+    while True:
+        value = probe()
+        if value:
+            return value
+        if time.time() > end:
+            raise RuntimeError(f"не дождались: {what}")
+        time.sleep(pause)
+
+
+class Results:
+    """Что проверено; первая же строка с ошибкой видна в отметке запуска."""
+
+    def __init__(self, api: str):
+        self.api = api
+        self.rows: list[tuple[str, str, str]] = []
+
+    def add(self, mark: str, title: str, detail: str = "") -> None:
+        self.rows.append((mark, title, detail))
+        log(f"[{mark}] {title}" + (f" — {detail}" if detail else ""))
+
+    def check(self, title: str, good: bool, detail: str = "") -> bool:
+        self.add("да" if good else "НЕТ", title, detail)
+        return good
+
+    def note(self, title: str, detail: str = "") -> None:
+        self.add("—", title, detail)
+
+    @property
+    def failed(self) -> list[tuple[str, str, str]]:
+        return [r for r in self.rows if r[0] == "НЕТ"]
+
+    def report(self) -> None:
+        def esc(text: str) -> str:
+            return text.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+
+        lines = [f"### Android, API {self.api}", "", "| | Проверка | Подробности |", "|---|---|---|"]
+        lines += [f"| {m} | {t} | {d.replace('|', '/').replace(chr(10), '<br>')[:900]} |" for m, t, d in self.rows]
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n\n")
+        passed = [f"{t}" + (f": {d}" if d and len(d) < 120 else "") for m, t, d in self.rows if m == "да"]
+        print(f"::notice title={esc(f'Обновление, API {self.api}: прошло {len(passed)} проверок')}::{esc(chr(10).join(passed))}")
+        for _, title, detail in self.failed[:8]:
+            print(f"::error title={esc(f'Обновление, API {self.api}')}::{esc(f'{title}. {detail}'[:1500])}")
+
+
+# ─── Подставные почта, GitHub и сервер ───────────────────────────────────────────────────────────────────────────────
+
+class Mail(socketserver.StreamRequestHandler):
+    """Почтовый ящик: письмо никуда не уходит, код из темы лежит в [codes]."""
+
+    codes: dict[str, str] = {}
+
+    def say(self, line: str) -> None:
+        self.wfile.write((line + "\r\n").encode())
+
+    def handle(self):
+        to = ""
+        self.say("220 mail")
+        while line := self.rfile.readline():
+            word = line.decode(errors="replace").strip()
+            up = word.upper()
+            if up.startswith("EHLO"):
+                self.say("250-mail")
+                self.say("250 AUTH PLAIN")
+            elif up.startswith("AUTH"):
+                self.say("235 ok")
+            elif up.startswith("RCPT"):
+                to = re.search(r"<(.+)>", word).group(1)
+                self.say("250 ok")
+            elif up == "DATA":
+                self.say("354 go")
+                body = []
+                while (part := self.rfile.readline()) not in (b".\r\n", b""):
+                    body.append(part)
+                subject = str(email.header.make_header(email.header.decode_header(email.message_from_bytes(b"".join(body))["Subject"])))
+                if code := re.search(r"\d{6}", subject):
+                    Mail.codes[to] = code.group()
+                self.say("250 ok")
+            elif up == "QUIT":
+                self.say("221 bye")
+                return
+            else:
+                self.say("250 ok")
+
+
+class Front(http.server.BaseHTTPRequestHandler):
+    """Все три адреса на порту 443: сервер — пересылкой, страница релиза и APK — свои."""
+
+    protocol_version = "HTTP/1.1"
+    online = True
+    build = 0
+    apk = b""
+    seen: list[str] = []
+
+    def log_message(self, *args):
+        pass
+
+    def body(self) -> bytes:
+        if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+            parts = []
+            while size := int(self.rfile.readline().split(b";")[0].strip() or b"0", 16):
+                parts.append(self.rfile.read(size))
+                self.rfile.readline()
+            self.rfile.readline()
+            return b"".join(parts)
+        return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+
+    def reply(self, status: int, data: bytes, kind: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def answer(self):
+        host = (self.headers.get("Host") or "").split(":")[0]
+        Front.seen.append(f"{self.command} {host}{self.path.split('?')[0]}")
+        if host == SERVER:
+            return self.forward()
+        if host == "api.github.com" and self.path == RELEASE:
+            digest = hashlib.sha256(Front.apk).hexdigest()
+            asset = {
+                "name": "personalka.apk", "state": "uploaded", "size": len(Front.apk), "digest": f"sha256:{digest}",
+                "browser_download_url": f"https://github.com{APK}",
+            }
+            text = f"Сборка {Front.build} (версия 0.1.{Front.build}) из коммита 0000000. Ставится поверх прежней, данные сохраняются."
+            return self.reply(200, json.dumps({"tag_name": "latest-build", "body": text, "assets": [asset]}).encode(), "application/json; charset=utf-8")
+        if host == "github.com" and self.path == APK:
+            return self.reply(200, Front.apk, "application/octet-stream")
+        self.reply(404, b"{}", "application/json")
+
+    def forward(self):
+        data = self.body()
+        if not Front.online:
+            # Связи нет: соединение обрывается без ответа.
+            self.close_connection = True
+            self.connection.close()
+            return
+        link = http.client.HTTPConnection("127.0.0.1", 8090, timeout=60)
+        try:
+            skip = {"connection", "transfer-encoding", "content-length", "keep-alive"}
+            link.request(self.command, self.path, data or None, {k: v for k, v in self.headers.items() if k.lower() not in skip})
+            got = link.getresponse()
+            answer = got.read()
+        finally:
+            link.close()
+        self.send_response(got.status)
+        for k, v in got.getheaders():
+            if k.lower() not in skip:
+                self.send_header(k, v)
+        self.send_header("Content-Length", str(len(answer)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(answer)
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = answer
+
+
+class Threads(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 64
+
+    def handle_error(self, request, client_address):
+        pass
+
+
+class Stand:
+    """Сервер «Персоналки» на чистой базе, почта и адреса, которые на время проверки ведут сюда."""
+
+    def __init__(self, folder: Path, server_jar: Path):
+        self.folder = folder
+        self.jar = server_jar
+        self.process: subprocess.Popen | None = None
+        self.hosts_before: str | None = None
+
+    def certificates(self) -> tuple[Path, str]:
+        """Свой центр сертификации: телефон начинает ему доверять только на время проверки."""
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+        def key():
+            return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+        def pem(k):
+            return k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption())
+
+        # С запасом назад: часы телефона в проверке стоят на 28 декабря 2026 года, когда бы она ни запускалась.
+        since, till = datetime(2026, 1, 1), datetime(2028, 6, 1)
+        ca_key, web_key = key(), key()
+        ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Personalka upgrade check")])
+        usage = dict(
+            digital_signature=True, content_commitment=False, key_encipherment=False, data_encipherment=False, key_agreement=False,
+            key_cert_sign=True, crl_sign=True, encipher_only=False, decipher_only=False,
+        )
+        ca = (
+            x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name).public_key(ca_key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(since).not_valid_after(till)
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .add_extension(x509.KeyUsage(**usage), critical=True).sign(ca_key, hashes.SHA256())
+        )
+        web = (
+            x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, SERVER)])).issuer_name(ca_name)
+            .public_key(web_key.public_key()).serial_number(x509.random_serial_number()).not_valid_before(since).not_valid_after(till)
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(h) for h in HOSTS]), critical=False)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False).sign(ca_key, hashes.SHA256())
+        )
+        ca_file, web_file = self.folder / "ca.pem", self.folder / "web.pem"
+        ca_file.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+        web_file.write_bytes(web.public_bytes(serialization.Encoding.PEM) + pem(web_key))
+        name = run("openssl", "x509", "-inform", "PEM", "-subject_hash_old", "-noout", "-in", str(ca_file)).strip()
+        self.web_file = web_file
+        return ca_file, name
+
+    def listen(self, port=443) -> None:
+        mail = socketserver.ThreadingTCPServer(("127.0.0.1", 2525), Mail, bind_and_activate=False)
+        mail.allow_reuse_address = mail.daemon_threads = True
+        mail.server_bind()
+        mail.server_activate()
+        threading.Thread(target=mail.serve_forever, daemon=True).start()
+        front = Threads(("0.0.0.0", port), Front)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(self.web_file)
+        front.socket = context.wrap_socket(front.socket, server_side=True, do_handshake_on_connect=False)
+        threading.Thread(target=front.serve_forever, daemon=True).start()
+
+    def server(self) -> str:
+        env = dict(
+            os.environ, TRENER_DB_URL="jdbc:postgresql://127.0.0.1:5432/trener_test", TRENER_DB_USER="trener_test", TRENER_DB_PASSWORD="trener_test",
+            TRENER_DOMAIN=SERVER, TRENER_PORT="8090", TRENER_SMTP_HOST="127.0.0.1", TRENER_SMTP_PORT="2525", TRENER_SMTP_TLS="none",
+            TRENER_SMTP_USER="robot@example.com", TRENER_SMTP_PASSWORD="robot", TRENER_BACKUP_STATUS=str(self.folder / "backup-status"),
+        )
+        self.log = open(self.folder / "server.log", "wb")
+        self.process = subprocess.Popen(["java", "-Xmx512m", "-jar", str(self.jar)], env=env, stdout=self.log, stderr=subprocess.STDOUT)
+
+        def health():
+            if self.process.poll() is not None:
+                raise RuntimeError("сервер не запустился: " + (self.folder / "server.log").read_text(errors="replace")[-1500:])
+            try:
+                return urllib.request.urlopen(f"{LOCAL}/health", timeout=3).read().decode()
+            except (urllib.error.URLError, OSError):
+                return None
+
+        return until("ответ сервера", health, 60)
+
+    def redirect(self) -> None:
+        """Адреса — на этот компьютер (для телефона он 10.0.2.2), а настоящий сервер закрыт совсем."""
+        real = {line.split()[0] for line in run("getent", "ahostsv4", SERVER, check=False).splitlines() if line.strip()}
+        for ip in real - {"10.0.2.2", "127.0.0.1"}:
+            run("sudo", "iptables", "-I", "OUTPUT", "-d", ip, "-j", "REJECT")
+        self.hosts_before = Path("/etc/hosts").read_text()
+        extra = "".join(f"10.0.2.2 {h}\n" for h in HOSTS)
+        run("sudo", "tee", "/etc/hosts", data=(self.hosts_before.rstrip("\n") + "\n" + extra).encode())
+        run("sudo", "resolvectl", "flush-caches", check=False)
+
+    def close(self) -> None:
+        if self.hosts_before is not None:
+            run("sudo", "tee", "/etc/hosts", data=self.hosts_before.encode(), check=False)
+            run("sudo", "resolvectl", "flush-caches", check=False)
+        if self.process:
+            self.process.terminate()
+
+    def post(self, path: str, body: dict, token: str | None = None) -> dict:
+        headers = {"Content-Type": "application/json"} | ({"Authorization": f"Bearer {token}"} if token else {})
+        ask = urllib.request.Request(LOCAL + path, json.dumps(body).encode(), headers)
+        try:
+            return json.load(urllib.request.urlopen(ask, timeout=30))
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"{path}: {e.code} {e.read().decode(errors='replace')[:300]}") from None
+
+    def account(self, name="Андрей") -> None:
+        """Аккаунт тренера: регистрация и код из письма — как в приложении."""
+        self.post("/api/v1/auth/register", {"email": MAIL, "password": PASSWORD, "display_name": name})
+        code = until("письмо с кодом", lambda: Mail.codes.get(MAIL), 20)
+        self.post("/api/v1/auth/confirm", {"email": MAIL, "password": PASSWORD, "code": code, "device_name": "Проверка"})
+
+    @staticmethod
+    def sql(query: str) -> list[str]:
+        env = dict(os.environ, PGPASSWORD="trener_test")
+        out = run("psql", "-h", "127.0.0.1", "-U", "trener_test", "-d", "trener_test", "-At", "-c", query, env=env)
+        return [line for line in out.split("\n") if line]
+
+    def rows(self) -> dict[tuple[str, str], dict]:
+        """Записи тренера на сервере: таблица и id → строка, как её прислал телефон."""
+        got = map(json.loads, self.sql("SELECT json_build_object('e', entity, 'i', id, 'd', data)::text FROM sync_row WHERE owner <> ''"))
+        return {(r["e"], r["i"]): r["d"] for r in got}
+
+
+# ─── Телефон ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+class Phone:
+    def __init__(self, out: Path, results: Results, api: int):
+        self.out = out
+        self.results = results
+        self.api = api
+        self.shots = 0
+
+    def sh(self, command: str, check=True, timeout=90) -> str:
+        return run("adb", "shell", command, check=check, timeout=timeout)
+
+    # — экран —
+
+    def nodes(self) -> list[Node]:
+        """Что на экране. Окно «не отвечает» у системы на медленном эмуляторе — обычное дело: нажимаем «Подождать»."""
+        path = "/data/local/tmp/ui.xml"
+        for attempt in range(12):
+            text = self.sh(f"rm -f {path}; uiautomator dump {path} >/dev/null 2>&1; cat {path} 2>/dev/null", check=False)
+            if "<hierarchy" not in text:
+                time.sleep(1)
+                continue
+            found = []
+            for n in ET.fromstring(text[text.index("<?xml"):]).iter("node"):
+                box = [int(v) for v in re.findall(r"-?\d+", n.get("bounds", "[0,0][0,0]"))]
+                found.append(Node(
+                    n.get("text") or "", n.get("content-desc") or "", (n.get("class") or "").rsplit(".", 1)[-1], *box,
+                    n.get("clickable") == "true", n.get("checked") == "true", n.get("enabled") == "true", n.get("package") or "",
+                ))
+            stuck = next((n for n in found if "isn't responding" in n.text or "не отвечает" in n.text), None)
+            wait = next((n for n in found if n.text in ("Wait", "Подождать")), None)
+            if stuck and wait:
+                self.results.note("Окно «не отвечает»", stuck.text)
+                self.tap_at(wait)
+                time.sleep(2)
+                continue
+            return found
+        raise RuntimeError("экран не читается")
+
+    @staticmethod
+    def same(node: Node, what) -> bool:
+        if isinstance(what, re.Pattern):
+            return bool(what.search(node.text) or what.search(node.desc))
+        return what in (node.text, node.desc)
+
+    def texts(self, nodes=None) -> list[str]:
+        return [t for n in (nodes if nodes is not None else self.nodes()) for t in (n.text, n.desc) if t]
+
+    def seen(self, what, nodes=None) -> Node | None:
+        return next((n for n in (nodes if nodes is not None else self.nodes()) if self.same(n, what) and n.x2 > n.x1 and n.y2 > n.y1), None)
+
+    def wait(self, what, timeout=40) -> Node:
+        end = time.time() + timeout
+        while True:
+            nodes = self.nodes()
+            if node := self.seen(what, nodes):
+                return node
+            if time.time() > end:
+                name = what.pattern if isinstance(what, re.Pattern) else what
+                raise RuntimeError(f"на экране нет «{name}»; есть: {' | '.join(self.texts(nodes))[:700]}")
+            time.sleep(0.7)
+
+    def wait_any(self, *what, timeout=40) -> Node:
+        return self.wait(re.compile("|".join(f"^{re.escape(w)}$" for w in what)), timeout)
+
+    def gone(self, what, timeout=20) -> bool:
+        end = time.time() + timeout
+        while self.seen(what):
+            if time.time() > end:
+                return False
+            time.sleep(0.7)
+        return True
+
+    def tap_at(self, node: Node) -> None:
+        self.sh(f"input tap {(node.x1 + node.x2) // 2} {(node.y1 + node.y2) // 2}")
+
+    def tap(self, what, timeout=40, pause=0.8) -> Node:
+        node = self.wait(what, timeout)
+        self.tap_at(node)
+        time.sleep(pause)
+        return node
+
+    def tap_low(self, what, timeout=40, pause=1.0) -> None:
+        """Нажать на самое нижнее [what]: то же слово бывает и в шапке экрана."""
+        self.wait(what, timeout)
+        self.tap_at(max((n for n in self.nodes() if self.same(n, what)), key=lambda n: n.y1))
+        time.sleep(pause)
+
+    def nav(self, title: str) -> None:
+        """Вкладка внизу экрана."""
+        self.tap_low(title)
+
+    def fill(self, label: str, text: str) -> None:
+        """Набрать [text] в поле с подписью [label]. Только латиница и цифры: `input text` других букв не умеет."""
+        def field():
+            nodes = self.nodes()
+            edits = [n for n in nodes if n.cls == "EditText"]
+            exact = [n for n in edits if self.same(n, label)]
+            title = self.seen(label, nodes)
+            below = sorted((n for n in edits if title and n.y1 >= title.y1), key=lambda n: n.y1)
+            return next(iter(exact or below), None)
+
+        node = until(f"поле «{label}»", field, 30)
+        self.tap_at(node)
+        time.sleep(0.6)
+        self.sh(f"input text {shlex.quote(text)}")
+        time.sleep(0.6)
+
+    @property
+    def size(self) -> tuple[int, int]:
+        got = re.findall(r"(\d+)x(\d+)", self.sh("wm size"))[-1]
+        return int(got[0]), int(got[1])
+
+    def swipe(self, up=True, part=0.35) -> None:
+        w, h = self.size
+        a, b = int(h * (0.5 + part / 2)), int(h * (0.5 - part / 2))
+        self.sh(f"input swipe {w // 2} {a if up else b} {w // 2} {b if up else a} 400")
+        time.sleep(0.8)
+
+    def scroll_to(self, what, tries=14) -> Node:
+        """Долистать до [what]; низ экрана занимает панель вкладок, поэтому нижняя шестая не считается."""
+        _, h = self.size
+        before = None
+        for _ in range(tries):
+            nodes = self.nodes()
+            node = next((n for n in nodes if self.same(n, what) and h * 0.08 < (n.y1 + n.y2) / 2 < h * 0.84), None)
+            if node:
+                return node
+            now = self.texts(nodes)
+            if now == before:
+                break
+            before = now
+            self.swipe()
+        name = what.pattern if isinstance(what, re.Pattern) else what
+        raise RuntimeError(f"не долистали до «{name}»; на экране: {' | '.join(self.texts())[:700]}")
+
+    def back(self) -> None:
+        self.sh("input keyevent 4")
+        time.sleep(0.9)
+
+    def shot(self, name: str) -> None:
+        self.shots += 1
+        png = run("adb", "exec-out", "screencap", "-p", binary=True, check=False)
+        file = self.out / f"{self.shots:02d}-{name}.jpg"
+        try:
+            import io
+
+            from PIL import Image
+
+            image = Image.open(io.BytesIO(png)).convert("RGB")
+            image.thumbnail((720, 1600))
+            image.save(file, quality=82)
+        except Exception as e:  # noqa: BLE001 — снимок только для глаз, проверку он не останавливает
+            log(f"снимок {name}: {e}")
+
+    # — приложение —
+
+    def start(self) -> None:
+        self.sh(f"am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n {APP}/{APP}.android.MainActivity")
+
+    def stop(self) -> None:
+        self.sh(f"am force-stop {APP}")
+        time.sleep(1)
+
+    def version(self) -> int:
+        got = re.search(r"versionCode=(\d+)", self.sh(f"dumpsys package {APP}"))
+        return int(got.group(1)) if got else 0
+
+    def install(self, apk: Path) -> None:
+        run("adb", "install", "-r", "-g", str(apk), timeout=300)
+
+    def clock(self, moment: datetime) -> None:
+        self.sh("settings put global auto_time 0; settings put global auto_time_zone 0; cmd alarm set-timezone Asia/Yekaterinburg", check=False)
+        self.sh(f"cmd alarm set-time {int(moment.timestamp() * 1000)}", check=False)
+        got = datetime.fromtimestamp(int(self.sh("date +%s").strip()), CLUB)
+        if abs((got - moment).total_seconds()) > 120:
+            self.sh(f"TZ=UTC date -u {moment.astimezone(timezone.utc).strftime('%m%d%H%M%Y.%S')}")
+            got = datetime.fromtimestamp(int(self.sh("date +%s").strip()), CLUB)
+        if abs((got - moment).total_seconds()) > 120:
+            raise RuntimeError(f"часы телефона не переводятся: {got}")
+
+    def seed(self, database: bytes, folder: Path) -> None:
+        """Положить в телефон готовую базу [database]. Пишется в файл, который создало приложение: владелец и права остаются его."""
+        file = folder / "seed.db"
+        file.write_bytes(database)
+        self.stop()
+        run("adb", "push", str(file), "/data/local/tmp/seed.db")
+        base = f"{DATA}/databases/personalka.db"
+        self.sh(f"[ -f {base} ] && cat /data/local/tmp/seed.db > {base} && rm -f {base}-wal {base}-shm {base}-journal")
+
+    def database(self, name: str) -> "Base":
+        """База телефона целиком; приложение перед этим закрывается, чтобы файл не менялся под руками."""
+        self.stop()
+        folder = self.out.parent / f"db-{name}"
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+        for file in self.sh(f"ls {DATA}/databases").split():
+            if file.startswith("personalka.db") and not file.endswith(".lck"):
+                run("adb", "pull", f"{DATA}/databases/{file}", str(folder / file))
+        return Base(folder / "personalka.db")
+
+    def crashes(self) -> str:
+        """Падения приложения: системный журнал и собственный файл `last-crash.txt`."""
+        system = self.sh("logcat -b crash -d", check=False)
+        own = self.sh(f"cat {DATA}/files/last-crash.txt 2>/dev/null", check=False)
+        found = [system[system.index(APP) - 200 if system.index(APP) > 200 else 0:][:1500]] if APP in system else []
+        return "\n".join(found + ([own[:1500]] if own.strip() else []))
+
+
+class Base:
+    """Снимок базы: строки таблиц, очередь правок и версия."""
+
+    def __init__(self, path: Path):
+        link = sqlite3.connect(path)
+        link.row_factory = sqlite3.Row
+        self.version = link.execute("PRAGMA user_version").fetchone()[0]
+        names = [r[0] for r in link.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        skip = re.compile(r"^(sqlite_|android_|room_|sync_outbox$)")
+        self.tables = {t: {r["id"]: dict(r) for r in link.execute(f"SELECT * FROM `{t}`")} for t in names if not skip.match(t)}
+        self.queue = {(r["entity"], r["rowId"]): r["updatedAt"] for r in link.execute("SELECT * FROM sync_outbox")}
+        self.intact = link.execute("PRAGMA integrity_check").fetchone()[0]
+        link.close()
+
+    @property
+    def count(self) -> int:
+        return sum(len(rows) for rows in self.tables.values())
+
+    def changes(self, after: "Base") -> list[str]:
+        """Чем [after] отличается: пропавшие и новые строки, другие значения в столбцах, которые были."""
+        found = []
+        for table, rows in self.tables.items():
+            other = after.tables.get(table)
+            if other is None:
+                found.append(f"нет таблицы {table}")
+                continue
+            found += [f"{table}: пропала {i}" for i in rows.keys() - other.keys()]
+            found += [f"{table}: появилась {i}" for i in other.keys() - rows.keys()]
+            for i in rows.keys() & other.keys():
+                found += [f"{table}.{c}: {rows[i][c]!r} → {other[i].get(c)!r}" for c in rows[i] if other[i].get(c) != rows[i][c]]
+        return found
+
+    def against(self, server: dict[tuple[str, str], dict]) -> list[str]:
+        """Чем база телефона отличается от сервера. Сетка ставок — данные клуба, тренер её не отправляет."""
+        found = []
+        mine = {(t, i): row for t, rows in self.tables.items() if t != "club_rate_grid" for i, row in rows.items() if row.get("scope") != "CLUB"}
+        found += [f"нет на сервере: {t} {i}" for t, i in mine.keys() - server.keys()]
+        found += [f"нет в телефоне: {t} {i}" for t, i in server.keys() - mine.keys() if server[(t, i)]]
+        for key in mine.keys() & server.keys():
+            for column, value in mine[key].items():
+                if column in server[key] and server[key][column] != value:
+                    found.append(f"{key[0]}.{column}: в телефоне {value!r}, на сервере {server[key][column]!r}")
+        return found
+
+
+# ─── Сценарии ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+class Scenarios:
+    def __init__(self, args, results: Results):
+        self.args = args
+        self.r = results
+        self.out = Path(args.out).resolve()
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.work = self.out.parent / "work"
+        shutil.rmtree(self.work, ignore_errors=True)
+        self.work.mkdir()
+        self.api = int(args.api)
+        self.phone = Phone(self.out, results, self.api)
+        self.stand = Stand(self.work, Path(args.server))
+        self.old = Path(args.old)
+        self.new = Path(args.new)
+        self.low = Path(args.low)
+
+    # — подготовка —
+
+    @staticmethod
+    def build(apk: Path) -> int:
+        tools = sorted(Path(os.environ["ANDROID_HOME"], "build-tools").iterdir(), key=lambda p: [int(x) if x.isdigit() else 0 for x in p.name.split(".")])
+        got = re.search(r"versionCode='(\d+)'", run(str(tools[-1] / "aapt2"), "dump", "badging", str(apk)))
+        return int(got.group(1))
+
+    def offer(self, apk: Path) -> None:
+        """Что лежит в «Последней сборке»."""
+        Front.apk = apk.read_bytes()
+        Front.build = self.build(apk)
+
+    def trust(self, ca: Path, name: str) -> None:
+        """Сертификат проверки — к системным. С Android 14 они лежат в модуле conscrypt, и у каждого процесса он свой."""
+        p = self.phone
+        run("adb", "push", str(ca), f"/data/local/tmp/{name}.0")
+        certs = "/system/etc/security/cacerts"
+        module = "/apex/com.android.conscrypt/cacerts"
+        script = f"""
+set -e
+source={certs}
+[ -d {module} ] && source={module}
+rm -rf /data/local/tmp/certs && mkdir -p /data/local/tmp/certs
+cp $source/* /data/local/tmp/certs/
+mount -t tmpfs tmpfs {certs}
+cp /data/local/tmp/certs/* {certs}/
+cp /data/local/tmp/{name}.0 {certs}/
+chown root:root {certs}/*
+chmod 644 {certs}/*
+chcon u:object_r:system_file:s0 {certs}/*
+if [ -d {module} ] && [ {self.api} -ge 34 ]; then
+  for z in $(pidof zygote64) $(pidof zygote); do
+    nsenter --mount=/proc/$z/ns/mnt -- /system/bin/mount --bind {certs} {module}
+  done
+fi
+echo ready
+"""
+        file = self.work / "trust.sh"
+        file.write_text(script)
+        run("adb", "push", str(file), "/data/local/tmp/trust.sh")
+        if "ready" not in p.sh("sh /data/local/tmp/trust.sh"):
+            raise RuntimeError("сертификат проверки не поставился")
+
+    def prepare(self) -> None:
+        run("sudo", "sysctl", "-w", "net.ipv4.ip_unprivileged_port_start=0")
+        ca, name = self.stand.certificates()
+        self.stand.listen()
+        health = self.stand.server()
+        log("сервер: " + " / ".join(health.split("\n")))
+        self.stand.redirect()
+        self.stand.account()
+        p = self.phone
+        run("adb", "root")
+        time.sleep(3)
+        run("adb", "wait-for-device", timeout=120)
+        p.sh(
+            "settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; "
+            "settings put secure show_ime_with_hard_keyboard 0; settings put global package_verifier_enable 0; settings put global verifier_verify_adb_installs 0; "
+            "settings put system screen_off_timeout 1800000; svc power stayon true; wm dismiss-keyguard; setprop log.tag.Personalka DEBUG",
+            check=False,
+        )
+        p.clock(NOW)
+        self.trust(ca, name)
+        reply = p.sh(f"ping -c 1 -W 2 {SERVER}", check=False)
+        if "10.0.2.2" not in reply:
+            hosts = self.work / "hosts"
+            hosts.write_text("127.0.0.1 localhost\n::1 ip6-localhost\n" + "".join(f"10.0.2.2 {h}\n" for h in HOSTS))
+            run("adb", "push", str(hosts), "/data/local/tmp/hosts")
+            p.sh("chcon u:object_r:system_file:s0 /data/local/tmp/hosts; chmod 644 /data/local/tmp/hosts; nsenter --mount=/proc/1/ns/mnt -- /system/bin/mount --bind /data/local/tmp/hosts /system/etc/hosts")
+            reply = p.sh(f"ping -c 1 -W 2 {SERVER}", check=False)
+        if "10.0.2.2" not in reply:
+            raise RuntimeError(f"адрес сервера в телефоне ведёт не сюда: {reply[:200]}")
+        p.sh("logcat -b all -c", check=False)
+        self.r.note("Версии", f"сейчас у людей 0.1.{self.build(self.old)}, проверяется 0.1.{self.build(self.new)}, Android API {self.api}")
+
+    def fresh(self, apk: Path) -> None:
+        """Чистая установка."""
+        run("adb", "uninstall", APP, check=False)
+        self.phone.install(apk)
+
+    # — общие шаги —
+
+    def sign_in(self) -> None:
+        p = self.phone
+        p.fill("Почта", MAIL)
+        p.fill("Пароль", PASSWORD)
+        p.shot("vhod")
+        p.tap_low("Войти")
+
+    def sent(self, timeout=150) -> None:
+        """Подождать, пока очередь правок опустеет: приложение открыто, файл базы читается на ходу."""
+        p = self.phone
+
+        def left():
+            got = p.sh(f"sqlite3 {DATA}/databases/personalka.db 'SELECT count(*) FROM sync_outbox' 2>/dev/null", check=False).strip()
+            if got.isdigit():
+                return got == "0"
+            count = self.stand.sql("SELECT count(*) FROM sync_row WHERE owner <> ''")[0]
+            time.sleep(4)
+            return int(count) > 0 and count == self.stand.sql("SELECT count(*) FROM sync_row WHERE owner <> ''")[0]
+
+        until("очередь правок ушла на сервер", left, timeout, 2)
+
+    def money(self) -> list[str]:
+        """Суммы на экране «Зарплата»."""
+        self.phone.nav("Зарплата")
+        time.sleep(2)
+        return sorted({t for t in self.phone.texts() if "₽" in t})
+
+    def system_install(self) -> None:
+        """Окно Android «Обновить приложение?» и ожидание, пока версия сменится."""
+        p = self.phone
+        want = self.build(self.new)
+        p.wait(re.compile(r"^(Update|Install|Обновить|Установить)$"), 60)
+        p.shot("okno-android")
+        p.tap(re.compile(r"^(Update|Install|Обновить)$"))
+        until("новая версия установлена", lambda: p.version() == want, 180, 2)
+
+    # — A —
+
+    def upgrade(self) -> None:
+        """A: данные, вход, правка без связи, обновление из приложения."""
+        p, r = self.phone, self.r
+        self.offer(self.old)
+        self.fresh(self.old)
+        p.start()
+        p.wait("Начать на телефоне", 90)
+        p.seed(gzip.decompress(Path(self.args.seed).read_bytes()), self.work)
+        p.start()
+        p.wait("Календарь", 60)
+        p.shot("prezhnyaya-glavnaya")
+        p.nav("Ещё")
+        p.tap_at(p.scroll_to("Аккаунт"))
+        self.sign_in()
+        p.wait(MAIL, 60)
+        self.sent()
+        p.shot("prezhnyaya-akkaunt")
+        r.check("Прежняя версия: вход и копия на сервере", True, f"на сервере {len(self.stand.rows())} записей")
+
+        # Правка без связи: она должна пережить обновление и уйти потом.
+        Front.online = False
+        p.back()
+        p.nav("Клиенты")
+        p.tap("Новый клиент")
+        p.fill("Фамилия", "Bezsvyazi")
+        p.fill("Имя", "Boris")
+        p.tap("Сохранить")
+        p.wait(re.compile("Bezsvyazi"), 30)
+        p.shot("prezhnyaya-bez-svyazi")
+        sums = self.money()
+        p.shot("prezhnyaya-zarplata")
+        before = p.database("before")
+        waiting = [k for k in before.queue if k[0] == "client"]
+        r.check("Правка без связи ждёт отправки", len(waiting) == 1, f"в очереди {len(before.queue)}")
+
+        # Обновление предлагает само приложение. Разрешение на установку у этих людей уже выдано — они так обновлялись.
+        self.offer(self.new)
+        p.sh(f"appops set {APP} REQUEST_INSTALL_PACKAGES allow")
+        p.start()
+        p.wait(re.compile("Есть новая версия"), 60)
+        p.shot("predlozhenie")
+        p.tap("Скачать")
+        p.wait(re.compile("Файл проверен"), 120)
+        p.shot("skachano")
+        p.tap("Установить")
+        self.system_install()
+        r.check("Обновилось кнопкой из прежней версии", True, f"0.1.{p.version()}")
+        time.sleep(3)
+        p.shot("posle-ustanovki")
+        offered = p.seen(re.compile(r"^(Open|Открыть)$"))
+        r.note("После установки Android предлагает открыть приложение", "да" if offered else "нет: открывают значком")
+        if offered:
+            p.tap_at(offered)
+        else:
+            p.start()
+
+        p.wait("Что нового", 90)
+        p.shot("chto-novogo")
+        r.check("«Что нового» после обновления", True, " · ".join(t for t in p.texts() if len(t) < 40)[:300])
+        p.tap("Понятно")
+        r.check("«Что нового» закрывается", p.gone("Что нового"))
+        p.shot("novaya-glavnaya")
+        after_sums = self.money()
+        p.shot("novaya-zarplata")
+        r.check("Суммы «Зарплаты» прежние", set(sums) <= set(after_sums), f"было {sums}, стало {after_sums}")
+
+        after = p.database("after")
+        r.check("База перешла на новую версию и цела", after.version == SCHEMA and after.intact == "ok", f"{before.version} → {after.version}, {after.intact}")
+        lost = before.changes(after)
+        r.check("Все записи на месте", not lost, f"сверено {before.count}" if not lost else f"{len(lost)}: " + "; ".join(lost[:12]))
+        r.check("Очередь правок та же", before.queue == after.queue, f"{len(before.queue)} → {len(after.queue)}")
+        copies = p.sh(f"ls {DATA}/files/update-backups 2>/dev/null", check=False).split()
+        r.check("Копия перед обновлением сделана", bool(copies), ", ".join(copies))
+
+        Front.online = True
+        p.start()
+        p.wait("Календарь", 60)
+        time.sleep(5)
+        r.check("Второй раз «Что нового» не показывается", not p.seen("Что нового"))
+        r.check("Повторно обновиться не предлагает", not p.seen(re.compile("Есть новая версия")))
+        self.sent()
+        time.sleep(3)
+        server = self.stand.rows()
+        r.check("Правка без связи ушла на сервер", any(e == "client" and d.get("lastName") == "Bezsvyazi" for (e, _), d in server.items()))
+        differ = p.database("synced").against(server)
+        r.check("Телефон и сервер одинаковы", not differ, f"{len(server)} записей" if not differ else f"{len(differ)}: " + "; ".join(differ[:12]))
+        self.crashed("после обновления")
+
+    SECTIONS = (
+        "Группы", "Соревнования", "Свободные слоты", "Сверки", "Отчёты", "Отпуск", "Оплата", "Места и виды тренировок", "Расписание", "Отмены",
+        "Дневник", "Уведомления", "Профиль", "Оформление", "Аккаунт", "Резервная копия и выгрузки", "О приложении",
+    )
+
+    def walk(self) -> None:
+        """Все разделы новой версии открываются: в обычной сборке лишний код убран, и пропажа видна только при запуске."""
+        p, r = self.phone, self.r
+        p.start()
+        for tab in ("Главная", "Календарь", "Клиенты", "Зарплата"):
+            p.nav(tab)
+            time.sleep(1)
+            p.shot(f"razdel-{tab}")
+        missed = []
+        p.nav("Ещё")
+        p.shot("razdel-Ещё")
+        for title in self.SECTIONS:
+            try:
+                p.nav("Ещё")
+                p.tap_at(p.scroll_to(title))
+                time.sleep(1.5)
+                if not p.sh(f"pidof {APP}", check=False).strip():
+                    missed.append(f"{title}: приложение закрылось")
+                    p.start()
+                    continue
+                p.shot(f"razdel-{title}")
+                if p.seen("Поиск по настройкам"):
+                    missed.append(f"{title}: не открылся")
+                    continue
+                p.back()
+            except RuntimeError as e:
+                missed.append(f"{title}: {str(e)[:200]}")
+                p.stop()
+                p.start()
+                p.wait("Календарь", 60)
+        r.check("Открываются все разделы", not missed, "; ".join(missed) or f"{len(self.SECTIONS) + 4}")
+        self.crashed("при обходе разделов")
+
+    def due(self) -> None:
+        """Срок «Сдать до» в новой версии: прежняя такого поля не знает, она встретит его в сценарии B."""
+        p, r = self.phone, self.r
+        p.start()
+        p.nav("Ещё")
+        p.tap_at(p.scroll_to("Соревнования"))
+        p.tap("Кубок города")
+        p.tap("Изменить")
+        p.tap_at(p.scroll_to("Без срока"))
+        p.tap("Готово")
+        p.wait("Сдать до")
+        p.shot("sorevnovanie-srok")
+        p.tap("Сохранить")
+        p.wait(re.compile("^Сдать до "), 30)
+        p.shot("sorevnovanie")
+        self.sent()
+        time.sleep(2)
+        got = [d.get("dueDate") for (e, _), d in self.stand.rows().items() if e == "competition"]
+        r.check("Срок соревнования дошёл до сервера", any(got), str(got))
+        p.stop()
+
+    def crashed(self, where: str) -> None:
+        text = self.phone.crashes()
+        self.r.check(f"Падений нет ({where})", not text, text)
+
+    # — C —
+
+    def new_year(self) -> None:
+        """C: 2 января на «Главной» итог декабря, картинкой можно поделиться, потом он остаётся в «Зарплате»."""
+        p, r = self.phone, self.r
+        p.stop()
+        p.clock(NEW_YEAR)
+        p.start()
+        p.wait("Календарь", 60)
+        p.nav("Главная")
+        p.wait("Итог декабря", 40)
+        p.shot("itog-na-glavnoi")
+        p.tap("Итог декабря")
+        p.wait("Поделиться", 30)
+        p.shot("itog-kartochka")
+        words = " | ".join(p.texts())
+        r.check("Карточка месяца открывается и без сумм", "₽" not in words, words[:300])
+        p.tap("Поделиться")
+        time.sleep(4)
+        p.shot("itog-podelitsya")
+        focus = p.sh("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'", check=False)
+        r.check("«Поделиться» открывает окно Android", APP not in focus.split("mFocusedApp")[0], focus.strip()[:200])
+        p.back()
+        time.sleep(1)
+        if p.seen("Закрыть"):
+            p.tap("Закрыть")
+        else:
+            p.back()
+        p.start()
+        p.nav("Главная")
+        r.check("Открытый итог с «Главной» уходит", p.gone("Итог декабря", 10))
+        p.shot("itog-ushel")
+        p.nav("Зарплата")
+        p.tap("Месяц")
+        # Итог есть только у закончившегося месяца: если открыт январь, листаем назад.
+        if not p.seen(re.compile("^Декабрь")):
+            p.tap("Прошлый месяц")
+        p.shot("zarplata-dekabr")
+        p.tap_at(p.scroll_to("Итог месяца"))
+        p.wait("Поделиться", 30)
+        r.check("Итог открывается снова из «Зарплаты»", True, " | ".join(p.texts())[:200])
+        p.shot("itog-snova")
+        self.crashed("итог месяца")
+        p.stop()
+        p.clock(NOW)
+
+    # — B —
+
+    def mixed(self) -> None:
+        """B: второй телефон с прежней версией на том же аккаунте, потом он тоже обновляется."""
+        p, r = self.phone, self.r
+        self.offer(self.old)
+        self.fresh(self.old)
+        p.start()
+        p.tap("Войти", 90)
+        self.sign_in()
+        p.wait("Календарь", 120)
+        time.sleep(4)
+        p.shot("vtoroi-telefon")
+        self.sent()
+        loaded = p.database("second-old")
+        differ = loaded.against(self.stand.rows())
+        r.check("Прежняя версия берёт данные с нового сервера", not differ, f"{loaded.count} записей" if not differ else f"{len(differ)}: " + "; ".join(differ[:12]))
+        p.start()
+        p.nav("Клиенты")
+        p.tap("Новый клиент")
+        p.fill("Фамилия", "Staryi")
+        p.fill("Имя", "Semen")
+        p.tap("Сохранить")
+        p.wait(re.compile("Staryi"), 30)
+        self.sent()
+        r.check("Правка прежней версии доходит до нового сервера", any(d.get("lastName") == "Staryi" for d in self.stand.rows().values()))
+        before = p.database("second-before")
+        self.offer(self.new)
+        p.install(self.new)
+        p.start()
+        p.wait("Что нового", 90)
+        p.tap("Понятно")
+        self.sent()
+        after = p.database("second-after")
+        lost = before.changes(after)
+        r.check("Второй телефон обновился без потерь", not lost and after.version == SCHEMA, f"сверено {before.count}" if not lost else f"{len(lost)}: " + "; ".join(lost[:12]))
+        self.crashed("второй телефон")
+
+    # — D —
+
+    def newcomer(self) -> None:
+        """D: новый человек. Приложение поставлено только что, а уже есть сборка новее — с выдачей разрешения Android."""
+        p, r = self.phone, self.r
+        self.offer(self.new)
+        run("adb", "uninstall", APP, check=False)
+        run("adb", "install", "-g", str(self.low), timeout=300)
+        p.start()
+        p.wait(re.compile("Есть новая версия"), 90)
+        p.shot("novichok-predlozhenie")
+        p.tap("Скачать")
+        p.wait("В настройки", 120)
+        p.shot("novichok-razreshenie")
+        p.tap("В настройки")
+        p.wait(re.compile("Allow from this source|Разрешить"), 40)
+        p.shot("novichok-nastroiki-android")
+        pid = p.sh(f"pidof {APP}", check=False).strip()
+        p.tap(re.compile("Allow from this source|Разрешить"))
+        time.sleep(2)
+        r.note("Приложение после выдачи разрешения", "осталось открытым" if p.sh(f"pidof {APP}", check=False).strip() == pid else "Android его перезапустил")
+        p.shot("novichok-razresheno")
+        p.back()
+        time.sleep(3)
+        p.shot("novichok-vernulsya")
+        # Android мог закрыть приложение вместе с выдачей разрешения: тогда обновление предлагается снова.
+        steps = 0
+        while not p.seen(re.compile(r"^(Update|Install)$")) and steps < 6:
+            steps += 1
+            for step in ("Установить", "Скачать"):
+                if p.seen(step):
+                    p.tap(step)
+                    time.sleep(4)
+                    break
+            else:
+                time.sleep(3)
+        r.note("Лишних нажатий после разрешения", str(steps))
+        self.system_install()
+        r.check("Новый человек обновился из приложения", True, f"0.1.{p.version()}")
+        time.sleep(3)
+        opened = p.seen(re.compile(r"^(Open|Открыть)$"))
+        if opened:
+            p.tap_at(opened)
+        else:
+            p.start()
+        p.tap("Начать на телефоне", 90)
+        p.fill("Фамилия", "Novikov")
+        p.fill("Имя", "Nikita")
+        p.shot("novichok-imya")
+        p.tap("Далее")
+        p.wait("Места и виды", 30)
+        p.tap_at(p.scroll_to("ББ"))
+        p.tap_at(p.scroll_to("ПТ"))
+        time.sleep(1)
+        p.shot("novichok-mesta")
+        p.tap("Готово")
+        p.wait("Календарь", 60)
+        time.sleep(3)
+        p.shot("novichok-znakomstvo")
+        r.check("Новому человеку «Что нового» не показывается", not p.seen("Что нового"))
+        self.crashed("новый человек")
+
+    def all(self) -> None:
+        plan = (
+            ("A: обновление", self.upgrade), ("A: обход разделов", self.walk), ("A: срок соревнования", self.due), ("C: итог месяца", self.new_year),
+            ("B: две версии вместе", self.mixed), ("D: новый человек", self.newcomer),
+        )
+        try:
+            self.prepare()
+            for title, step in plan:
+                if self.args.only and title[0] not in self.args.only:
+                    continue
+                log(f"=== {title}")
+                try:
+                    step()
+                except Exception as e:  # noqa: BLE001 — остальные сценарии всё равно нужны
+                    traceback.print_exc()
+                    self.phone.shot("oshibka")
+                    self.r.check(title, False, str(e))
+                    self.crashed(title)
+                    Front.online = True
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            self.r.check("Подготовка", False, str(e))
+        finally:
+            self.stand.close()
+            (self.out / "zaprosy.txt").write_text("\n".join(Front.seen))
+            log_file = self.work / "server.log"
+            if log_file.exists():
+                shutil.copy(log_file, self.out / "server.log")
+            (self.out / "logcat.txt").write_text(run("adb", "logcat", "-d", "-t", "4000", check=False))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--api", required=True, help="версия Android (API) эмулятора")
+    parser.add_argument("--old", required=True, help="APK, который опубликован сейчас")
+    parser.add_argument("--new", required=True, help="APK, который собираются выпустить")
+    parser.add_argument("--low", required=True, help="тот же код с маленьким номером сборки")
+    parser.add_argument("--server", required=True, help="personalka-server.jar")
+    parser.add_argument("--seed", required=True, help="база прежней версии с придуманными данными, gzip")
+    parser.add_argument("--out", required=True, help="куда класть экраны")
+    parser.add_argument("--only", default="", help="первые буквы сценариев, например AC")
+    args = parser.parse_args()
+    results = Results(args.api)
+    Scenarios(args, results).all()
+    results.report()
+    return 1 if results.failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

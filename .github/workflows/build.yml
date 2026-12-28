@@ -78,6 +78,19 @@ jobs:
             echo "build-tools: $(basename "$BT"), размер APK: $(du -k "$APK" | cut -f1) КБ"
           } > apk-info.txt
 
+      # Обновление ставится из самого приложения (UpdatePrompt.kt). Разрешение однажды осталось только в отладочной сборке
+      # (шаг 5.57) — с такой версией люди не смогли бы обновиться дальше.
+      - name: Приложение умеет обновляться
+        if: success()
+        shell: bash
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/aapt2" dump permissions androidApp/build/outputs/apk/release/androidApp-release.apk > permissions.txt
+          if ! grep -q REQUEST_INSTALL_PACKAGES permissions.txt; then
+            echo "::error title=Обновление::В обычной сборке нет разрешения ставить обновления (REQUEST_INSTALL_PACKAGES)"
+            exit 1
+          fi
+
       # Схему базы пишет Room при сборке (shared/data/schemas). Из облачной сессии Claude Gradle не собирает,
       # поэтому новую схему в ветку шага коммитит сама сборка. Коммит от сборки новую сборку не запускает.
       # В main схема уже должна лежать в репозитории — иначе ошибка и APK не выпускается.

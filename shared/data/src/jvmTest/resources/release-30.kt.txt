@@ -1,0 +1,202 @@
+// Кто записал release-30.db.gz и release-30.txt (шаг 5.59). Это не часть сборки: файл собирается только кодом 0.1.647
+// (коммит 3683d7be), поэтому лежит текстом. Повторить:
+//   git worktree add /tmp/v30 3683d7be
+//   этот файл → /tmp/v30/shared/data/src/jvmTest/kotlin/com/akenory/personalka/data/UpgradeSeed.kt
+//   cd /tmp/v30 && SEED_OUT=/tmp/release-30.db ./gradlew :shared:data:jvmTest --tests "*UpgradeSeed*"
+//   gzip -9n /tmp/release-30.db
+// release-30.txt — строки ReleaseUpgradeTest.figures(), посчитанные тем же кодом 0.1.647 по этой базе.
+// Имена, телефоны и суммы придуманы. «Сейчас» в базе — понедельник 28.12.2026, 15:40 по времени клуба.
+
+package com.akenory.personalka.data
+
+import com.akenory.personalka.data.clients.ClientRepository
+import com.akenory.personalka.data.competitions.CompetitionRepository
+import com.akenory.personalka.data.db.SyncFields
+import com.akenory.personalka.data.db.entity.*
+import com.akenory.personalka.data.db.personalkaDatabase
+import com.akenory.personalka.data.settings.SettingsRepository
+import com.akenory.personalka.domain.ClubTime
+import com.akenory.personalka.domain.Ids
+import com.akenory.personalka.domain.client.ClientDraft
+import com.akenory.personalka.domain.competition.CollectItem
+import com.akenory.personalka.domain.competition.CompetitionDraft
+import com.akenory.personalka.domain.model.*
+import com.akenory.personalka.domain.money.RateAmounts
+import com.akenory.personalka.domain.money.SalarySetupDraft
+import com.akenory.personalka.domain.money.TierDraft
+import com.akenory.personalka.domain.reference.CoachName
+import com.akenory.personalka.domain.reference.ReferenceRules
+import com.akenory.personalka.domain.report1c.Status1c
+import com.akenory.personalka.domain.restriction.BlockKind
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.DayOfWeek
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.LocalTime
+import kotlinx.datetime.YearMonth
+import kotlinx.datetime.plus
+import java.io.File
+import kotlin.test.Test
+
+/** База версии 30 с придуманными данными во всех таблицах — для проверки обновления. */
+class UpgradeSeed {
+    private val now = LocalDateTime(2026, 12, 28, 15, 40)
+    private val today = now.date
+    private val clock: () -> Long = { ClubTime.toMillis(now) }
+    private fun rub(r: Long) = r * 100
+    private var n = 0L
+    private fun id() = Ids.newId(clock() - 10_000_000L + n++)
+
+    @Test
+    fun write() = runBlocking {
+        val path = System.getenv("SEED_OUT") ?: return@runBlocking
+        File(path).delete()
+        val db = personalkaDatabase(path)
+        val settings = SettingsRepository(db, clock = clock)
+        settings.completeFirstRun(CoachName("Соколов", "Андрей", "Петрович"), ReferenceRules.defaultPlaces, ReferenceRules.defaultTypes)
+        val types = settings.types.first().associateBy { it.name }
+        val places = settings.places.first().associateBy { it.shortName }
+        val pt = types.getValue("ПТ").id
+        val split = types.getValue("Сплит").id
+        val group = types.getValue("Группа").id
+        val duty = types.getValue("Дежурство").id
+        val spt = types.getValue("СПТ").id
+        val bb = places.getValue("ББ").id
+        val kids = places.getValue("ДБ").id
+        settings.salary.finish(
+            SalarySetupDraft(
+                scheme = PaySchemeKind.FULL_OFFICIAL, advance = rub(20_000), schemeFrom = YearMonth(2026, 1), advanceDay = 25,
+                rates = mapOf(
+                    pt to mapOf(bb to RateAmounts(rub(1080), null), kids to RateAmounts(rub(980), null)),
+                    split to mapOf(bb to RateAmounts(rub(1400), null)),
+                    group to mapOf(kids to RateAmounts(rub(210), null)),
+                    duty to mapOf(bb to RateAmounts(rub(250), null)),
+                ),
+                tiers = TierDraft(true, 11, 31, setOf(pt)),
+            ),
+            today,
+        )
+        val coach = db.coachDao().currentCoach()!!.id
+        fun sync() = SyncFields.new(coach, clock())
+        db.coachDao().upsertCoach(db.coachDao().currentCoach()!!.copy(contactForParents = "+7 900 000-00-00", name1c = "Соколов Андрей Петрович"))
+        db.coachDao().upsertSettings(db.coachDao().settings(coach)!!.copy(diaryEnabled = true, confirmBelow = 70, workDayStart = LocalTime(8, 0), dutyOnHome = true, personalEnabled = true))
+        db.coachDao().upsertCategoryVersion(CategoryVersionEntity(id(), sync(), LocalDate(2026, 1, 1), CoachCategory.MASTER))
+
+        val clients = ClientRepository(db, clock)
+        val names = listOf(
+            "Дельфинова Аделина", "Рыбкина Софья", "Китов Матвей", "Волнова Анастасия", "Морской Лев", "Ластов Тимофей",
+            "Заплывалова Екатерина", "Бортиков Илья", "Дорожкина Мира", "Кролев Александр", "Брассов Глеб", "Тумбочкина Алиса",
+        )
+        val ids = names.mapIndexed { i, name ->
+            val (last, first) = name.split(" ")
+            clients.create(
+                ClientDraft(
+                    last, first, sex = if (last.endsWith("а")) Sex.FEMALE else Sex.MALE, birthDate = LocalDate(2012 + i % 7, if (i == 3) 12 else 1 + i, 20 + i % 5 + if (i == 3) 6 else 0),
+                    contactName = if (i % 2 == 0) "мама" else "папа", contactPhone = "+7 900 000-00-%02d".format(i), privateNote = if (i % 4 == 0) "Заметка $i: любит спину" else "",
+                ),
+            )
+        }
+        db.clientDao().upsertClient(db.clientDao().client(ids[0])!!.copy(name1c = "Дельфинова Аделина Игоревна", consentAt = clock(), consentSource = ConsentSource.PAPER, pendingPlan = "Старт с тумбочки 4×25"))
+        db.clientDao().upsertRelation(ClientRelationEntity(id(), sync(), minOf(ids[2], ids[4]), maxOf(ids[2], ids[4]), RelationKind.SIBLING))
+
+        val mate = id()
+        db.moneyDao().upsertColleague(ColleagueEntity(mate, sync(), "Парусова Ольга"))
+        db.moneyDao().upsertColleagueScheme(ColleagueSchemeVersionEntity(id(), sync(), mate, LocalDate(2026, 1, 1), PaySchemeKind.FULL_OFFICIAL))
+        db.moneyDao().upsertSettlement(ColleagueSettlementEntity(id(), sync(), YearMonth(2026, 11), mate, rub(1_200)))
+
+        val gid = id()
+        db.clientDao().upsertGroup(GroupEntity(gid, sync(), "Дельфины", group, kids))
+        for (i in 5..10) db.clientDao().upsertGroupMember(GroupMemberEntity(id(), sync(), gid, ids[i], LocalDate(2026, 10, 1)))
+
+        val series = id()
+        db.scheduleDao().upsertSeries(
+            SeriesEntity(series, sync(), pt, bb, weekdays = setOf(DayOfWeek.TUESDAY, DayOfWeek.THURSDAY), startTime = LocalTime(16, 0), durationMin = 50,
+                validFrom = LocalDate(2026, 12, 1), generatedUntil = LocalDate(2027, 1, 15), skipDates = listOf(LocalDate(2026, 12, 31))),
+        )
+        db.scheduleDao().upsertSeriesClient(SeriesClientEntity(id(), sync(), series, ids[1]))
+
+        var k = 0
+        for (offset in -88..18) {
+            val date = today.plus(offset, DateTimeUnit.DAY)
+            if (date.dayOfWeek == DayOfWeek.SUNDAY) continue
+            for ((slot, hour) in listOf(9, 11, 15, 18).withIndex()) {
+                if ((offset + slot).mod(4) == 3) continue
+                val start = LocalDateTime(date, LocalTime(hour, if (slot == 2) 10 else 0))
+                val past = start < now && !(offset == 0 && slot == 2)
+                val gone = past && k % 11 == 4
+                val tid = id()
+                k++
+                val isGroup = slot == 3 && date.dayOfWeek.ordinal % 2 == 0
+                val isSplit = slot == 1 && k % 5 == 0
+                val type = if (isGroup) group else if (isSplit) split else pt
+                val done = past && !gone
+                db.trainingDao().upsertTraining(
+                    TrainingEntity(
+                        tid, sync(), type, if (isGroup) kids else if (slot == 0) kids else bb, start, if (isGroup) 60 else 50, groupId = if (isGroup) gid else null,
+                        status = if (gone) TrainingStatus.CANCELLED else if (done) TrainingStatus.DONE else TrainingStatus.PLANNED,
+                        plan = if (k % 3 == 0) "Разминка 200, кроль 8×50" else null, fact = if (done && k % 3 == 0) "Сделали всё, поворот ровнее" else null,
+                        cancelReason = if (gone) "Заболел" else null, doneAt = if (done) ClubTime.toMillis(start) + 3_600_000 else null,
+                    ),
+                )
+                val who = if (isGroup) (5..10).toList() else if (isSplit) listOf(k % 5, k % 5 + 5) else listOf(k % 10)
+                for (c in who) db.trainingDao().upsertParticipation(
+                    ParticipationEntity(
+                        id(), sync(), tid, ids[c],
+                        if (gone) (if (k % 2 == 0) ParticipationStatus.CANCELLED else ParticipationStatus.CANCELLED_CHARGED) else if (done) (if (isGroup && c == 7 && k % 2 == 0) ParticipationStatus.CANCELLED else ParticipationStatus.ATTENDED) else ParticipationStatus.EXPECTED,
+                        behavior = if (done && k % 6 == 0) "Старался, слушал" else null,
+                    ),
+                )
+            }
+        }
+        // Серия: тренировки по вт и чт в 16:00; 31.12 пропущено.
+        for (offset in -27..18) {
+            val date = today.plus(offset, DateTimeUnit.DAY)
+            if (date.dayOfWeek !in setOf(DayOfWeek.TUESDAY, DayOfWeek.THURSDAY) || date == LocalDate(2026, 12, 31)) continue
+            val tid = id()
+            val past = date < today
+            db.trainingDao().upsertTraining(TrainingEntity(tid, sync(), pt, bb, LocalDateTime(date, LocalTime(16, 0)), 50, seriesId = series, status = if (past) TrainingStatus.DONE else TrainingStatus.PLANNED))
+            db.trainingDao().upsertParticipation(ParticipationEntity(id(), sync(), tid, ids[1], if (past) ParticipationStatus.ATTENDED else ParticipationStatus.EXPECTED))
+        }
+        for (d in listOf(3, 10, 17)) db.trainingDao().upsertTraining(TrainingEntity(id(), sync(), duty, bb, LocalDateTime(2026, 12, d, 12, 0), 120, status = TrainingStatus.DONE))
+        val sptTraining = id()
+        db.trainingDao().upsertTraining(TrainingEntity(sptTraining, sync(), spt, bb, LocalDateTime(2026, 12, 21, 13, 0), 50, status = TrainingStatus.DONE))
+        db.trainingDao().upsertParticipation(ParticipationEntity(id(), sync(), sptTraining, ids[11], ParticipationStatus.ATTENDED))
+        db.trainingDao().upsertSptCase(SptCaseEntity(id(), sync(), ids[11], sptTraining, LocalDate(2026, 12, 21), LocalDate(2027, 1, 20)))
+
+        for ((i, t) in listOf(4_512, 4_390, 4_301, 4_188).withIndex()) db.trainingDao().upsertResult(
+            ResultEntity(id(), sync(), ids[0], LocalDate(2026, 9 + i, 12), SwimStyle.FREESTYLE, 50, 25, t, if (i == 3) ResultKind.COMPETITION else ResultKind.TRAINING, if (i == 3) "Кубок бассейна" else null),
+        )
+        db.trainingDao().upsertResult(ResultEntity(id(), sync(), ids[2], LocalDate(2026, 12, 15), SwimStyle.BACKSTROKE, 50, 25, 5_020, ResultKind.TRAINING))
+
+        val meets = CompetitionRepository(db, clock)
+        val meet = meets.create(CompetitionDraft("Кубок города", LocalDate(2027, 1, 23), 25, "Бассейн «Олимпия»", items = listOf(CollectItem("fee", "Взнос", rub(800)), CollectItem("doc", "Справка"))))
+        meets.add(meet, listOf(ids[0], ids[2], ids[4], ids[9]))
+        val entries = db.competitionDao().run { observeEntries().first() }.filter { it.competitionId == meet }
+        meets.setHanded(entries[0].id, "fee", true)
+        db.competitionDao().upsertStart(CompetitionStartEntity(id(), sync(), meet, entries[0].id, entries[0].clientId, SwimStyle.FREESTYLE, 50, entryCs = 4_188))
+        db.competitionDao().upsertStart(CompetitionStartEntity(id(), sync(), meet, entries[1].id, entries[1].clientId, SwimStyle.BACKSTROKE, 50, entryCs = 5_020))
+
+        db.clientDao().upsertWaitEntry(WaitEntryEntity(id(), sync(), ids[10], wantsSeries = true, wantsOneOff = false, days = setOf(DayOfWeek.WEDNESDAY), timeRanges = listOf(TimeRange(LocalTime(17, 0), LocalTime(19, 0))), locationId = bb, typeId = pt, note = "После школы"))
+        db.scheduleDao().upsertBlock(ScheduleBlockEntity(id(), sync(), Scope.CLUB, bb, "Санитарный час", weekdays = setOf(DayOfWeek.MONDAY), startTime = LocalTime(13, 0), endTime = LocalTime(14, 0), validFrom = LocalDate(2026, 9, 1)))
+        db.scheduleDao().upsertBlock(ScheduleBlockEntity(id(), sync(), Scope.COACH, "", "Зубной", date = LocalDate(2026, 12, 29), startTime = LocalTime(13, 0), endTime = LocalTime(14, 0), validFrom = LocalDate(2026, 12, 29), kind = BlockKind.PERSONAL, travelMinutes = 20))
+        db.scheduleDao().upsertVacationNotice(VacationNoticeEntity(id(), sync(), LocalDate(2027, 1, 18), LocalDate(2027, 1, 24), ids[3], listOf(LocalDate(2027, 1, 19), LocalDate(2027, 1, 21))))
+
+        for ((m, plan) in listOf(10 to 110_000L, 11 to 120_000L, 12 to 125_000L)) db.moneyDao().upsertMonthRecord(MonthRecordEntity(id(), sync(), YearMonth(2026, m), planAmount = rub(plan), advanceActual = if (m < 12) rub(20_000) else null, closed = m == 10))
+        db.moneyDao().upsertAdjustment(MonthAdjustmentEntity(id(), sync(), YearMonth(2026, 12), rub(1_500), "Премия за старты"))
+        for (m in 6..8) db.moneyDao().upsertArchivedMonth(ArchivedMonthEntity(id(), sync(), YearMonth(2026, m), rub(90_000L + m * 1_000), rub(11_700), rub(78_300), rub(100_000), 72, 6, 40, 360))
+        db.referenceDao().upsertClubRate(ClubRateGridEntity(id(), sync(), LocalDate(2026, 1, 1), CoachCategory.MASTER, "Персональная тренировка", "ББ", PayUnit.PER_SESSION, rub(1080), rub(1130), rub(1180)))
+
+        db.report1cDao().upsertService(ServiceMapping1cEntity(id(), sync(), "Персональная тренировка ББ", pt, bb))
+        db.report1cDao().upsertAlias(ClientAlias1cEntity(id(), sync(), "дельфинова аделина игоревна", ids[0]))
+        val rec = id()
+        db.report1cDao().upsertReconciliation(ReconciliationEntity(rec, sync(), "otchet.pdf", LocalDate(2026, 11, 1), LocalDate(2026, 11, 30), LocalDateTime(2026, 12, 1, 10, 0), "Соколов Андрей Петрович", 41, 40, LocalDateTime(2026, 12, 1, 10, 0)))
+        db.report1cDao().upsertItems(listOf(
+            ReconciliationItemEntity(id(), sync(), rec, ReconcileItemKind.ONLY_1C, "only1c|2026-11-12T15:10|рыбкина", LocalDateTime(2026, 11, 12, 15, 10), rowAt = LocalDateTime(2026, 11, 12, 15, 10), rowServiceName = "Персональная тренировка ББ", rowClient = "Рыбкина Софья", rowStatus = Status1c.CAME),
+        ))
+        clients.archive(ids[11])
+        db.close()
+        println("SEED " + File(path).length())
+    }
+}
