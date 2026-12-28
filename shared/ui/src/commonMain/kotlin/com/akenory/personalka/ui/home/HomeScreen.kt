@@ -488,7 +488,8 @@ fun HomeScreen(
         // «Деньги» — первыми (просьба Дмитрия 26.10.2026): сегодня и месяц видны сразу.
         // Итог месяца — в той же колонке: строка уходит вместе со своим отступом, без скачка.
         if (money != null || monthResult != null) Column {
-            money?.let { MoneyBlock(it, today, onSalary, hideMoney, onHideMoney) }
+            // Карточка и плитки под ней — с тем же промежутком, что у остальных блоков.
+            money?.let { Column(verticalArrangement = Arrangement.spacedBy(Dimens.space3)) { MoneyBlock(it, today, onSalary, hideMoney, onHideMoney) } }
             MonthOfferBlock(monthResult, onMonthResult, onHideMonthResult)
         }
         NearestBlock(

@@ -13,6 +13,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -49,6 +50,8 @@ import com.akenory.personalka.ui.App
 import com.akenory.personalka.ui.TestData
 import com.akenory.personalka.ui.awaitNode
 import com.akenory.personalka.ui.components.MessageState
+import com.akenory.personalka.ui.home.MONEY_PT_TAG
+import com.akenory.personalka.ui.home.MONEY_TAG
 import com.akenory.personalka.ui.home.NEAREST_TAG
 import com.akenory.personalka.ui.reports.REPORTS_PREV_TAG
 import com.akenory.personalka.ui.salary.SALARY_EARNED_TAG
@@ -59,6 +62,7 @@ import com.akenory.personalka.ui.settings.BackupTools
 import com.akenory.personalka.ui.settings.PlatformFiles
 import com.akenory.personalka.ui.shell.Section
 import com.akenory.personalka.ui.shell.navTag
+import com.akenory.personalka.ui.theme.Dimens
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.LocalDate
@@ -177,6 +181,14 @@ class MonthResultUiTest {
 
     private val row = hasTestTag(MONTH_ROW_TAG)
 
+    /** Блоки «Главной» идут сверху вниз с одним промежутком. */
+    private fun ComposeUiTest.sameGaps(vararg tags: String) {
+        waitForIdle()
+        tags.map { it to onNodeWithTag(it).getUnclippedBoundsInRoot() }.zipWithNext { (above, a), (below, b) ->
+            assertEquals(Dimens.space3.value, (b.top - a.bottom).value, 1f, "Между $above и $below")
+        }
+    }
+
     @Test
     fun homeOffersOnceAndCardOpens() = runComposeUiTest {
         october(trainings = 40, plan = 30_000_00)
@@ -184,6 +196,7 @@ class MonthResultUiTest {
         awaitNode(row)
         onNodeWithText("Итог октября").assertIsDisplayed()
         onNodeWithText(s("40_тренировок · план 133_%"), substring = true).assertIsDisplayed()
+        sameGaps(MONEY_TAG, MONEY_PT_TAG, MONTH_ROW_TAG, NEAREST_TAG)
         shot("home")
 
         onNodeWithTag(MONTH_ROW_TAG).performClick()
@@ -197,6 +210,7 @@ class MonthResultUiTest {
         gone(hasTestTag(MONTH_CARD_TAG))
         // Открыли — на «Главной» итога больше нет, и телефон это помнит.
         gone(row)
+        sameGaps(MONEY_TAG, MONEY_PT_TAG, NEAREST_TAG)
         assertEquals("2026-10", prefs.string(DevicePrefs.MONTH_RESULT_SEEN))
     }
 

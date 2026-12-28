@@ -81,10 +81,10 @@ def until(what: str, probe, timeout=60, pause=1.0):
 
 
 class Results:
-    """Что проверено; первая же строка с ошибкой видна в отметке запуска."""
+    """Что проверено; первая же строка с ошибкой видна в отметке запуска. [name] — на чём: «Android, API 33»."""
 
-    def __init__(self, api: str):
-        self.api = api
+    def __init__(self, name: str):
+        self.name = name
         self.rows: list[tuple[str, str, str]] = []
 
     def add(self, mark: str, title: str, detail: str = "") -> None:
@@ -106,15 +106,19 @@ class Results:
         def esc(text: str) -> str:
             return text.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
 
-        lines = [f"### Android, API {self.api}", "", "| | Проверка | Подробности |", "|---|---|---|"]
+        # Заголовок отметки кончается на запятой или двоеточии, поэтому в нём они тоже закрыты.
+        def head(text: str) -> str:
+            return esc(text).replace(":", "%3A").replace(",", "%2C")
+
+        lines = [f"### {self.name}", "", "| | Проверка | Подробности |", "|---|---|---|"]
         lines += [f"| {m} | {t} | {d.replace('|', '/').replace(chr(10), '<br>')[:900]} |" for m, t, d in self.rows]
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
                 f.write("\n".join(lines) + "\n\n")
         passed = [f"{t}" + (f": {d}" if d and len(d) < 120 else "") for m, t, d in self.rows if m == "да"]
-        print(f"::notice title={esc(f'Обновление, API {self.api}: прошло {len(passed)} проверок')}::{esc(chr(10).join(passed))}")
+        print(f"::notice title={head(f'Обновление, {self.name}: прошло проверок — {len(passed)}')}::{esc(chr(10).join(passed))}")
         for _, title, detail in self.failed[:8]:
-            print(f"::error title={esc(f'Обновление, API {self.api}')}::{esc(f'{title}. {detail}'[:1500])}")
+            print(f"::error title={head(f'Обновление, {self.name}')}::{esc(f'{title}. {detail}'[:1500])}")
 
 
 # ─── Подставные почта, GitHub и сервер ───────────────────────────────────────────────────────────────────────────────
@@ -495,6 +499,16 @@ class Phone:
         a, b = int(h * (0.5 + part / 2)), int(h * (0.5 - part / 2))
         self.sh(f"input swipe {w // 2} {a if up else b} {w // 2} {b if up else a} 400")
         time.sleep(0.8)
+
+    def top(self) -> None:
+        """К началу списка: раздел помнит, где его оставили."""
+        before = None
+        for _ in range(10):
+            now = self.texts()
+            if now == before:
+                return
+            before = now
+            self.swipe(up=False)
 
     def scroll_to(self, what, tries=14) -> Node:
         """Долистать до [what]; низ экрана занимает панель вкладок, поэтому нижняя шестая не считается."""
@@ -988,6 +1002,7 @@ echo ready
         p, r = self.phone, self.r
         p.start()
         p.nav("Ещё")
+        p.top()
         p.tap_at(p.scroll_to("Соревнования"))
         p.tap("Кубок города")
         p.tap("Изменить")
@@ -1018,6 +1033,18 @@ echo ready
         p.wait("Календарь", 60)
         p.nav("Главная")
         time.sleep(3)
+        # Группа 30 декабря ещё не отмечена: итог ждёт, пока месяц отметят целиком, и потом появляется сам.
+        r.check("Пока есть неотмеченная группа, итога нет", not p.seen("Итог декабря"))
+        p.tap_at(p.scroll_to("Группа без отметки"))
+        p.tap("Отметить, кто пришёл")
+        p.tap("Все пришли")
+        time.sleep(1)
+        p.shot("itog-gruppa-otmechena")
+        for _ in range(3):
+            if p.seen("Календарь"):
+                break
+            p.back()
+        p.top()
         row = p.scroll_to("Итог декабря")
         p.shot("itog-na-glavnoi")
         p.tap_at(row)
@@ -1211,7 +1238,7 @@ def main() -> int:
     parser.add_argument("--out", required=True, help="куда класть экраны")
     parser.add_argument("--only", default="", help="первые буквы сценариев, например AC")
     args = parser.parse_args()
-    results = Results(args.api)
+    results = Results(f"Android, API {args.api}")
     Scenarios(args, results).all()
     results.report()
     return 1 if results.failed else 0
