@@ -75,13 +75,17 @@ object PlainWidgets {
         val more = h - 160
         // У высокого виджета график ниже, а сверху просторнее.
         val top = 58 + more * .25f
-        // Ноль — чуть выше края: в первые дни месяца точка «сегодня» не прячется в скруглённом углу.
-        val planY = chart(m, 0f, top, w - 22, h - top - LIFT, 3.6f, planFrom = w - 114, floor = h)
-        if (planY != null) text(WidgetRules.PLAN, w - 118, planY + 4.5f, 13f, Ink.SEMI, paper.muted, Side.END)
         val down = more * .12f
         val pill = m.todayGain?.let { width(it, 13.5f, Ink.BOLD) + 20 } ?: 0f
+        // Широкая сумма не упирается в плашку: чуть мельче, а от 30 проходит под ней.
+        val sum = (35 * (w - 42 - pill) / width(m.month, 35f, Ink.HEAVY)).coerceIn(30f, 35f)
+        val wide = width(m.month, sum, Ink.HEAVY).coerceAtMost(w - 60)
+        val planFrom = maxOf(w - 114, 20 + wide + 12 + width(WidgetRules.PLAN, 13f, Ink.SEMI))
+        // Ноль — чуть выше края: в первые дни месяца точка «сегодня» не прячется в скруглённом углу.
+        val planY = chart(m, 0f, top, w - 22, h - top - LIFT, 3.6f, planFrom, floor = h)
+        if (planY != null) text(WidgetRules.PLAN, planFrom - 4, planY + 4.5f, 13f, Ink.SEMI, paper.muted, Side.END)
         text(m.monthName, 20f, 28 + down, 14f, Ink.SEMI, paper.muted, max = w - 44 - pill)
-        text(m.month, 20f, 62 + down, 35f, Ink.HEAVY, paper.text, max = w - 60)
+        text(m.month, 20f, 62 + down, sum, Ink.HEAVY, paper.text, max = w - 60)
         text(m.planPercent, 20f, 82 + down, 14.5f, Ink.BOLD, paper.text)
         pill(m.todayGain, w - 16, 13 + down * .5f, 13.5f, paper.plus, paper.plusBack, 10f, Ink.BOLD, Side.END)
         text(m.monthEnd, w - 22, h - 11, 13f, Ink.SEMI, paper.text, Side.END)
@@ -118,7 +122,7 @@ object PlainWidgets {
         val ahead = m.ahead.mapIndexed { i, v -> px(last.coerceAtLeast(0) + i) to py(v) }
         if (ahead.size > 1) stroke(smooth(ahead), line, paper.line[2], dash = floatArrayOf(.1f, line * 1.9f))
         if (points.size > 1) stroke(smooth(points), line, shader = linear(x0, 0f, x0 + wide, 0f, 0f to paper.line[0], .55f to paper.line[1], 1f to paper.line[2]))
-        val (x, y) = points.last()
+        val (x, y) = points.lastOrNull() ?: return planY
         val dotX = x.coerceAtLeast(14f)
         circle(dotX, y, line * 2.7f, (paper.dot and 0xFFFFFF) or 0x40000000)
         circle(dotX, y, line * 1.45f + 1.1f, paper.back.first)

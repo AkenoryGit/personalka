@@ -210,8 +210,8 @@ object BrightWidgets {
         }
 
         val mascot = view?.mascot
-        // Буквы — до щеки Тюли; у высокого виджета — ближе к середине.
-        val room = sealX + 34 * k - 24
+        // Буквы — до щеки Тюли, а тёмные очки шире щёк; у высокого виджета — ближе к середине.
+        val room = sealX + (if (mood == WidgetMood.REST) 27 else 34) * k - 24
         val shift = more * .3f + if (mood == WidgetMood.SLEEP || mood == WidgetMood.WIN) 8 else 0
         if (mascot == null) {
             words(WidgetRules.NO_DATA, 20f, 58 + shift, 26f, Ink.HEAVY, look.ink, room)
@@ -220,11 +220,16 @@ object BrightWidgets {
         text(mascot.title, 20f, 50 + shift, if (mascot.title.length < 8) 34f else 31f, Ink.HEAVY, look.ink, max = room, least = .7f)
         // «Никитин А. · до 11:50» с длинным именем — в две строки, чтобы время осталось видно.
         val halves = mascot.line.split(" · ")
-        val two = halves.size == 2 && width(mascot.line, 15f, Ink.SEMI) * .86f > room
+        val long = width(mascot.line, 15f, Ink.SEMI) * .86f > room
         var y = 75 + shift
-        (if (two) halves else listOf(mascot.line)).forEach { line ->
-            text(line, 20f, y, 15f, Ink.SEMI, look.ink, max = room)
-            y += 19
+        if (long && halves.size != 2) {
+            words(mascot.line, 20f, y, 15f, Ink.SEMI, look.ink, room, step = 19f)
+            y += 38
+        } else {
+            (if (long) halves else listOf(mascot.line)).forEach { line ->
+                text(line, 20f, y, 15f, Ink.SEMI, look.ink, max = room)
+                y += 19
+            }
         }
         val until = mascot.until
         if (until != null) pillCountdown(WidgetRules.IN, until, 20f, y - 4, 13.5f, look.ink, look.pill, 12f) else pill(mascot.pill, 20f, y - 4, 13.5f, look.ink, look.pill, 12f, max = room)
