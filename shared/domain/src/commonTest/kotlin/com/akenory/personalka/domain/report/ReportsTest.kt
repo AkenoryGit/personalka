@@ -126,24 +126,24 @@ class ReportsTest {
         val ptBb = table.row(ReportKey("pt", "bb"))!!
         // Отменённая заранее на 27.10 — будущее: в отчёт ещё не входит.
         assertEquals(ReportCounts(done = 3, charged = 1, cancelled = 1, inSalary = 4), ptBb.counts)
-        assertEquals("проведено 3 · со списанием 1 · отменено 1", ReportFormat.rowNote(ptBb))
+        assertEquals("проведено${NBSP}3 · со списанием${NBSP}1 · отменено${NBSP}1", ReportFormat.rowNote(ptBb))
         assertEquals("4", ReportFormat.salaryValue(ptBb))
 
         val alone = table.row(ReportKey("group", "bb", GroupCase.MINE_ALONE))!!
         assertEquals(9, alone.children)
         assertEquals(45, alone.averageTenths)
-        assertEquals("детей 9 · в среднем 4,5", ReportFormat.children(alone))
+        assertEquals("детей${NBSP}9 · в среднем${NBSP}4,5", ReportFormat.children(alone))
         assertEquals("Группа · ББ · вдвоём с коллегой", ReportFormat.rowTitle(ReportKey("group", "bb", GroupCase.MINE_TOGETHER), "Группа", "ББ"))
 
         val duties = table.row(ReportKey("duty", "bb"))!!
         assertEquals(420, duties.doneMinutes)
         assertEquals(240, duties.cancelledMinutes)
-        assertEquals("проведено 7${NBSP}ч · отменено 4${NBSP}ч", ReportFormat.rowNote(duties))
+        assertEquals("проведено${NBSP}7${NBSP}ч · отменено${NBSP}4${NBSP}ч", ReportFormat.rowNote(duties))
         assertEquals("7${NBSP}ч", ReportFormat.salaryValue(duties))
 
         val sptRow = table.row(ReportKey("spt", "bb"))!!
         assertEquals(1, sptRow.sptClosed)
-        assertEquals("проведено 1 · закрыто 1", ReportFormat.rowNote(sptRow))
+        assertEquals("проведено${NBSP}1 · закрыто${NBSP}1", ReportFormat.rowNote(sptRow))
 
         assertEquals(1, table.waiting)
         assertEquals(5, table.ahead)
@@ -212,8 +212,8 @@ class ReportsTest {
 
         val table = ReportRules.month(months(october()), october, now)
         val text = ReportFormat.shareText("Октябрь 2026", table) { ReportFormat.rowTitle(it, it.typeId, it.locationId) }
-        assertTrue("pt · bb – проведено 3, со списанием 1, отменено 1, в зарплату 4" in text, text)
-        assertTrue("duty · bb – проведено 7${NBSP}ч, отменено 4${NBSP}ч" in text, text)
+        assertTrue("pt · bb – проведено${NBSP}3, со списанием${NBSP}1, отменено${NBSP}1, в зарплату 4" in text, text)
+        assertTrue("duty · bb – проведено${NBSP}7${NBSP}ч, отменено${NBSP}4${NBSP}ч" in text, text)
         assertTrue(text.endsWith("в счёт ступени ${table.ptCount}"), text)
     }
 
@@ -235,7 +235,7 @@ class ReportsTest {
         assertEquals(pay.dutyMinutes, row.salaryMinutes)
         assertEquals("7${NBSP}ч", ReportFormat.salaryValue(row))
         val text = ReportFormat.shareText("Октябрь 2026", table) { ReportFormat.rowTitle(it, it.typeId, it.locationId) }
-        assertTrue("duty · bb – проведено 6${NBSP}ч 45${NBSP}мин, отменено 4${NBSP}ч, в зарплату 7${NBSP}ч" in text, text)
+        assertTrue("duty · bb – проведено${NBSP}6${NBSP}ч 45${NBSP}мин, отменено${NBSP}4${NBSP}ч, в зарплату 7${NBSP}ч" in text, text)
         // Выключено — «в зарплату» совпадает с проведённым и в тексте не повторяется.
         val plain = MonthInput(october, trainings, types, rates, tiers)
         val plainRow = ReportRules.month(listOf(plain to plain.pay()), october, now).row(ReportKey("duty", "bb"))!!

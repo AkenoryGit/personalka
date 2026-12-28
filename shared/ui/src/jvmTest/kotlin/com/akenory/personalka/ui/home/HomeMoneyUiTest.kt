@@ -2,7 +2,9 @@ package com.akenory.personalka.ui.home
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -15,6 +17,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.akenory.personalka.data.db.SyncFields
 import com.akenory.personalka.data.db.entity.ParticipationEntity
@@ -45,6 +48,7 @@ import com.akenory.personalka.ui.shell.navTag
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.LocalDate
@@ -83,10 +87,12 @@ class HomeMoneyUiTest {
         }
     }
 
-    private fun ComposeUiTest.openHome(now: LocalDateTime = TestData.now, prefs: DevicePrefs = MemoryPrefs()) {
+    private fun ComposeUiTest.openHome(now: LocalDateTime = TestData.now, prefs: DevicePrefs = MemoryPrefs(), width: Int = 412, font: Float = 1f) {
         setContent {
-            Box(Modifier.size(412.dp, 960.dp)) {
-                App("0.1.0", settings, TestData.clientsOf(settings), TestData.groupsOf(settings), TestData.calendarOf(settings), prefs, clock = { ClubTime.toMillis(now) })
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, font)) {
+                Box(Modifier.size(width.dp, 960.dp)) {
+                    App("0.1.0", settings, TestData.clientsOf(settings), TestData.groupsOf(settings), TestData.calendarOf(settings), prefs, clock = { ClubTime.toMillis(now) })
+                }
             }
         }
         awaitNode(hasTestTag(MONEY_TAG))
@@ -133,6 +139,29 @@ class HomeMoneyUiTest {
         onNodeWithTag(MONEY_TAG).performScrollTo().performClick()
         awaitNode(hasTestTag(com.akenory.personalka.ui.salary.SALARY_TITLE_TAG))
     }
+
+    /** Шаг 5.59: на iPhone шрифт шире, и строка обрывалась — «Деньги · декаб…». Тесно — без месяца. */
+    @Test
+    fun narrowPhoneShowsShortTitle() = runComposeUiTest {
+        prepare()
+        openHome(width = 360)
+        awaitNode(hasText(HomeFormat.MONEY))
+        assertEquals(0, onAllNodes(hasText(HomeFormat.moneyTitle(TestData.now.date))).fetchSemanticsNodes().size)
+        assertTrue(chip().top < title().bottom, "плашка в той же строке")
+        assertTrue(chip().left >= title().right, "плашка не на заголовке")
+    }
+
+    /** Крупный шрифт на узком экране: плашка ступени — строкой ниже, заголовок цел. */
+    @Test
+    fun largeFontPutsTierBelow() = runComposeUiTest {
+        prepare()
+        openHome(width = 360, font = 1.5f)
+        awaitNode(hasText(HomeFormat.MONEY))
+        assertTrue(chip().top >= title().bottom, "плашка под заголовком")
+    }
+
+    private fun ComposeUiTest.title() = onAllNodes(hasText(HomeFormat.MONEY), useUnmergedTree = true)[0].fetchSemanticsNode().boundsInRoot
+    private fun ComposeUiTest.chip() = onNodeWithTag(MONEY_TIER_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
 
     @Test
     fun todayColumn() = runComposeUiTest {

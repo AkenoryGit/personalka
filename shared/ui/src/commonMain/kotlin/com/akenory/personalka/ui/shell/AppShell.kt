@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.akenory.personalka.ui.components.MessageHost
 import com.akenory.personalka.ui.components.MessageState
+import com.akenory.personalka.ui.components.fit
 import com.akenory.personalka.ui.icons.PIcons
 import com.akenory.personalka.ui.theme.AuroraBrush
 import com.akenory.personalka.ui.theme.OnAurora
@@ -189,8 +190,12 @@ private fun NewTrainingButton(onClick: () -> Unit, modifier: Modifier = Modifier
     }
 }
 
+/** Ещё заголовок, а не подпись; длиннее — многоточие. */
+private const val TITLE_SMALLEST = 0.8f
+
 /**
- * Верхняя панель экрана: заголовок 22 sp слева; у открытого поверх экрана — «Назад», у формы — «Закрыть» (✕).
+ * Верхняя панель экрана: заголовок 24 sp слева, длинный — чуть мельче («Резервная копия и выгрузки» на iPhone);
+ * у открытого поверх экрана — «Назад», у формы — «Закрыть» (✕).
  * Действия справа (индикатор синхронизации, «…») добавят экраны, которым они нужны.
  */
 @Composable
@@ -214,10 +219,12 @@ fun TopBar(title: String, modifier: Modifier = Modifier, onBack: (() -> Unit)? =
             }
             Spacer(Modifier.width(4.dp))
         }
+        val style = MaterialTheme.typography.headlineSmall
         Text(
             text = title,
             modifier = Modifier.weight(1f).semantics { heading() },
-            style = MaterialTheme.typography.headlineSmall,
+            style = style,
+            autoSize = style.fit(TITLE_SMALLEST),
             color = colors.text,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

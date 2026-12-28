@@ -126,7 +126,7 @@ class ClientReportTest {
         val alone = r.row(ReportKey("group", "bb", GroupCase.MINE_ALONE))!!
         assertEquals(ReportCounts(done = 1, cancelled = 1, inSalary = 1), alone.counts)
         assertEquals(1, alone.absent)
-        assertEquals("пришёл 1 · не пришёл 1", ClientReportFormat.rowNote(alone))
+        assertEquals("пришёл${NBSP}1 · не пришёл${NBSP}1", ClientReportFormat.rowNote(alone))
         val theirs = r.row(ReportKey("group", "bb"))!!
         assertTrue(theirs.theirsByColleague)
         assertEquals(ReportCounts(done = 1), theirs.counts)
@@ -186,7 +186,7 @@ class ClientReportTest {
             visitName = { ClientReportFormat.rowTitle(it, it.key.typeId, "ББ") },
         )
         assertTrue(text.startsWith("Отчёт: Орлова Ксения · октябрь 2026 (по 20.10)\n"), text)
-        assertTrue("pt · ББ ${RuText.DASH} проведено 1, со списанием 1, отменено 1, в зарплату 2" in text, text)
+        assertTrue("pt · ББ ${RuText.DASH} проведено${NBSP}1, со списанием${NBSP}1, отменено${NBSP}1, в зарплату 2" in text, text)
         assertTrue("В зарплату: 5 из 8" in text, text)
         assertTrue("(не сможет · предупредили за${NBSP}40${NBSP}мин)" in text, text)
     }

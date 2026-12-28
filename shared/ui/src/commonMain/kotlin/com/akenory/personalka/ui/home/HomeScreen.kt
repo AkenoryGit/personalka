@@ -62,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -71,9 +72,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.akenory.personalka.data.backup.BackupState
 import com.akenory.personalka.data.calendar.CalendarRepository
@@ -142,6 +145,7 @@ import com.akenory.personalka.ui.components.MessageState
 import com.akenory.personalka.ui.components.Note
 import com.akenory.personalka.ui.components.PrimaryButton
 import com.akenory.personalka.ui.components.SecondaryButton
+import com.akenory.personalka.ui.components.fit
 import com.akenory.personalka.ui.icons.PIcons
 import com.akenory.personalka.ui.shell.LocalWide
 import com.akenory.personalka.ui.shell.TopBar
@@ -983,20 +987,7 @@ private fun MoneyBlock(money: HomeMoney, today: LocalDate, onSalary: () -> Unit,
             // хорошо или плохо идёт месяц — говорят строка и точка внизу (мятная / янтарная), а не цвет карточки.
             val tone = auroraTone()
             AuroraCard(onSalary, Modifier.tourTarget(TourTarget.MONEY).testTag(MONEY_TAG)) {
-                Row(Modifier.heightIn(min = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Dimens.space1)) {
-                        Text(
-                            HomeFormat.moneyTitle(today),
-                            Modifier.weight(1f, fill = false),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = tone.muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        MoneyEye(hidden, tone.muted, onHide)
-                    }
-                    HomeFormat.tierChip(view.tiers)?.let { TierChip(it, tier) }
-                }
+                MoneyHead(today, HomeFormat.tierChip(view.tiers), tier, tone.muted, hidden, onHide)
                 Column(Modifier.testTag(MONEY_MONTH_TAG)) {
                     Row(verticalAlignment = Alignment.Bottom) {
                         val earned = MoneyFormat.rub(rollingAmount(view.pay.earned))
@@ -1117,6 +1108,37 @@ private fun MoneyBlock(money: HomeMoney, today: LocalDate, onSalary: () -> Unit,
 }
 
 /**
+ * Строка над суммой: «Деньги · декабрь» с глазом слева, плашка ступени справа. Тесно (на iPhone шрифт шире) — остаётся
+ * «Деньги», месяц есть в дате экрана; тесно и так, при крупном шрифте, — плашка встаёт строкой ниже (шаг 5.59).
+ */
+@Composable
+private fun MoneyHead(today: LocalDate, chip: String?, tier: Int, color: Color, hidden: Boolean, onHide: (Boolean) -> Unit) {
+    val style = MaterialTheme.typography.labelMedium
+    val measurer = rememberTextMeasurer()
+    SubcomposeLayout(Modifier.fillMaxWidth()) { constraints ->
+        val width = constraints.maxWidth
+        val gap = Dimens.space1.roundToPx()
+        val right = chip?.let { subcompose(MONEY_TIER_TAG) { TierChip(it, tier) }.single().measure(Constraints(maxWidth = width)) }
+        val room = width - EYE.roundToPx() - gap - (right?.let { it.width + gap } ?: 0)
+        fun fits(text: String) = measurer.measure(text, style, maxLines = 1, softWrap = false).size.width <= room
+        val title = HomeFormat.moneyTitle(today).takeIf(::fits) ?: HomeFormat.MONEY
+        val under = right != null && !fits(title)
+        val left = subcompose(MONEY_EYE_TAG) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Dimens.space1)) {
+                Text(title, Modifier.weight(1f, fill = false), style = style, color = color, maxLines = 1)
+                MoneyEye(hidden, color, onHide)
+            }
+        }.single().measure(Constraints(maxWidth = width))
+        val chipHeight = right?.height ?: 0
+        val height = if (under) left.height + gap + chipHeight else maxOf(left.height, chipHeight)
+        layout(width, height) {
+            left.placeRelative(0, if (under) 0 else (height - left.height) / 2)
+            right?.placeRelative(if (under) 0 else width - right.width, if (under) left.height + gap else (height - chipHeight) / 2)
+        }
+    }
+}
+
+/**
  * Глаз у заголовка «Денег» (шаг 5.52): открыт — суммы видны, перечёркнут — скрыты. В строке занимает 24 dp, нажимается
  * на 48; остальная карточка по-прежнему открывает «Зарплату».
  */
@@ -1124,7 +1146,7 @@ private fun MoneyBlock(money: HomeMoney, today: LocalDate, onSalary: () -> Unit,
 private fun MoneyEye(hidden: Boolean, tint: Color, onHide: (Boolean) -> Unit) {
     val haptics = LocalHapticFeedback.current
     val label = if (hidden) HomeFormat.SHOW_SUMS else HomeFormat.HIDE_SUMS
-    Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(EYE), contentAlignment = Alignment.Center) {
         Box(
             Modifier
                 .requiredSize(Dimens.touch)
@@ -1141,6 +1163,8 @@ private fun MoneyEye(hidden: Boolean, tint: Color, onHide: (Boolean) -> Unit) {
     }
 }
 
+private val EYE = 24.dp
+
 /** Плашка ступени (шаг 5.12д): вдавленная в карточку; со ступени 2 — с мятной молнией, на ступени 3 — с двумя. */
 @Composable
 private fun TierChip(text: String, tier: Int) {
@@ -1153,7 +1177,8 @@ private fun TierChip(text: String, tier: Int) {
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         repeat(tier - 1) { Icon(PIcons.Bolt, contentDescription = null, tint = AURORA_GOOD, modifier = Modifier.size(14.dp)) }
-        Text(text, style = MaterialTheme.typography.labelMedium.tabular(), color = Color.White, maxLines = 1)
+        val style = MaterialTheme.typography.labelMedium.tabular()
+        Text(text, style = style, autoSize = style.fit(), color = Color.White, maxLines = 1)
     }
 }
 

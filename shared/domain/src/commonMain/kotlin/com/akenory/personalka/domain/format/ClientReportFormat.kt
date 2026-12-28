@@ -38,10 +38,10 @@ object ClientReportFormat {
         if (!row.attendance) return ReportFormat.counts(row.counts).joinToString(DOT)
         val c = row.counts
         return listOfNotNull(
-            "пришёл ${c.done}".takeIf { c.done > 0 },
-            "не пришёл ${row.absent}".takeIf { row.absent > 0 },
-            "отменено ${c.cancelled - row.absent}".takeIf { c.cancelled - row.absent > 0 },
-            "со списанием ${c.charged}".takeIf { c.charged > 0 },
+            ReportFormat.counted("пришёл", c.done).takeIf { c.done > 0 },
+            ReportFormat.counted("не пришёл", row.absent).takeIf { row.absent > 0 },
+            ReportFormat.counted("отменено", c.cancelled - row.absent).takeIf { c.cancelled - row.absent > 0 },
+            ReportFormat.counted("со списанием", c.charged).takeIf { c.charged > 0 },
         ).joinToString(DOT)
     }
 

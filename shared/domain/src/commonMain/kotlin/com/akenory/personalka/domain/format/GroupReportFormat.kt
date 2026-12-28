@@ -50,9 +50,9 @@ object GroupReportFormat {
 
     /** «не пришёл 1 · отменено 1 · со списанием 1» — только ненулевые; «последний раз 24.10» — отдельно. */
     fun counts(k: GroupReportKid): String? = listOfNotNull(
-        k.noShow.takeIf { it > 0 }?.let { "не пришёл ${RuText.digits(it.toLong())}" },
-        k.cancelled.takeIf { it > 0 }?.let { "отменено ${RuText.digits(it.toLong())}" },
-        k.charged.takeIf { it > 0 }?.let { "со списанием ${RuText.digits(it.toLong())}" },
+        k.noShow.takeIf { it > 0 }?.let { ReportFormat.counted("не пришёл", RuText.digits(it.toLong())) },
+        k.cancelled.takeIf { it > 0 }?.let { ReportFormat.counted("отменено", RuText.digits(it.toLong())) },
+        k.charged.takeIf { it > 0 }?.let { ReportFormat.counted("со списанием", RuText.digits(it.toLong())) },
     ).joinToString(DOT).ifEmpty { null }
 
     fun last(date: LocalDate): String = "последний раз ${DateFormat.dayMonth(date)}"

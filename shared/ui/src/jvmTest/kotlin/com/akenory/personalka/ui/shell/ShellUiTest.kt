@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
@@ -14,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasTestTag
@@ -26,10 +28,13 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import com.akenory.personalka.domain.ClubTime
 import com.akenory.personalka.domain.format.DateFormat
+import com.akenory.personalka.domain.format.MoreFormat
 import com.akenory.personalka.domain.format.TrainingFormat
 import com.akenory.personalka.ui.App
 import com.akenory.personalka.ui.TestData
@@ -61,6 +66,23 @@ class ShellUiTest {
 
     /** Оболочка видна, когда база ответила, что тренер есть. */
     private fun ComposeUiTest.awaitShell() = awaitNode(hasTestTag(navTag(Section.HOME)))
+
+    /** Шаг 5.59: на iPhone шрифт шире — «Резервная копия и выгр…». Длинный заголовок становится мельче, короткий прежний. */
+    @Test
+    fun longTitleFitsNarrowScreen() = runComposeUiTest {
+        var width by mutableStateOf(320.dp)
+        setContent { PersonalkaTheme { Box(Modifier.width(width)) { TopBar(MoreFormat.BACKUP, onBack = {}) } } }
+        fun drawn(): TextLayoutResult {
+            val found = mutableListOf<TextLayoutResult>()
+            onNodeWithText(MoreFormat.BACKUP).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(found) }
+            return found.single()
+        }
+        val narrow = drawn()
+        assertFalse(narrow.isLineEllipsized(0), "заголовок целиком")
+        width = 600.dp
+        waitForIdle()
+        assertTrue(drawn().size.height > narrow.size.height, "на широком экране — обычный размер")
+    }
 
     @Test
     fun homeOpensFirstWithTodayInTitle() = runComposeUiTest {

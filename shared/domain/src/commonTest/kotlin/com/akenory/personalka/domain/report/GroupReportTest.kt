@@ -102,7 +102,7 @@ class GroupReportTest {
         assertEquals(3, k5.missedInRow)
         assertEquals(day(3), k5.last)
         assertEquals("1 из 4 · 25${RuText.NBSP}%", GroupReportFormat.share(k5))
-        assertEquals("не пришёл 3", GroupReportFormat.counts(k5))
+        assertEquals("не пришёл${RuText.NBSP}3", GroupReportFormat.counts(k5))
         assertEquals("пропустил 3 подряд", GroupReportFormat.missed(k5))
         assertNull(GroupReportFormat.missed(k4))
 

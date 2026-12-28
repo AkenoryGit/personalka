@@ -24,6 +24,7 @@ import com.akenory.personalka.data.db.entity.ParticipationEntity
 import com.akenory.personalka.data.db.entity.TrainingEntity
 import com.akenory.personalka.domain.format.ClientReportFormat
 import com.akenory.personalka.domain.format.ReportFormat
+import com.akenory.personalka.domain.format.RuText
 import com.akenory.personalka.domain.model.ClientStatus
 import com.akenory.personalka.domain.model.ParticipationStatus
 import com.akenory.personalka.domain.model.TrainingStatus
@@ -108,7 +109,7 @@ class ClientReportUiTest {
         awaitNode(hasTestTag(REPORTS_CLIENT_TOTAL_TAG))
         onNodeWithTag(REPORTS_CLIENT_NAME_TAG).assertTextContains("Орлова Ксения")
         onNodeWithTag(REPORTS_TITLE_TAG).assertTextContains(ReportFormat.month(october))
-        onNodeWithTag(reportClientRowTag("ПТ · ББ")).assertTextContains("проведено 1 · со списанием 1 · отменено 1", substring = true)
+        onNodeWithTag(reportClientRowTag("ПТ · ББ")).assertTextContains("проведено${RuText.NBSP}1 · со списанием${RuText.NBSP}1 · отменено${RuText.NBSP}1", substring = true)
         onNodeWithTag(REPORTS_CLIENT_TOTAL_TAG).assertTextContains("В зарплату: 2 из 3", substring = true)
         awaitNode(hasText(ReportFormat.ahead(1)))
         onNodeWithTag(reportVisitTag("t1")).assertTextContains("предупредили за", substring = true)

@@ -80,21 +80,24 @@ object ReportFormat {
     fun rowNote(row: ReportRow): String {
         val parts = if (row.perHour) {
             listOfNotNull(
-                SalaryFormat.hours(row.doneMinutes).takeIf { row.doneMinutes > 0 }?.let { "проведено $it" },
-                SalaryFormat.hours(row.cancelledMinutes).takeIf { row.cancelledMinutes > 0 }?.let { "отменено $it" },
+                SalaryFormat.hours(row.doneMinutes).takeIf { row.doneMinutes > 0 }?.let { counted("проведено", it) },
+                SalaryFormat.hours(row.cancelledMinutes).takeIf { row.cancelledMinutes > 0 }?.let { counted("отменено", it) },
             )
         } else {
             counts(row.counts)
         }
-        val closed = if (row.sptClosed > 0) listOf("закрыто ${row.sptClosed}") else emptyList()
+        val closed = if (row.sptClosed > 0) listOf(counted("закрыто", row.sptClosed)) else emptyList()
         return (parts + closed).joinToString(DOT)
     }
 
+    /** «отменено 1»: число не отрывается от слова при переносе строки. */
+    internal fun counted(word: String, n: Any): String = "$word${RuText.NBSP}$n"
+
     /** Части «проведено N», «со списанием N», «отменено N» — только ненулевые. */
     fun counts(c: ReportCounts): List<String> = listOfNotNull(
-        "проведено ${c.done}".takeIf { c.done > 0 },
-        "со списанием ${c.charged}".takeIf { c.charged > 0 },
-        "отменено ${c.cancelled}".takeIf { c.cancelled > 0 },
+        counted("проведено", c.done).takeIf { c.done > 0 },
+        counted("со списанием", c.charged).takeIf { c.charged > 0 },
+        counted("отменено", c.cancelled).takeIf { c.cancelled > 0 },
     )
 
     /** «проведено 61 · со списанием 2 · отменено 5»; ничего — «нет». */
@@ -103,8 +106,8 @@ object ReportFormat {
     /** У групп: «детей 38 · в среднем 9,5»; детей нет — `null`. */
     fun children(row: ReportRow): String? {
         if (!row.perClient || row.children == 0) return null
-        val avg = row.averageTenths?.let { "в среднем ${it / 10},${it % 10}" }
-        return listOfNotNull("детей ${row.children}", avg).joinToString(DOT)
+        val avg = row.averageTenths?.let { counted("в среднем", "${it / 10},${it % 10}") }
+        return listOfNotNull(counted("детей", row.children), avg).joinToString(DOT)
     }
 
     /** Число справа: в зарплату — тренировок, у дежурств — часов. */

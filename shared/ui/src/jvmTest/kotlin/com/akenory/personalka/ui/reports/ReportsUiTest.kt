@@ -24,6 +24,7 @@ import com.akenory.personalka.data.db.SyncFields
 import com.akenory.personalka.data.db.entity.ParticipationEntity
 import com.akenory.personalka.data.db.entity.TrainingEntity
 import com.akenory.personalka.domain.format.ReportFormat
+import com.akenory.personalka.domain.format.RuText
 import com.akenory.personalka.domain.model.ParticipationStatus
 import com.akenory.personalka.domain.model.TrainingStatus
 import com.akenory.personalka.domain.report.ReportKey
@@ -89,7 +90,7 @@ class ReportsUiTest {
         start()
         awaitNode(hasTestTag(reportRowTag(key)))
         onNodeWithTag(REPORTS_TITLE_TAG).assertTextContains(ReportFormat.month(october))
-        onNodeWithTag(reportRowTag(key)).assertTextContains("проведено 2 · со списанием 1 · отменено 1", substring = true)
+        onNodeWithTag(reportRowTag(key)).assertTextContains("проведено${RuText.NBSP}2 · со списанием${RuText.NBSP}1 · отменено${RuText.NBSP}1", substring = true)
         onNodeWithTag(reportRowTag(key)).assertTextContains("3")
         onNodeWithTag(REPORTS_TOTAL_TAG).assertTextContains(ReportFormat.TOTAL, substring = true)
         awaitNode(hasText(ReportFormat.ahead(1)))
@@ -114,7 +115,7 @@ class ReportsUiTest {
         awaitNode(hasTestTag(reportMonthTag(october)))
         onNodeWithTag(reportMonthTag(october)).assertTextContains("3")
         onNodeWithTag(reportWhatTag(key)).performClick()
-        onNodeWithTag(REPORTS_TOTAL_TAG).assertTextContains("проведено 2 · со списанием 1 · отменено 1", substring = true)
+        onNodeWithTag(REPORTS_TOTAL_TAG).assertTextContains("проведено${RuText.NBSP}2 · со списанием${RuText.NBSP}1 · отменено${RuText.NBSP}1", substring = true)
         // Месяц года — открывает его отчёт.
         onNodeWithTag(reportMonthTag(october)).press()
         awaitNode(hasTestTag(reportRowTag(key)))
