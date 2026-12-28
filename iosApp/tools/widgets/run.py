@@ -40,7 +40,7 @@ def main():
     subprocess.run([swiftc, '-swift-version', '5', *pure, pathlib.Path(__file__).with_name('main.swift'), '-o', out / 'widgets'], check=True)
     for old in out.glob('*.svg'):
         old.unlink()
-    subprocess.run([out / 'widgets', ROOT / 'shared' / 'ui' / 'build' / 'widget-frames', table, WIDGETS / 'Assets.xcassets', out], check=True)
+    subprocess.run([out / 'widgets', ROOT / 'shared' / 'ui' / 'build' / 'widget-frames', table, WIDGETS / 'Pictures', out], check=True)
     style = (f'@font-face{{font-family:Inter;src:url(file://{font});font-weight:100 900}}'
              'body{margin:12px;background:#8a8f98;font:12px Inter;color:#fff;width:1480px}figure{display:inline-block;margin:6px}'
              'svg{display:block;border-radius:22px;font-family:Inter}.clock{font-variant-numeric:tabular-nums}.bare svg,.mono svg{background:#111}figcaption{padding:3px 6px}')

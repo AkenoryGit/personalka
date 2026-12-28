@@ -1,7 +1,6 @@
 # Картинки для приложений из рисунков макета: Тюля по настроениям, пловец, сундук. Фон прозрачный.
-# Запуск: python3 art.py <папка Android res/drawable-nodpi> <папка iPhone Assets.xcassets> [путь к Chrome]
+# Запуск: python3 art.py <папка Android res/drawable-nodpi> <папка iPhone Pictures> [путь к Chrome]
 # Android — WebP 720 px, iPhone — PNG 480 px (виджет iPhone ограничен по памяти). Менять рисунок — в tyulya.py и scenes.py.
-import json
 import pathlib
 import subprocess
 import sys
@@ -63,18 +62,16 @@ def draw(chrome, body, box, long_side, out):
 def main():
     android, iphone = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
     chrome = sys.argv[3] if len(sys.argv) > 3 else 'google-chrome'
-    android.mkdir(parents=True, exist_ok=True)
+    for folder in (android, iphone):
+        folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         for name, (body, box) in ART.items():
             im = draw(chrome, body, box, 720, f'{tmp}/{name}.png')
             im.save(android / f'widget_{name}.webp', quality=88, alpha_quality=95, method=6)
             small = im.resize((im.width * 2 // 3, im.height * 2 // 3), Image.LANCZOS)
             title = 'Widget' + ''.join(p.capitalize() for p in name.split('_'))
-            folder = iphone / f'{title}.imageset'
-            folder.mkdir(parents=True, exist_ok=True)
-            small.save(folder / f'{title}.png', optimize=True)
-            (folder / 'Contents.json').write_text(json.dumps({'images': [{'filename': f'{title}.png', 'idiom': 'universal'}], 'info': {'author': 'xcode', 'version': 1}}, indent=2) + '\n')
-            print(name, im.size, (android / f'widget_{name}.webp').stat().st_size, (folder / f'{title}.png').stat().st_size)
+            small.save(iphone / f'{title}.png', optimize=True)
+            print(name, im.size, (android / f'widget_{name}.webp').stat().st_size, (iphone / f'{title}.png').stat().st_size)
 
 
 if __name__ == '__main__':

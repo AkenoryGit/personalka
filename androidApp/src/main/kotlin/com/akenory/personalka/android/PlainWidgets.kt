@@ -325,15 +325,12 @@ object PlainWidgets {
         val top = 172f
         val bottom = 242f
         val color = if (view.name == null) paper.muted else tone(view.color)
+        val row = Path().apply { addRoundRect(16f, top, w - 16, bottom, 18f, 18f, Path.Direction.CW) }
+        val edge = view.progress?.takeIf { it > 0 }?.let { 16 + (w - 32) * it / 1000f }
         canvas.save()
-        canvas.clipPath(Path().apply { addRoundRect(16f, top, w - 16, bottom, 18f, 18f, Path.Direction.CW) })
+        canvas.clipPath(row)
         rect(16f, top, w - 16, bottom, if (dark) white(.1f) else color.clear(.16f))
-        val progress = view.progress
-        if (progress != null && progress > 0) {
-            val edge = 16 + (w - 32) * progress / 1000f
-            rect(16f, top, edge, bottom, color.clear(if (dark) .42f else .24f))
-            rect(edge - 3, top, edge, bottom, color)
-        }
+        if (edge != null) rect(16f, top, edge, bottom, color.clear(if (dark) .42f else .24f))
         canvas.restore()
         val clock = view.clock
         if (view.name == null) {
@@ -344,8 +341,15 @@ object PlainWidgets {
         val until = clock.until
         val big = if (until != null) countdown(until, w - 32, 206f, 25f, paper.text, Side.END, 110f) else text(clock.big, w - 32, 206f, 25f, Ink.HEAVY, paper.text, Side.END, max = 110f)
         val note = text(clock.note, w - 32, 226f, 13f, Ink.SEMI, paper.note, Side.END, max = 130f)
-        text(view.name, 32f, 204f, 22f, Ink.HEAVY, paper.text, max = w - 64 - big - 10)
-        text(clock.sub, 32f, 226f, 14f, Ink.SEMI, paper.text, max = w - 64 - note - 8)
+        val title = text(view.name, 32f, 204f, 22f, Ink.HEAVY, paper.text, max = w - 64 - big - 10)
+        val sub = text(clock.sub, 32f, 226f, 14f, Ink.SEMI, paper.text, max = w - 64 - note - 8)
+        // Яркая черта — только между словами: по буквам и цифрам она бы их перечеркнула.
+        if (edge != null && (edge < 28 || edge - 3 > w - 28 || edge - 3 > 36 + maxOf(title, sub) && edge < w - 36 - maxOf(big, note))) {
+            canvas.save()
+            canvas.clipPath(row)
+            rect(edge - 3, top, edge, bottom, color)
+            canvas.restore()
+        }
         view.id?.let { tap(16f, top, w - 16, bottom, AppLink.Card(it), "${clock.note} ${view.name.orEmpty()}") }
     }
 

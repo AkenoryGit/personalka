@@ -1,7 +1,7 @@
 import Foundation
 
 // Виджеты iPhone картинками без Mac (шаг 5.58): кадры из `WidgetFramesTest` → доска виджета → SVG. Запускает `run.py`.
-// Аргументы: <папка кадров> <ширины букв .json> <папка Assets.xcassets> <куда>
+// Аргументы: <папка кадров> <ширины букв .json> <папка Pictures> <куда>
 
 let args = CommandLine.arguments
 /// Ширины букв шрифта в долях размера: насыщенность → буква → ширина.
@@ -104,7 +104,7 @@ for file in files + ["nodata", "sample"] {
                 case let .figures(list): list.forEach(page.figure)
                 case let .picture(p):
                     let clip = p.clip.map { outline in " clip-path=\"\(page.id { "<clipPath id=\"\($0)\"><path d=\"\(page.path(outline))\"/></clipPath>" })\"" } ?? ""
-                    page.body += "<g\(clip)><image href=\"file://\(args[3])/\(p.name).imageset/\(p.name).png\" x=\"\(number(p.x))\" y=\"\(number(p.y))\" width=\"\(number(p.w))\" height=\"\(number(p.h))\"\(mono ? " filter=\"url(#gray)\"" : "")/></g>"
+                    page.body += "<g\(clip)><image href=\"file://\(args[3])/\(p.name).png\" x=\"\(number(p.x))\" y=\"\(number(p.y))\" width=\"\(number(p.w))\" height=\"\(number(p.h))\"\(mono ? " filter=\"url(#gray)\"" : "")/></g>"
                 }
             }
             board.texts.forEach { page.text($0, board.now) }

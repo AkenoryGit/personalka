@@ -19,6 +19,7 @@
 		A1C05A3E58D04F7B9E2C6D20 /* WidgetViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C05A3E58D04F7B9E2C6D21 /* WidgetViews.swift */; };
 		9639DB731205426C42DE48A3 /* PersonalkaWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 12F85AC18DF552AA9689C7EC /* PersonalkaWidgets.swift */; };
 		9EC88D8D3D25AB34E219A069 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 314C08B3D88A3FF58A14857D /* Assets.xcassets */; };
+		A1C05A3E58D04F7B9E2C6D32 /* Pictures in Resources */ = {isa = PBXBuildFile; fileRef = A1C05A3E58D04F7B9E2C6D31 /* Pictures */; };
 		B6258FF7BAF88D90A00E48C3 /* PersonalkaWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = E460D1177C7AC391760AF8CA /* PersonalkaWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -62,6 +63,7 @@
 		A1C05A3E58D04F7B9E2C6D21 /* WidgetViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetViews.swift; sourceTree = "<group>"; };
 		12F85AC18DF552AA9689C7EC /* PersonalkaWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersonalkaWidgets.swift; sourceTree = "<group>"; };
 		314C08B3D88A3FF58A14857D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A1C05A3E58D04F7B9E2C6D31 /* Pictures */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Pictures; sourceTree = "<group>"; };
 		4501992096D1E97158A1CEDA /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		846FBF653F85C1C5625AB5E2 /* PersonalkaWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PersonalkaWidgets.entitlements; sourceTree = "<group>"; };
 		289CE0ADB434321E22897241 /* iosApp.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = iosApp.entitlements; sourceTree = "<group>"; };
@@ -137,6 +139,7 @@
 				A1C05A3E58D04F7B9E2C6D21 /* WidgetViews.swift */,
 				12F85AC18DF552AA9689C7EC /* PersonalkaWidgets.swift */,
 				314C08B3D88A3FF58A14857D /* Assets.xcassets */,
+				A1C05A3E58D04F7B9E2C6D31 /* Pictures */,
 				4501992096D1E97158A1CEDA /* Info.plist */,
 				846FBF653F85C1C5625AB5E2 /* PersonalkaWidgets.entitlements */,
 			);
@@ -229,6 +232,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				9EC88D8D3D25AB34E219A069 /* Assets.xcassets in Resources */,
+				A1C05A3E58D04F7B9E2C6D32 /* Pictures in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

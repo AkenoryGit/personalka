@@ -96,11 +96,11 @@ def build(work: Path) -> Path:
     pure = [f for f in sources if not f.endswith("/PersonalkaWidgets.swift")]
     compiled("Подставка не собралась", swiftc, "-O", "-parse-as-library", *target, "-module-name", "Personalka", *pure, str(HOST), *linker, "-o", str(app / "Personalka"))
     # Те же рисунки, что у виджетов.
-    shutil.copy(extension / "Assets.car", app / "Assets.car")
+    shutil.copytree(extension / "Pictures", app / "Pictures")
     shutil.copytree(extension, app / "PlugIns/PersonalkaWidgets.appex")
     run("codesign", "--force", "--sign", "-", "--entitlements", str(signed), "--generate-entitlement-der", str(app))
     size = sum(f.stat().st_size for f in extension.rglob("*") if f.is_file())
-    log(f"Виджеты весят {size // 1024} КБ, рисунки — {(extension / 'Assets.car').stat().st_size // 1024} КБ")
+    log(f"Виджеты весят {size // 1024} КБ, рисунки — {sum(f.stat().st_size for f in (extension / 'Pictures').iterdir()) // 1024} КБ")
     return app
 
 
@@ -125,12 +125,15 @@ def shifted(text: str, now: int) -> str:
 
 
 class Memory(threading.Thread):
-    """Сколько памяти занимает расширение, пока готовит кадры: на iPhone ему дают около 30 МБ."""
+    """Сколько памяти занимает расширение, пока готовит кадры. На iPhone ему дают 30 МБ на все виджеты вместе; займёт
+    больше — iPhone его закроет, и виджеты замрут без единой ошибки. На симуляторе предела нет, поэтому считаем сами."""
+
+    # С запасом: на симуляторе расширение тяжелее, чем на телефоне.
+    ENOUGH = 28
 
     def __init__(self):
         super().__init__(daemon=True)
         self.most = 0.0
-        self.said: list[str] = []
         self.stopped = False
 
     def run(self) -> None:
@@ -266,8 +269,9 @@ class Check:
             self.r.note(f"Экран {number}", ", ".join(kinds))
 
     def again(self) -> None:
-        """Приложение поменяло данные — виджеты на экране меняются сами."""
-        for state in ("win", "soon", "first", "empty"):
+        """Приложение поменяло данные — виджеты на экране меняются сами, а памяти занимают столько же."""
+        most = 0.0
+        for state in ("win", "soon", "first", "empty", "day", "win"):
             memory = Memory()
             memory.start()
             since = time.time()
@@ -275,10 +279,12 @@ class Check:
             late = self.wait(since, KINDS, 180)
             took = time.time() - since
             memory.stopped = True
+            most = max(most, memory.most)
             for number in range(1, len(PAGES) + 1):
                 self.page(number)
                 self.phone.shot(f"dannye-{state}-{number}")
             self.r.check(f"Новые данные дошли до виджетов, «{state}»", not late, "нет: " + ", ".join(late) if late else f"через {took:.0f} с, память расширения до {memory.most:.1f} МБ")
+        self.r.check("Памяти хватает", 0 < most < Memory.ENOUGH, f"до {most:.1f} МБ, iPhone закрывает расширение на 30")
 
     def minutes(self) -> None:
         """Отсчёт переходит через десять минут: цифр становится меньше, а место их прежнее."""

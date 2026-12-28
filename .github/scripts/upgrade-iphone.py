@@ -138,7 +138,15 @@ class Iphone:
         self.sim("uninstall", self.udid, APP, timeout=120)
 
     def launch(self) -> None:
-        self.sim("launch", "--terminate-running-process", self.udid, APP, timeout=180)
+        """Сразу после загрузки медленная машина бывает занята и не отвечает минутами — тогда пробуем ещё."""
+        for left in (2, 1, 0):
+            try:
+                self.sim("launch", "--terminate-running-process", self.udid, APP, timeout=300)
+                return
+            except subprocess.TimeoutExpired:
+                log(f"приложение не открылось за пять минут, осталось попыток: {left}")
+                if not left:
+                    raise
 
     def stop(self) -> None:
         self.sim("terminate", self.udid, APP, check=False)

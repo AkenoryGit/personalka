@@ -170,12 +170,11 @@ struct Frames: Decodable {
     var till: Date?
 
     static func read(_ text: String) -> Frames? {
-        struct Version: Decodable { let v: Int? }
         let data = Data(text.utf8)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
-        if (try? decoder.decode(Version.self, from: data))?.v == 1 { return (try? decoder.decode(OldFrames.self, from: data))?.frames }
-        return try? decoder.decode(Frames.self, from: data)
+        // У записи прежней версии нет дней и цветов — новой она не прочитается.
+        return (try? decoder.decode(Frames.self, from: data)) ?? (try? decoder.decode(OldFrames.self, from: data))?.frames
     }
 
     /// Кадры для виджета, начиная с минуты `now`: `same` — в этом виджете оба выглядят одинаково, второй не нужен.

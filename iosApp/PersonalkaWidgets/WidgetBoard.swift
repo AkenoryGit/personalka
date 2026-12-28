@@ -270,7 +270,7 @@ struct Figure {
     var clip: Outline?
 }
 
-/// Рисунок из `Assets.xcassets` на своём месте; `clip` — видна только эта часть.
+/// Рисунок из папки `Pictures` на своём месте; `clip` — видна только эта часть.
 struct Picture {
     let name: String
     let x: Double, y: Double, w: Double, h: Double
@@ -310,6 +310,9 @@ struct BoardTap {
 /// занимает рисунок. Доска только записывает, что и где: рисует `WidgetViews.swift`, поэтому её можно проверить без Mac
 /// (`iosApp/tools/widgets`).
 final class WidgetBoard {
+    /// Что записать: рисунок и надписи телефон иногда просит отдельно, рисунок — самая тяжёлая часть.
+    enum Part { case scene, words, whole }
+
     let w: Double
     let h: Double
     let dark: Bool
@@ -318,6 +321,7 @@ final class WidgetBoard {
     /// Одноцветный или прозрачный: от цвета остаётся только прозрачность, поэтому сквозь фигуры всё видно.
     let mono: Bool
     let now: Date
+    private let part: Part
     private let measure: (String, Double, Ink) -> Double
 
     private(set) var layers: [Layer] = []
@@ -326,19 +330,21 @@ final class WidgetBoard {
     private var turn = Turn()
     private var clip: Outline?
 
-    init(w: Double, h: Double, dark: Bool, bare: Bool, mono: Bool, now: Date, measure: @escaping (String, Double, Ink) -> Double) {
+    init(w: Double, h: Double, dark: Bool, bare: Bool, mono: Bool, now: Date, part: Part = .whole, measure: @escaping (String, Double, Ink) -> Double) {
         self.w = w
         self.h = h
         self.dark = dark || bare || mono
         self.bare = bare || mono
         self.mono = mono
         self.now = now
+        self.part = part
         self.measure = measure
     }
 
     // MARK: Фигуры
 
     private func add(_ outline: Outline, _ fill: Fill, _ pen: Figure.Pen? = nil) {
+        guard part != .words else { return }
         let k = turn.scale
         let paint: Paint
         switch fill.paint {
@@ -367,13 +373,13 @@ final class WidgetBoard {
 
     func shape(_ outline: Outline, _ fill: Fill) { add(outline, fill) }
 
-    func shape(_ svg: String, _ fill: Fill) { add(Outline(svg: svg), fill) }
+    func shape(_ svg: String, _ fill: Fill) { if part != .words { add(Outline(svg: svg), fill) } }
 
     func stroke(_ outline: Outline, _ width: Double, _ fill: Fill, dash: [Double] = [], round: Bool = true, part: Double = 1) {
         add(outline, fill, Figure.Pen(width: width, round: round, dash: dash, part: part))
     }
 
-    func stroke(_ svg: String, _ width: Double, _ fill: Fill) { stroke(Outline(svg: svg), width, fill) }
+    func stroke(_ svg: String, _ width: Double, _ fill: Fill) { if part != .words { stroke(Outline(svg: svg), width, fill) } }
 
     func line(_ x0: Double, _ y0: Double, _ x1: Double, _ y1: Double, _ width: Double, _ fill: Fill, dash: [Double] = [], round: Bool = true) {
         stroke(Outline { $0.move(x0, y0); $0.line(x1, y1) }, width, fill, dash: dash, round: round)
@@ -425,6 +431,7 @@ final class WidgetBoard {
     func seal(_ name: String, _ x: Double, _ y: Double, _ k: Double) { art(name, x - 20 * k, y - 20 * k, 240 * k, 240 * k) }
 
     func art(_ name: String, _ x: Double, _ y: Double, _ width: Double, _ height: Double) {
+        guard part != .words else { return }
         let at = turn(Spot(x, y)), k = turn.scale
         layers.append(.picture(Picture(name: name, x: at.x, y: at.y, w: width * k, h: height * k, clip: clip)))
     }
@@ -477,13 +484,14 @@ final class WidgetBoard {
         return wide
     }
 
-    /// Размер, с которым надпись умещается в `most`. Чем мельче буквы, тем шире между ними просвет — за один шаг не угадать.
+    /// Размер, с которым надпись умещается в `most`. Чем мельче буквы, тем шире между ними просвет — за один шаг не
+    /// угадать. Шаг — четверть точки: на каждый новый размер телефон заводит в памяти свой шрифт.
     private func fitting(_ s: String, _ size: Double, _ ink: Ink, _ most: Double, least: Double = 0) -> Double {
         var fit = size
         for _ in 0..<8 {
             let full = width(s, fit, ink)
             guard full > most, fit > least else { break }
-            fit = max(least, fit * most / full)
+            fit = max(least, (fit * most / full * 4).rounded(.down) / 4)
         }
         return fit
     }
@@ -585,6 +593,15 @@ enum Kind: String, CaseIterable {
         }
     }
 
+    /// Между кадрами сменилось главное: сама тренировка, день или число цифр у отсчёта. Остальное — ход полоски, пловца и
+    /// солнца.
+    func news(_ a: Shot, _ b: Shot) -> Bool {
+        let x = a.frame, y = b.frame
+        return x.d != y.d || x.id != y.id || x.phase != y.phase || x.mascot.mood != y.mascot.mood || digits(a) != digits(b)
+    }
+
+    private func digits(_ shot: Shot) -> String? { until(shot).map { WidgetBoard.digits($0, from: shot.frame.t) } }
+
     /// Докуда в этом виджете идёт отсчёт; `nil` — его нет.
     func until(_ shot: Shot) -> Date? {
         switch self {
@@ -608,28 +625,32 @@ enum Kind: String, CaseIterable {
 
 /// Что покажет один виджет: кадры по минутам (без кадра — «Откройте Персоналку») и когда спросить следующие.
 struct Plan {
-    /// Больше за один раз не готовим: память расширения мала, а каждый кадр — отдельный рисунок.
-    static let most = 48
+    /// Больше за один раз не готовим: у всех виджетов вместе — 30 МБ памяти, а кадр — отдельный рисунок, днём и ночью.
+    static let most = 24
 
     let shots: [(date: Date, shot: Shot?)]
     let reload: Date
 
-    init(_ frames: Frames?, _ kind: Kind, from now: Date) {
+    init(_ frames: Frames?, _ kind: Kind, from now: Date, most: Int = Plan.most) {
         let list = Plan.counted(frames?.shots(from: now, same: kind.same) ?? [], kind)
         guard let last = list.last else {
             shots = [(now, nil)]
             reload = now.addingTimeInterval(3600)
             return
         }
-        guard list.count <= Plan.most else {
-            // Остальные — чуть раньше, чем кончатся эти: телефон спрашивает не минута в минуту.
-            shots = list.prefix(Plan.most).map { ($0.frame.t, $0) }
-            reload = list[Plan.most * 2 / 3].frame.t
+        let end = frames?.till ?? last.frame.t.addingTimeInterval(86_400)
+        guard list.count > most else {
+            shots = list.map { ($0.frame.t, $0) } + [(end, nil)]
+            reload = end.addingTimeInterval(3600)
             return
         }
-        let end = frames?.till ?? last.frame.t.addingTimeInterval(86_400)
-        shots = list.map { ($0.frame.t, $0) } + [(end, nil)]
-        reload = end.addingTimeInterval(3600)
+        // Ближние кадры — все, на час с лишним. Дальние — только с новой тренировкой: телефон приходит за следующими не
+        // минута в минуту, а иногда и через несколько часов.
+        let near = most * 2 / 3
+        var kept = Array(list.prefix(near))
+        for shot in list.dropFirst(near) where kept.count < most && kind.news(kept[kept.count - 1], shot) { kept.append(shot) }
+        shots = kept.map { ($0.frame.t, $0) } + (kept.count < most ? [(end, nil)] : [])
+        reload = list[near * 3 / 4].frame.t
     }
 
     /// «10:00» → «9:59», «1:00:00» → «59:59»: цифр меньше, а место под них кадр меряет один раз — с этой секунды нужен

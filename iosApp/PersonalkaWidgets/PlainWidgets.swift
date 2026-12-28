@@ -299,13 +299,10 @@ extension WidgetBoard {
         let top = 172.0, bottom = 242.0
         let f = shot.frame, clock = f.clock
         let tint = f.name == nil ? paper.muted : shot.tint(f.color, dark)
+        let edge = f.progress.flatMap { $0 > 0 ? 16 + (w - 32) * Double($0) / 1000 : nil }
         inside(.rounded(16, top, w - 16, bottom, 18)) {
             rect(16, top, w - 16, bottom, dark ? white(0.1) : tint.clear(0.16))
-            if let progress = f.progress, progress > 0 {
-                let edge = 16 + (w - 32) * Double(progress) / 1000
-                rect(16, top, edge, bottom, tint.clear(dark ? 0.42 : 0.24))
-                rect(edge - 3, top, edge, bottom, tint)
-            }
+            if let edge { rect(16, top, edge, bottom, tint.clear(dark ? 0.42 : 0.24)) }
         }
         guard let name = f.name else {
             text(clock.note, 32, 204, 22, .heavy, paper.text, most: w - 64)
@@ -314,8 +311,12 @@ extension WidgetBoard {
         }
         let big = clock.until.map { countdown($0, w - 32, 206, 25, paper.text, .end, most: 110) } ?? text(clock.big, w - 32, 206, 25, .heavy, paper.text, .end, most: 110)
         let note = text(clock.note, w - 32, 226, 13, .semi, paper.note, .end, most: 130)
-        text(name, 32, 204, 22, .heavy, paper.text, most: w - 64 - big - 10, secret: true)
-        text(clock.sub, 32, 226, 14, .semi, paper.text, most: w - 64 - note - 8)
+        let title = text(name, 32, 204, 22, .heavy, paper.text, most: w - 64 - big - 10, secret: true)
+        let sub = text(clock.sub, 32, 226, 14, .semi, paper.text, most: w - 64 - note - 8)
+        // Яркая черта — только между словами: по буквам и цифрам она бы их перечеркнула.
+        if let edge, edge < 28 || edge - 3 > w - 28 || (edge - 3 > 36 + max(title, sub) && edge < w - 36 - max(big, note)) {
+            inside(.rounded(16, top, w - 16, bottom, 18)) { rect(edge - 3, top, edge, bottom, tint) }
+        }
         if let id = f.id { tap(16, top, w - 16, bottom, id, "\(clock.note) \(name)") }
     }
 

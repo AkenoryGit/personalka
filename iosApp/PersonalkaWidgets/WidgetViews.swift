@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 import UIKit
 import WidgetKit
@@ -18,18 +19,61 @@ struct Provider: TimelineProvider {
 
     func getSnapshot(in context: Context, completion: @escaping (WidgetEntry) -> Void) {
         let now = Date()
-        completion(context.isPreview ? sample(now) : WidgetEntry(date: now, shot: Self.saved()?.shots(from: now, same: kind.same).first))
+        completion(context.isPreview ? sample(now) : WidgetEntry(date: now, shot: Saved.frames?.shots(from: now, same: kind.same).first))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<WidgetEntry>) -> Void) {
-        let plan = Plan(Self.saved(), kind, from: Date())
+        let plan = Plan(Saved.frames, kind, from: Date(), most: Self.most)
         completion(Timeline(entries: plan.shots.map { WidgetEntry(date: $0.date, shot: $0.shot) }, policy: .after(plan.reload)))
     }
 
     private func sample(_ now: Date) -> WidgetEntry { WidgetEntry(date: now, shot: Sample.shot(now)) }
 
-    private static func saved() -> Frames? {
-        UserDefaults(suiteName: Shared.group)?.string(forKey: Shared.key).flatMap(Frames.read)
+    /// Памяти осталось мало — кадров меньше, зато виджет обновится: за лишнее iPhone закрывает расширение, и виджеты
+    /// замирают. Ноль — предела нет: так отвечает симулятор.
+    private static var most: Int {
+        let left = os_proc_available_memory() >> 20
+        return left == 0 || left >= 12 ? Plan.most : left >= 7 ? Plan.most / 2 : Plan.most / 4
+    }
+}
+
+/// Запись приложения. Виджеты просыпаются все сразу, а запись одна: читаем её один раз на всех.
+private enum Saved {
+    private static let lock = NSLock()
+    private static var last: (text: String, frames: Frames?)?
+
+    static var frames: Frames? {
+        guard let text = UserDefaults(suiteName: Shared.group)?.string(forKey: Shared.key) else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        if let last, last.text == text { return last.frames }
+        let frames = autoreleasepool { Frames.read(text) }
+        last = (text, frames)
+        return frames
+    }
+}
+
+/// Ширины надписей. Одни и те же слова стоят в десятках кадров, а размер под место подбирается в несколько шагов: каждую
+/// меряем один раз.
+private enum Letters {
+    private struct Word: Hashable {
+        let text: String
+        let size: Double
+        let ink: Ink
+    }
+
+    private static let lock = NSLock()
+    private static var known: [Word: Double] = [:]
+
+    static func width(_ text: String, _ size: Double, _ ink: Ink) -> Double {
+        let word = Word(text: text, size: size, ink: ink)
+        lock.lock()
+        defer { lock.unlock() }
+        if let width = known[word] { return width }
+        let width = autoreleasepool { NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: size, weight: ink.weight)]).size().width }
+        if known.count >= 2000 { known = [:] }
+        known[word] = width
+        return width
     }
 }
 
@@ -67,11 +111,9 @@ private struct SceneView: View {
 
 /// Доска виджета под то место, которое дал телефон: макет растёт целиком, лишнее по высоте или ширине достаётся рисунку.
 struct BoardView: View {
-    enum Part { case scene, words, whole }
-
     let kind: Kind
     let entry: WidgetEntry
-    let part: Part
+    let part: WidgetBoard.Part
     let dark: Bool
     var bare = false
     var mono = false
@@ -85,8 +127,8 @@ struct BoardView: View {
     func board(_ size: CGSize) -> WidgetBoard {
         let scale = scale(size)
         // Буквы меряем в настоящем размере: у мелких просвет между ними шире.
-        let board = WidgetBoard(w: size.width / scale, h: size.height / scale, dark: dark, bare: bare, mono: mono, now: entry.date) { text, size, ink in
-            NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: size * scale, weight: ink.weight)]).size().width / scale
+        let board = WidgetBoard(w: size.width / scale, h: size.height / scale, dark: dark, bare: bare, mono: mono, now: entry.date, part: part) { text, size, ink in
+            Letters.width(text, size * scale, ink) / scale
         }
         if board.w > 1, board.h > 1 { board.draw(kind, entry.shot) }
         return board
@@ -94,14 +136,20 @@ struct BoardView: View {
 
     private func content(_ board: WidgetBoard, _ scale: Double) -> some View {
         ZStack {
-            if part != .words {
-                ForEach(Array(board.layers.enumerated()), id: \.offset) { LayerView(layer: $0.element, scale: scale, mono: mono) }
-            }
+            ForEach(Array(board.layers.enumerated()), id: \.offset) { LayerView(layer: $0.element, scale: scale, mono: mono) }
             if part != .scene {
                 ForEach(Array(board.texts.enumerated()), id: \.offset) { WordView(text: $0.element, now: entry.date, scale: scale, mono: mono) }
                 ForEach(Array(board.taps.enumerated()), id: \.offset) { TapView(tap: $0.element, scale: scale) }
             }
         }
+    }
+}
+
+/// Рисунки лежат файлами, а не в каталоге Xcode: каталог держит каждый показанный рисунок распакованным, по мегабайту на
+/// штуку, пока живёт расширение, — на десяти виджетах это треть всей памяти, которую даёт iPhone.
+private enum Pictures {
+    static func image(_ name: String) -> Image? {
+        Bundle.main.path(forResource: name, ofType: "png", inDirectory: "Pictures").flatMap { UIImage(contentsOfFile: $0)?.cgImage }.map { Image(decorative: $0, scale: 1) }
     }
 }
 
@@ -126,11 +174,14 @@ private struct LayerView: View {
         }
     }
 
+    @ViewBuilder
     private func placed(_ p: Picture) -> some View {
-        drawn(Image(decorative: p.name).resizable().interpolation(.high))
-            .unredacted()
-            .frame(width: p.w * scale, height: p.h * scale)
-            .position(x: (p.x + p.w / 2) * scale, y: (p.y + p.h / 2) * scale)
+        if let image = Pictures.image(p.name) {
+            drawn(image.resizable().interpolation(.high))
+                .unredacted()
+                .frame(width: p.w * scale, height: p.h * scale)
+                .position(x: (p.x + p.w / 2) * scale, y: (p.y + p.h / 2) * scale)
+        }
     }
 
     /// Одноцветный вид закрасил бы рисунок сплошным белым — просим оставить его серым.
@@ -146,6 +197,7 @@ private struct LayerView: View {
 
 /// Надпись на своей строке. Отсчёт ведёт сам телефон, без новых кадров.
 private struct WordView: View {
+    @Environment(\.legibilityWeight) private var legibility
     let text: BoardText
     let now: Date
     let scale: Double
@@ -157,13 +209,17 @@ private struct WordView: View {
         let wide = text.wide * scale + spare * 2
         let x = text.x * scale
         let left = text.side == .start ? x - spare : text.side == .center ? x - wide / 2 : x - wide + spare
+        // Размер уже подобран доской, поэтому iPhone его не трогает: его собственная подгонка держит в памяти по шрифту на
+        // каждую попытку. Нужна она, только когда в настройках телефона включён жирный шрифт: буквы шире. Отсчёту сжиматься
+        // нельзя никогда: iOS 17 рисует его тогда самым мелким.
+        let still = text.until == nil, bolder = legibility == .bold
         Color.clear.overlay(alignment: .topLeading) {
             words
                 .font(.system(size: text.size * scale, weight: Font.Weight(text.ink)))
                 .foregroundColor(Color(mono ? .white(text.tint.alpha) : text.tint))
                 .lineLimit(1)
-                // Отсчёту сжиматься нельзя: iOS 17 рисует его тогда всегда самым мелким.
-                .minimumScaleFactor(text.until == nil ? 0.85 : 1)
+                .minimumScaleFactor(still && bolder ? 0.85 : 1)
+                .fixedSize(horizontal: still && !bolder, vertical: false)
                 .privacySensitive(text.secret)
                 .multilineTextAlignment(text.side == .start ? .leading : text.side == .center ? .center : .trailing)
                 .padding(.horizontal, spare)
