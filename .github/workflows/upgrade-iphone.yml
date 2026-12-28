@@ -172,5 +172,7 @@ jobs:
           path: |
             upgrade-out/shots
             upgrade-out/maestro
+          # Журнал Maestro лежит в папке с точкой.
+          include-hidden-files: true
           retention-days: 1
           if-no-files-found: ignore

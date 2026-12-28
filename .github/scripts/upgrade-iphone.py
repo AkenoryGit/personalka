@@ -68,6 +68,16 @@ def shot(name: str) -> dict:
     return {"takeScreenshot": name}
 
 
+def allow() -> list:
+    """Окно iOS «…запрашивает разрешение на отправку уведомлений». Maestro сам отвечает только на английское."""
+    return [{"extendedWaitUntil": {"visible": place(text="Разрешить"), "timeout": 60000, "optional": True}}, tap(text="Разрешить", optional=True)]
+
+
+def back() -> dict:
+    """Стрелка в шапке. В «Отчётах» словом «Назад» подписана и стрелка месяца, она ниже."""
+    return tap(text="Назад", index=0)
+
+
 def typed(text: str) -> dict:
     return {"inputText": text}
 
@@ -110,6 +120,10 @@ class Iphone:
         # Телефон на русском, как у людей: окна iOS («Поделиться», разрешения) — тоже.
         self.sim("spawn", self.udid, "defaults", "write", "-g", "AppleLanguages", "-array", "ru-RU")
         self.sim("spawn", self.udid, "defaults", "write", "-g", "AppleLocale", "-string", "ru_RU")
+        # Клавиатура не переделывает придуманные фамилии и не показывает подсказку при первом открытии.
+        for domain in ("com.apple.Preferences", "com.apple.keyboard.preferences"):
+            for key, value in (("KeyboardAutocorrection", "NO"), ("KeyboardPrediction", "NO"), ("DidShowContinuousPathIntroduction", "YES")):
+                self.sim("spawn", self.udid, "defaults", "write", domain, key, "-bool", value, check=False)
         self.sim("shutdown", self.udid, timeout=300)
         self.boot()
         log(f"{self.model}, iOS {self.ios}")
@@ -219,6 +233,16 @@ class Scenarios:
         self.phone = Iphone(self.out)
         self.r = Results("iPhone")
         self.told: set[str] = set()
+        self.updated = False
+
+    def did(self, title: str, name: str, *steps) -> None:
+        """Нажатия, у которых сбой — отметка, а не конец: сверка базы и остальные разделы всё равно нужны."""
+        try:
+            self.phone.act(name, *steps)
+        except RuntimeError as e:
+            self.r.check(title, False, str(e))
+        else:
+            self.r.check(title, self.phone.alive())
 
     def crashed(self, where: str) -> None:
         """Одно падение — одна строка: отчёт о нём остаётся лежать до конца проверки."""
@@ -237,26 +261,27 @@ class Scenarios:
         p.shot("prezhnyaya-pervyi-zapusk")
         p.seed(gzip.decompress(Path(self.args.seed).read_bytes()))
         old = p.build()
-        p.act(
-            "prezhnyaya", OPEN, see("nav-HOME", timeout=90), shot("prezhnyaya-glavnaya"),
+        self.did(
+            f"Прежняя версия ({old}) открылась и записала клиента",
+            "prezhnyaya", OPEN, *allow(), see("nav-HOME", timeout=90), shot("prezhnyaya-glavnaya"),
             tap("nav-CLIENTS"), tap("client-add"), tap("client-last"), typed("Проверкин"), tap("client-first"), typed("Тимофей"),
             tap(text="Сохранить"), see(text=".*Проверкин Тимофей.*"), shot("prezhnyaya-klient"),
             tap("nav-SALARY"), calm(), shot("prezhnyaya-zarplata"),
         )
-        r.check("Прежняя версия открылась и записала клиента", p.alive(), f"сборка {old}")
         before = p.database("before")
         self.crashed("прежняя версия")
 
         p.install(Path(self.args.new))
         new = p.build()
         r.check("Номер новой сборки больше прежнего", new > old, f"{old} → {new}")
-        p.act(
+        self.updated = True
+        self.did(
+            "Новая версия открылась, «Что нового» показалось и закрылось",
             "obnovlenie", OPEN, see("whats-new", timeout=90), calm(), shot("chto-novogo"),
             tap(text="Понятно"), gone("whats-new"), see("nav-HOME"), shot("novaya-glavnaya"),
             tap("nav-SALARY"), calm(), shot("novaya-zarplata"),
-            tap("nav-CLIENTS"), see(text=".*Проверкин Тимофей.*"),
+            tap("nav-CLIENTS"), tap("client-search"), typed("Проверкин"), see(text=".*Проверкин Тимофей.*"), shot("novaya-klient"),
         )
-        r.check("Новая версия открылась, «Что нового» показалось и закрылось", p.alive())
         after = p.database("after")
         r.check("База перешла на новую версию и цела", after.version == SCHEMA and after.intact == "ok", f"{before.version} → {after.version}, {after.intact}")
         lost = before.changes(after)
@@ -264,8 +289,7 @@ class Scenarios:
         r.check("Очередь правок та же", before.queue == after.queue, f"{len(before.queue)} → {len(after.queue)}")
         copies = sorted(f.name for f in (p.folder / "update-backups").glob("*"))
         r.check("Копия перед обновлением сделана", bool(copies), ", ".join(copies))
-        p.act("vtoroi-zapusk", OPEN, see("nav-HOME", timeout=90), calm(), {"assertNotVisible": place("whats-new")})
-        r.check("Второй раз «Что нового» не показывается", True)
+        self.did("Второй раз «Что нового» не показывается", "vtoroi-zapusk", OPEN, see("nav-HOME", timeout=90), calm(), {"assertNotVisible": place("whats-new")})
         frames = p.widget()
         r.check("Кадры для виджетов записаны", bool(frames), json.dumps(frames, ensure_ascii=False)[:300])
         self.crashed("после обновления")
@@ -285,7 +309,7 @@ class Scenarios:
                 steps += [find(tag), tap(tag), gone("more-search"), calm(4), shot(name)]
                 if tag == "more-about":
                     steps += [tap("about-news"), see("whats-new"), shot("chto-novogo-snova"), tap(text="Понятно"), gone("whats-new")]
-                steps += [tap(text="Назад"), see("more-search")]
+                steps += [back(), see("more-search")]
             try:
                 p.act(f"razdely-{swipes}", *steps)
             except RuntimeError as e:
@@ -309,15 +333,16 @@ class Scenarios:
 
     def newcomer(self) -> None:
         """Новый человек: приложение ставится с нуля."""
-        p, r = self.phone, self.r
+        p = self.phone
         p.uninstall()
         p.install(Path(self.args.new))
-        p.act(
+        self.did(
+            "Новая версия ставится с нуля и знакомится",
             "novichok", OPEN, see(text="Начать на телефоне", timeout=90), shot("novichok-nachalo"), tap(text="Начать на телефоне"),
             tap("last-name"), typed("Новиков"), tap("first-name"), typed("Никита"), shot("novichok-imya"),
-            tap(text="Далее"), see(text="Места и виды.*"), shot("novichok-mesta"),
+            tap(text="Далее"), see(text="Места и виды.*"), tap(text="ББ"), tap("setup-type-ПТ"), shot("novichok-mesta"),
+            tap(text="Готово"), *allow(), see(text="Знакомство.*"), {"assertNotVisible": place("whats-new")}, shot("novichok-znakomstvo"),
         )
-        r.check("Новая версия ставится с нуля и знакомится", p.alive())
         self.crashed("новый человек")
 
     def all(self) -> None:
@@ -329,6 +354,8 @@ class Scenarios:
             self.r.check("Подготовка", False, str(e))
             return
         for title, step in (("Обновление", self.upgrade), ("Обход разделов", self.walk), ("Итог месяца", self.month), ("Новый человек", self.newcomer)):
+            if step in (self.walk, self.month) and not self.updated:
+                continue
             log(f"=== {title}")
             try:
                 step()
@@ -337,8 +364,6 @@ class Scenarios:
                 self.phone.shot("oshibka")
                 self.r.check(title, False, str(e))
                 self.crashed(title)
-                if title == "Обновление":
-                    return
 
 
 def main() -> int:
