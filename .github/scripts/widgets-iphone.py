@@ -131,20 +131,35 @@ class Memory(threading.Thread):
     # С запасом: на симуляторе расширение тяжелее, чем на телефоне.
     ENOUGH = 28
 
-    def __init__(self):
+    def __init__(self, notes: Path):
         super().__init__(daemon=True)
-        self.most = 0.0
+        self.notes = notes
+        self.now = self.most = 0.0
         self.stopped = False
+
+    def look(self) -> None:
+        for pid in subprocess.run(["pgrep", "-f", "PersonalkaWidgets.appex/PersonalkaWidgets"], capture_output=True, text=True).stdout.split():
+            try:
+                text = subprocess.run(["vmmap", "--summary", pid], capture_output=True, text=True, timeout=120).stdout
+            except subprocess.TimeoutExpired:
+                continue
+            found = [re.search(rf"Physical footprint{word}:\s*([\d.]+)([KMG])", text) for word in ("", r" \(peak\)")]
+            if all(found):
+                now, most = (float(x[1]) * {"K": 1 / 1024, "M": 1, "G": 1024}[x[2]] for x in found)
+                self.now, self.most = now, max(self.most, most)
+                self.notes.write_text(f"{pid}\n{text}", "utf-8")
 
     def run(self) -> None:
         while not self.stopped:
-            for pid in subprocess.run(["pgrep", "-f", "PersonalkaWidgets.appex/PersonalkaWidgets"], capture_output=True, text=True).stdout.split():
-                text = subprocess.run(["vmmap", "--summary", pid], capture_output=True, text=True).stdout
-                found = re.search(r"Physical footprint \(peak\):\s*([\d.]+)([KMG])", text)
-                if found:
-                    size = float(found[1]) * {"K": 1 / 1024, "M": 1, "G": 1024}[found[2]]
-                    self.most = max(self.most, size)
+            self.look()
             time.sleep(0.5)
+
+    def done(self) -> float:
+        """Замер занимает секунды, поэтому последний — после кадров: самое большое число расширение помнит само."""
+        self.stopped = True
+        self.join()
+        self.look()
+        return self.most
 
 
 # ─── Телефон ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -232,10 +247,20 @@ class Check:
         self.phone.sim("ui", self.phone.udid, "appearance", "dark" if dark else "light")
         time.sleep(6)
 
+    def turned(self, number: int) -> list:
+        """Дорога на страницу [number] экрана «Домой»: первое нажатие закрывает приложение, второе ведёт на первую
+        страницу. Нажатие посреди движения пропадает, поэтому третье; на первой странице оно ничего не делает."""
+        home = [{"pressKey": "home"}, base.calm(3)]
+        return home * 3 + [self.TURN, base.calm(3)] * (number - 1)
+
+    TURN = {"swipe": {"start": "90%, 45%", "end": "10%, 45%", "duration": 300}}
+
     def page(self, number: int) -> None:
-        """Экран «Домой», страница [number]: первое нажатие закрывает приложение, второе возвращает на первую страницу."""
-        turn = {"swipe": {"start": "90%, 45%", "end": "10%, 45%", "duration": 300}}
-        self.phone.act(f"stranitsa-{number}", {"pressKey": "home"}, base.calm(3), {"pressKey": "home"}, base.calm(3), *[turn, base.calm(3)] * (number - 1))
+        self.phone.act(f"stranitsa-{number}", *self.turned(number))
+
+    def leaf(self, name: str) -> None:
+        """Снимки всех страниц одним заходом: каждый новый заход — ещё полминуты."""
+        self.phone.act(name, *self.turned(1), base.shot(f"{name}-1"), *(x for n in range(2, len(PAGES) + 1) for x in (self.TURN, base.calm(3), base.shot(f"{name}-{n}"))))
 
     # ─── Проверки ───
 
@@ -260,31 +285,33 @@ class Check:
             self.put("day")
             late = self.wait(began, KINDS, 300)
         self.r.check("iPhone получил рисунки всех виджетов", not late, "нет: " + ", ".join(late) if late else "")
+        for dark in (False, True):
+            self.look(dark)
+            self.leaf("ekran-noch" if dark else "ekran-den")
+        self.look(False)
         for number, kinds in enumerate(PAGES, 1):
-            self.page(number)
-            for dark in (False, True):
-                self.look(dark)
-                self.phone.shot(f"ekran-{number}-{'noch' if dark else 'den'}")
-            self.look(False)
             self.r.note(f"Экран {number}", ", ".join(kinds))
 
     def again(self) -> None:
-        """Приложение поменяло данные — виджеты на экране меняются сами, а памяти занимают столько же."""
-        most = 0.0
-        for state in ("win", "soon", "first", "empty", "day", "win"):
-            memory = Memory()
+        """Приложение поменяло данные — виджеты на экране меняются сами. Памяти хватает, и от раза к разу её уходит столько
+        же: расширение живёт долго, а за день данные меняются много раз."""
+        states = ("win", "soon", "first", "empty", "day", "win")
+        used = []
+        for number, state in enumerate(states + states[:4] * 2):
+            memory = Memory(self.out / f"pamyat-{number + 1}.txt")
             memory.start()
             since = time.time()
             self.put(state)
             late = self.wait(since, KINDS, 180)
             took = time.time() - since
-            memory.stopped = True
-            most = max(most, memory.most)
-            for number in range(1, len(PAGES) + 1):
-                self.page(number)
-                self.phone.shot(f"dannye-{state}-{number}")
-            self.r.check(f"Новые данные дошли до виджетов, «{state}»", not late, "нет: " + ", ".join(late) if late else f"через {took:.0f} с, память расширения до {memory.most:.1f} МБ")
-        self.r.check("Памяти хватает", 0 < most < Memory.ENOUGH, f"до {most:.1f} МБ, iPhone закрывает расширение на 30")
+            used.append((memory.done(), memory.now))
+            title = f"Новые данные дошли до виджетов, {number + 1}-й раз, «{state}»"
+            self.r.check(title, not late, "нет: " + ", ".join(late) if late else f"через {took:.0f} с, память расширения до {memory.most:.1f} МБ")
+            if number < len(states):
+                self.leaf(f"dannye-{number + 1}-{state}")
+        most = max(most for most, _ in used)
+        self.r.check("Памяти хватает", min(most for most, _ in used) > 0 and most < Memory.ENOUGH, f"до {most:.1f} МБ, iPhone закрывает расширение на 30")
+        self.r.note("Память после каждого раза, МБ", "; ".join(f"{now:.1f} (до {most:.1f})" for most, now in used))
 
     def minutes(self) -> None:
         """Отсчёт переходит через десять минут: цифр становится меньше, а место их прежнее."""
@@ -305,10 +332,7 @@ class Check:
         since = time.time()
         self.put("day")
         self.wait(since, PAGES[0], 120)
-        self.page(1)
-        tree = run("maestro", "--device", p.udid, "hierarchy", check=False, timeout=600)
-        (self.out / "derevo.json").write_text(tree, "utf-8")
-        nodes = []
+        nodes, icons = [], []
 
         def walk(node: dict) -> None:
             a = node.get("attributes", {})
@@ -318,9 +342,17 @@ class Check:
             for child in node.get("children", []):
                 walk(child)
 
-        walk(json.loads(tree[tree.index("{"):]))
-        icons = [(b, t) for t, b in nodes if "Персоналка" in t and b[2] - b[0] > 250 and 300 < b[3] - b[1] < 450]
-        if not icons:
+        for _ in range(3):
+            self.page(1)
+            tree = run("maestro", "--device", p.udid, "hierarchy", check=False, timeout=600)
+            (self.out / "derevo.json").write_text(tree, "utf-8")
+            nodes.clear()
+            if "{" in tree:
+                walk(json.loads(tree[tree.index("{"):]))
+            icons = [(b, t) for t, b in nodes if "Персоналка" in t and b[2] - b[0] > 250 and 300 < b[3] - b[1] < 450]
+            if icons:
+                break
+        else:
             self.r.check("Большой виджет найден на экране", False, "; ".join(f"{t.strip()} {b}" for t, b in nodes if t.strip())[:800])
             return
         left, top, right, bottom = icons[0][0]
