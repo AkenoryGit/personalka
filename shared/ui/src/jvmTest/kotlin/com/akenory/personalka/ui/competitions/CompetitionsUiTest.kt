@@ -204,7 +204,8 @@ class CompetitionsUiTest {
         onNodeWithTag(START_ENTRY_TAG).assertTextContains("38,12")
         onNodeWithTag(START_RESULT_TAG).performTextInput("3705")
         onNodeWithTag(START_PLACE_TAG).performTextInput("2")
-        onNodeWithText("Сохранить").performClick()
+        // Со шрифтом повыше кнопка ниже края окна: без прокрутки нажатие пришлось бы мимо и закрыло окно.
+        onNodeWithText("Сохранить").performScrollTo().performClick()
         awaitNode(hasText(s("Личный рекорд, −_1,07")))
         // После «Сохранить» снова окно участника — со стартом; «Готово» закрывает его.
         onNodeWithText(s("заявка 38,12 · результат 37,05 · 2 место")).assertIsDisplayed()
