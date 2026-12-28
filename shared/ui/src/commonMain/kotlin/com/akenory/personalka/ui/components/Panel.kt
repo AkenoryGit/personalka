@@ -89,14 +89,20 @@ fun Panel(title: String, onDismiss: () -> Unit, modifier: Modifier = Modifier, c
 fun PanelActions(
     primary: String,
     onPrimary: () -> Unit,
-    secondary: String,
-    onSecondary: () -> Unit,
+    secondary: String? = null,
+    onSecondary: () -> Unit = {},
     primaryEnabled: Boolean = true,
+    secondaryTag: String? = null,
 ) {
     Column(Modifier.fillMaxWidth().padding(top = Dimens.space2)) {
         PrimaryButton(primary, onPrimary, Modifier.fillMaxWidth(), enabled = primaryEnabled)
-        TextButton(onClick = onSecondary, modifier = Modifier.fillMaxWidth().heightIn(min = Dimens.button)) {
-            Text(secondary, style = MaterialTheme.typography.labelLarge, color = PersonalkaTheme.colors.text)
+        if (secondary != null) {
+            TextButton(
+                onClick = onSecondary,
+                modifier = Modifier.fillMaxWidth().heightIn(min = Dimens.button).then(if (secondaryTag != null) Modifier.testTag(secondaryTag) else Modifier),
+            ) {
+                Text(secondary, style = MaterialTheme.typography.labelLarge, color = PersonalkaTheme.colors.text)
+            }
         }
     }
 }

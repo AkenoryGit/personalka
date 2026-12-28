@@ -236,9 +236,13 @@ fun App(
         val overdue by remember(calendar, hasCoach, now) {
             if (hasCoach == true) calendar.restrictions.overdue(now) else flowOf(emptyList())
         }.collectAsState(initial = emptyList())
+        // Собрать взносы и справки к соревнованию (шаг 5.42): за неделю до срока — в «Нужно сделать».
+        val collecting by remember(clients, hasCoach, now.date) {
+            if (hasCoach == true) clients.competitions.collecting(now.date) else flowOf(emptyList())
+        }.collectAsState(initial = emptyList())
         val hideMoney by privacy.hidden.collectAsState()
-        val todos = remember(home, backupState, now, noDiary, followup, waiting, syncTodo, consentDue, sptWaiting, advance, notices, report1c, groupAbsent, confirm, overdue, hideMoney) {
-            homeTodos(home, backupState, now, noDiary, followup, waiting, syncTodo, consentDue, sptWaiting, advance, notices, report1c, groupAbsent, confirm, overdue, hideMoney)
+        val todos = remember(home, backupState, now, noDiary, followup, waiting, syncTodo, consentDue, sptWaiting, advance, notices, report1c, groupAbsent, confirm, overdue, hideMoney, collecting) {
+            homeTodos(home, backupState, now, noDiary, followup, waiting, syncTodo, consentDue, sptWaiting, advance, notices, report1c, groupAbsent, confirm, overdue, hideMoney, collecting)
         }
         // Счётчик дел — и на часы (шаг 5.3т): его считает только приложение.
         LaunchedEffect(watch, todos.size) { watch?.todoCount(todos.size) }

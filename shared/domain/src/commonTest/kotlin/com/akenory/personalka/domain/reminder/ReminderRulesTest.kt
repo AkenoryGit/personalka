@@ -101,6 +101,9 @@ class ReminderRulesTest {
         val text = ReminderFormat.digest(listOf(TodoKind.UNMARKED_GROUPS to 1, TodoKind.NO_DIARY to 3, TodoKind.NOT_BOOKED to 2))
         assertEquals(s("Группа не отмечена · 3_без дневника · 2_клиента без записи"), text)
         assertEquals(s("2_группы не отмечены · нет резервной копии"), ReminderFormat.digest(listOf(TodoKind.UNMARKED_GROUPS to 2, TodoKind.BACKUP to null)))
+        // Шаг 5.42: сбор к двум соревнованиям — один пункт сводки.
+        assertEquals(s("5_участников не всё сдали к старту"), ReminderFormat.digest(listOf(TodoKind.COLLECT to 4, TodoKind.COLLECT to 1)))
+        assertEquals(s("1_участник не всё сдал к старту"), ReminderFormat.digest(listOf(TodoKind.COLLECT to 1)))
         assertEquals(s("5_клиентов без записи"), ReminderFormat.digest(listOf(TodoKind.NOT_BOOKED to 5)))
         assertEquals("Нужно сделать: 3", ReminderFormat.digestTitle(3))
     }

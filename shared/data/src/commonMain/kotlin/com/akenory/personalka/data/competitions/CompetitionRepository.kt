@@ -10,6 +10,8 @@ import androidx.room3.withWriteTransaction
 import com.akenory.personalka.data.results.toItem
 import com.akenory.personalka.domain.Ids
 import com.akenory.personalka.domain.client.ClientName
+import com.akenory.personalka.domain.competition.ClientStart
+import com.akenory.personalka.domain.competition.Collecting
 import com.akenory.personalka.domain.competition.Competition
 import com.akenory.personalka.domain.competition.CompetitionDraft
 import com.akenory.personalka.domain.competition.CompetitionRules
@@ -24,6 +26,7 @@ import com.akenory.personalka.domain.result.SwimEvent
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.datetime.LocalDate
 
 /** Соревнование с участниками (по фамилии) и их стартами — для списка и карточки (5.21). */
 data class CompetitionRow(val competition: Competition, val participants: List<Participant>)
@@ -74,6 +77,14 @@ class CompetitionRepository(private val db: PersonalkaDatabase, private val cloc
 
     /** Одно соревнование; удалено — `null`. */
     fun row(id: String): Flow<CompetitionRow?> = rows.map { list -> list.firstOrNull { it.competition.id == id } }
+
+    /** «Собрать к …» в «Нужно сделать» (шаг 5.42): соревнования, у которых подходит срок, а сдали не все. */
+    fun collecting(today: LocalDate): Flow<List<Collecting>> =
+        rows.map { list -> CompetitionRules.collecting(list.map { it.competition to it.participants }, today) }
+
+    /** Ближайшие соревнования клиента для его карточки (шаг 5.42). */
+    fun ofClient(clientId: String, today: LocalDate): Flow<List<ClientStart>> =
+        rows.map { list -> CompetitionRules.ofClient(list.map { it.competition to it.participants }, clientId, today) }
 
     /** Результаты клиентов по id клиента — для заявочного времени и итогов. */
     val results: Flow<Map<String, List<ResultItem>>> =

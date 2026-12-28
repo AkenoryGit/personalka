@@ -171,6 +171,7 @@ class Reminders(
                         advance = advance,
                         notices = calendar.settings.notices(now.date).first(),
                         reminders = calendar.restrictions.overdue(now).first(),
+                        competitions = clients.competitions.collecting(now.date).first(),
                     )
                     if (todos.isEmpty()) {
                         null

@@ -161,6 +161,7 @@ private enum class HistoryFilter(val title: String) { ALL("Все"), DONE("Пр�
  *
  * @param onForm открыть форму тренировки ([TrainingFormKey]): «+ Тренировка», «+ Серия», «Изменить с даты…».
  * @param startTab вкладка при открытии: «СПТ ждут покупки» открывает «Инфо».
+ * @param onCompetition «Открыть соревнование» из окна старта (шаг 5.42); `null` — кнопки нет.
  */
 @Composable
 fun ClientCard(
@@ -179,6 +180,7 @@ fun ClientCard(
     cabinet: CabinetTools? = null,
     startTab: CardTab = CardTab.TRAININGS,
     onReport: ((String) -> Unit)? = null,
+    onCompetition: ((String) -> Unit)? = null,
 ) {
     val today = now.date
     val waits = waiting.firstOrNull { it.client.id == clientId }
@@ -208,6 +210,9 @@ fun ClientCard(
     var sptEditing by rememberSaveable(clientId) { mutableStateOf<String?>(null) }
     // «Не будет на период» (4.2а, шаг 5.3у).
     var period by rememberSaveable(clientId) { mutableStateOf(false) }
+    // Ближайшие соревнования (шаг 5.42): строка под шапкой и её окно — id соревнования.
+    val starts by remember(clients, clientId, today) { clients.competitions.ofClient(clientId, today) }.collectAsState(initial = emptyList())
+    var startOpen by rememberSaveable(clientId) { mutableStateOf<String?>(null) }
 
     if (row == null) {
         // Клиента только что удалили или объединили — карточка вот-вот закроется.
@@ -286,6 +291,7 @@ fun ClientCard(
             }
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
                 CardHeader(row, today, noBooking = clientId in followup.noBooking, waits = waits != null)
+                if (starts.isNotEmpty()) ClientStarts(starts, today, onOpen = { startOpen = it.competition.id })
                 if (stats != null && !stats.isEmpty) StatsRow(stats)
                 reliability?.takeIf { it.total > 0 }?.let { ReliabilityRow(clientId, it) }
                 if (active || cabinet != null) {
@@ -395,6 +401,21 @@ fun ClientCard(
                 messages = messages,
                 scope = scope,
                 onClose = { period = false },
+            )
+        }
+
+        starts.firstOrNull { it.competition.id == startOpen }?.let { start ->
+            ClientStartPanel(
+                start = start,
+                results = results.orEmpty(),
+                onHanded = { itemId, handed -> scope.launch { clients.competitions.setHanded(start.participant.id, itemId, handed) } },
+                onOpen = onCompetition?.let { open ->
+                    {
+                        startOpen = null
+                        open(start.competition.id)
+                    }
+                },
+                onClose = { startOpen = null },
             )
         }
 

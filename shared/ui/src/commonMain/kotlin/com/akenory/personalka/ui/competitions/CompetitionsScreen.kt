@@ -88,6 +88,9 @@ object CompetitionRoute {
     private const val PREFIX = "competition/"
 
     fun card(id: String) = PREFIX + id
+
+    /** Карточка сразу с теми, кто не сдал (шаг 5.42): так её открывает «Собрать к …» на «Главной». */
+    fun owing(id: String) = "$PREFIX$id/owing"
     fun edit(id: String) = "$PREFIX$id/edit"
     fun pick(id: String) = "$PREFIX$id/pick"
 
@@ -100,6 +103,7 @@ object CompetitionRoute {
         val parts = route.removePrefix(PREFIX).split('/')
         return when {
             parts.size == 1 -> CompetitionScreen.Card(parts[0])
+            parts.size == 2 && parts[1] == "owing" -> CompetitionScreen.Card(parts[0], owing = true)
             parts.size == 2 && parts[1] == "edit" -> CompetitionScreen.Edit(parts[0])
             parts.size == 2 && parts[1] == "pick" -> CompetitionScreen.Pick(parts[0])
             else -> null
@@ -115,7 +119,7 @@ object CompetitionRoute {
 sealed interface CompetitionScreen {
     data object List : CompetitionScreen
     data object New : CompetitionScreen
-    data class Card(val id: String) : CompetitionScreen
+    data class Card(val id: String, val owing: Boolean = false) : CompetitionScreen
     data class Edit(val id: String) : CompetitionScreen
     data class Pick(val id: String) : CompetitionScreen
 }
@@ -124,6 +128,7 @@ const val COMPETITION_ADD_TAG = "competition-add"
 const val COMPETITION_NAME_TAG = "competition-name"
 const val COMPETITION_PLACE_TAG = "competition-place"
 const val COMPETITION_DATE_TAG = "competition-date"
+const val COMPETITION_DUE_TAG = "competition-due"
 const val COMPETITION_RULE_ADD_TAG = "competition-rule-add"
 const val COMPETITION_DELETE_TAG = "competition-delete"
 const val COMPETITION_DELETE_CONFIRM_TAG = "competition-delete-confirm"
@@ -198,7 +203,7 @@ fun CompetitionsScreen(
                 onClose = close,
             )
         }
-        is CompetitionScreen.Card -> CompetitionCard(screen.id, loaded, repo, shell, messages, scope, today, onBack, shareText)
+        is CompetitionScreen.Card -> CompetitionCard(screen.id, loaded, repo, shell, messages, scope, today, onBack, shareText, screen.owing)
         is CompetitionScreen.Pick -> CompetitionPick(screen.id, loaded, clients, messages, scope, now, close)
     }
 }
@@ -292,8 +297,9 @@ private fun nextSex(rules: List<RuleInput>): Sex? = when {
 }
 
 /**
- * Форма соревнования (5.21): название, дата, бассейн, место, «Кто допускается» (пол и годы рождения) и «Что собрать»
- * (пункты с суммами). [onDelete] — «Удалить соревнование» с окном подтверждения; у нового — `null`.
+ * Форма соревнования (5.21): название, дата, бассейн, место, «Кто допускается» (пол и годы рождения), «Что собрать»
+ * (пункты с суммами) и «Сдать до» (шаг 5.42) — появляется с первым пунктом. [onDelete] — «Удалить соревнование» с окном
+ * подтверждения; у нового — `null`.
  */
 @Composable
 private fun CompetitionEditor(
@@ -315,14 +321,17 @@ private fun CompetitionEditor(
     var itemsSaved by rememberSaveable {
         mutableStateOf(itemsText(initial?.items.orEmpty().map { ItemInput(it.id, it.title, RateRules.moneyText(it.amount)) }))
     }
+    var dueDay by rememberSaveable { mutableStateOf(initial?.due?.toString().orEmpty()) }
     var picking by rememberSaveable { mutableStateOf(false) }
+    var pickingDue by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     var showErrors by rememberSaveable { mutableStateOf(false) }
 
     val rules = rulesOf(rulesSaved)
     val items = itemsOf(itemsSaved)
     val date = LocalDate.parse(day)
-    val problems = CompetitionRules.problems(name, rules, items)
+    val due = dueDay.takeIf { it.isNotEmpty() }?.let(LocalDate::parse)
+    val problems = CompetitionRules.problems(name, rules, items, date, due)
     val shown = if (showErrors) problems else emptyMap()
     val setRule: (Int, RuleInput) -> Unit = { i, r -> rulesSaved = rulesText(rules.toMutableList().also { it[i] = r }) }
     val setItem: (Int, ItemInput) -> Unit = { i, item -> itemsSaved = itemsText(items.toMutableList().also { it[i] = item }) }
@@ -430,6 +439,30 @@ private fun CompetitionEditor(
                         )
                     }
                 }
+                if (CompetitionRules.hasItems(items)) {
+                    // Собирать нечего — и срока нет: поле появляется с первым пунктом (шаг 5.42).
+                    Column {
+                        FormLabel(CompetitionFormat.DUE)
+                        val late = shown[CompetitionField.DUE]
+                        PickBox(
+                            text = due?.let(CompetitionFormat::dateLong) ?: CompetitionFormat.DUE_EMPTY,
+                            icon = PIcons.CalendarMonth,
+                            onClick = { pickingDue = true },
+                            modifier = Modifier.fillMaxWidth().testTag(COMPETITION_DUE_TAG),
+                            error = late,
+                        )
+                        if (late != null) {
+                            ErrorLine(late)
+                        } else {
+                            Text(
+                                CompetitionFormat.dueNote(due),
+                                Modifier.padding(top = 6.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = PersonalkaTheme.colors.textMuted,
+                            )
+                        }
+                    }
+                }
                 if (onDelete != null) {
                     TextButton(
                         onClick = { confirmDelete = true },
@@ -441,7 +474,7 @@ private fun CompetitionEditor(
                 Spacer(Modifier.height(Dimens.space2))
             }
             BottomAction(CompetitionFormat.SAVE, onClick = {
-                val draft = CompetitionRules.draft(name, date, pool, place, rules, items)
+                val draft = CompetitionRules.draft(name, date, pool, place, rules, items, due)
                 if (draft != null) onSave(draft) else showErrors = true
             })
         }
@@ -453,6 +486,25 @@ private fun CompetitionEditor(
                     day = it.toString()
                 },
                 onDismiss = { picking = false },
+            )
+        }
+        if (pickingDue) {
+            DatePickerPanel(
+                initial = due ?: CompetitionRules.dueGuess(date, today),
+                onPick = {
+                    pickingDue = false
+                    dueDay = it.toString()
+                },
+                onDismiss = { pickingDue = false },
+                onClear = if (due == null) {
+                    null
+                } else {
+                    {
+                        pickingDue = false
+                        dueDay = ""
+                    }
+                },
+                clearText = CompetitionFormat.DUE_CLEAR,
             )
         }
         if (confirmDelete && onDelete != null) {

@@ -43,6 +43,7 @@ import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.add
@@ -437,6 +438,13 @@ class HelperTest {
         ok(key, "mark_training") { put("training_id", swim); put("done", true); putJsonArray("absent") { add("Орлова") } }
         val cup = ok(key, "save_competition") { put("name", "Кубок"); put("date", "2026-11-15"); putJsonArray("add_clients") { add(petr) } }.text("competition_id")
         ok(key, "save_start") { put("competition_id", cup); put("client", petr); put("style", "брасс"); put("distance_m", 50); put("entry_time", "45,10") }
+        ok(key, "save_competition") { put("competition_id", cup); put("due_date", "2026-11-08") }
+        ok(key, "save_competition") { put("competition_id", cup); put("place", "Олимп") }
+        suspend fun dueDate() = ok(key, "get_competitions")["competitions"]!!.jsonArray.single().jsonObject["due_date"]
+        assertEquals(JsonPrimitive("2026-11-08"), dueDate(), "правка места не стирает срок")
+        assertContains(refused(key, "save_competition") { put("competition_id", cup); put("due_date", "2026-11-16") }, "не позже дня соревнования")
+        ok(key, "save_competition") { put("competition_id", cup); put("due_date", "") }
+        assertEquals(JsonNull, dueDate(), "пустая строка убирает срок")
         ok(key, "save_result") { put("client", petr); put("style", "вольный"); put("distance_m", 50); put("time", "38,20") }
         ok(key, "save_block") { put("kind", "personal"); put("title", "Врач"); put("date", "2026-10-26"); put("time", "10:00"); put("end_time", "11:00") }
         ok(key, "save_block") { put("kind", "restriction"); put("title", "Ремонт"); put("place", "ББ"); put("date", "2026-10-26"); put("time", "12:00"); put("end_time", "14:00") }

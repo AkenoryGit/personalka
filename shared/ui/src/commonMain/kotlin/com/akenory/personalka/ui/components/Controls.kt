@@ -73,10 +73,11 @@ import com.akenory.personalka.ui.theme.raised
 
 /**
  * Главная кнопка экрана (стиль «Сияние», шаг 5.13а): перелив «Сияние», белый текст, уровень «сверху»,
- * высота 48, скругление 14. Одна на экран. Недоступная — ровная `surfaceAlt` с `textMuted` (4,6 : 1).
+ * высота 48, скругление 14. Одна на экран. Недоступная — ровная `surfaceAlt` с `textMuted` (4,6 : 1). [icon] — слева от
+ * текста, только когда он помогает узнать действие: «Скопировать список» (шаг 5.42).
  */
 @Composable
-fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, icon: ImageVector? = null) {
     val colors = PersonalkaTheme.colors
     val shape = MaterialTheme.shapes.medium
     val press = remember { MutableInteractionSource() }
@@ -89,7 +90,11 @@ fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifi
             .padding(horizontal = Dimens.space6, vertical = Dimens.space2),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, style = MaterialTheme.typography.labelLarge, autoSize = MaterialTheme.typography.labelLarge.fit(), color = if (enabled) OnAurora else colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val content = if (enabled) OnAurora else colors.textMuted
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Dimens.space2)) {
+            if (icon != null) Icon(icon, contentDescription = null, tint = content, modifier = Modifier.size(20.dp))
+            Text(text, style = MaterialTheme.typography.labelLarge, autoSize = MaterialTheme.typography.labelLarge.fit(), color = content, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

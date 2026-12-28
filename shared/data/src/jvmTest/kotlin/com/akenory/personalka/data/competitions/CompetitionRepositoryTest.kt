@@ -108,6 +108,29 @@ class CompetitionRepositoryTest {
         assertEquals(day, row(id).competition.collectBy)
     }
 
+    /** Шаг 5.42: «Собрать к …» на «Главной» и соревнование в карточке клиента — из одних и тех же отметок. */
+    @Test
+    fun collectingAndClientCardFollowTheMarks() = runBlocking {
+        val id = repo.create(cup.copy(due = LocalDate(2026, 12, 4)))
+        repo.add(id, listOf(lev, mira))
+        assertEquals(emptyList(), repo.collecting(LocalDate(2026, 11, 26)).first())
+        val today = LocalDate(2026, 11, 27)
+        assertEquals(listOf(fee to 2, paper to 2), repo.collecting(today).first().single().missing)
+        assertEquals(listOf(fee, paper), repo.ofClient(lev, today).first().single().owed)
+
+        val people = row(id).participants
+        people.forEach { repo.setHanded(it.id, fee.id, true) }
+        repo.setHanded(people.first { it.clientId == lev }.id, paper.id, true)
+        assertEquals(1, repo.collecting(today).first().single().people)
+        assertEquals(emptyList(), repo.ofClient(lev, today).first().single().owed)
+
+        repo.setHanded(people.first { it.clientId == mira }.id, paper.id, true)
+        assertEquals(emptyList(), repo.collecting(today).first())
+        // Соревнование прошло — в карточке клиента его больше нет.
+        assertEquals(1, repo.ofClient(lev, day).first().size)
+        assertEquals(emptyList(), repo.ofClient(lev, LocalDate(2026, 12, 13)).first())
+    }
+
     @Test
     fun removedItemDropsMarks() = runBlocking {
         val id = repo.create(cup)

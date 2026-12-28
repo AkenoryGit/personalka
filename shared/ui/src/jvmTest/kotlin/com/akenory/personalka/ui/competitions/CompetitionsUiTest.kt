@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.isOn
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
@@ -27,6 +28,7 @@ import com.akenory.personalka.domain.competition.CollectItem
 import com.akenory.personalka.domain.competition.CompetitionDraft
 import com.akenory.personalka.domain.competition.EntryRule
 import com.akenory.personalka.domain.format.RuText
+import com.akenory.personalka.domain.home.TodoKind
 import com.akenory.personalka.domain.model.ResultKind
 import com.akenory.personalka.domain.model.Sex
 import com.akenory.personalka.domain.model.SwimStyle
@@ -34,6 +36,11 @@ import com.akenory.personalka.domain.result.SwimEvent
 import com.akenory.personalka.ui.App
 import com.akenory.personalka.ui.TestData
 import com.akenory.personalka.ui.awaitNode
+import com.akenory.personalka.ui.clients.CLIENT_START_OPEN_TAG
+import com.akenory.personalka.ui.clients.clientHandTag
+import com.akenory.personalka.ui.clients.clientRowTag
+import com.akenory.personalka.ui.clients.clientStartTag
+import com.akenory.personalka.ui.home.todoTag
 import com.akenory.personalka.ui.screens.MoreItem
 import com.akenory.personalka.ui.screens.moreRowTag
 import com.akenory.personalka.ui.shell.Section
@@ -41,6 +48,7 @@ import com.akenory.personalka.ui.shell.navTag
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -66,22 +74,26 @@ class CompetitionsUiTest {
     private val fee = CollectItem("fee", "Взнос", 150_000)
     private val paper = CollectItem("paper", "Справка")
 
-    private fun cup(date: LocalDate = LocalDate(2026, 12, 12), pool: Int = 50): String = runBlocking {
+    private fun cup(date: LocalDate = LocalDate(2026, 12, 12), pool: Int = 50, due: LocalDate? = null): String = runBlocking {
         repo.create(
             CompetitionDraft(
                 "Кубок города", date, pool, null,
-                listOf(EntryRule(Sex.MALE, 2010, 2015), EntryRule(Sex.FEMALE, 2008, 2013)), listOf(fee, paper),
+                listOf(EntryRule(Sex.MALE, 2010, 2015), EntryRule(Sex.FEMALE, 2008, 2013)), listOf(fee, paper), due,
             ),
         )
     }
 
-    private fun ComposeUiTest.openCompetitions() {
+    private fun ComposeUiTest.openApp() {
         setContent {
             Box(Modifier.size(412.dp, 900.dp)) {
                 App("0.1.0", settings, clients, TestData.groupsOf(settings), TestData.calendarOf(settings), shareText = { shared = it }, clock = TestData.clock)
             }
         }
         awaitNode(hasTestTag(navTag(Section.MORE)))
+    }
+
+    private fun ComposeUiTest.openCompetitions() {
+        openApp()
         onNodeWithTag(navTag(Section.MORE)).performClick()
         onNodeWithTag(moreRowTag(MoreItem.COMPETITIONS)).performClick()
     }
@@ -247,6 +259,111 @@ class CompetitionsUiTest {
         onNodeWithContentDescription("Назад").performClick()
         onNodeWithTag(competitionRowTag("Осенний старт")).performClick()
         awaitNode(hasTestTag(COMPETITION_PAST_TAG))
+    }
+
+    @Test
+    fun dueDateComesWithFirstItemAndCanBeCleared() = runComposeUiTest {
+        // Шаг 5.42: «Сдать до» появляется вместе с первым пунктом сбора; позже соревнования — ошибка под полем.
+        openCompetitions()
+        awaitNode(hasText("Соревнований пока нет"))
+        onNodeWithText("Добавить соревнование").performClick()
+        onNodeWithTag(COMPETITION_NAME_TAG).performTextInput("Кубок города")
+        onNodeWithTag(COMPETITION_DUE_TAG).assertDoesNotExist()
+        onNodeWithTag(itemPresetTag("Взнос")).performScrollTo().performClick()
+        onNodeWithTag(COMPETITION_DUE_TAG).performScrollTo().assertTextContains("Без срока")
+        onNodeWithText(s("Необязательно. Напомним на «Главной» за 7_дней до соревнования")).performScrollTo().assertIsDisplayed()
+        onNodeWithTag(COMPETITION_DUE_TAG).performClick()
+        onNodeWithText("Готово").performClick()
+        onNodeWithTag(COMPETITION_DUE_TAG).performScrollTo().assertTextContains(s("вт_20.10.2026"))
+        onNodeWithText("Сохранить").performClick()
+        awaitNode(hasTestTag(COMPETITION_DUE_LINE_TAG))
+        onNodeWithTag(COMPETITION_DUE_LINE_TAG).assertTextContains(s("Сдать до вт_20.10"))
+        assertEquals(today, runBlocking { repo.rows.first().single().competition.due })
+
+        onNodeWithTag(COMPETITION_EDIT_TAG).performClick()
+        onNodeWithTag(COMPETITION_DUE_TAG).performScrollTo().performClick()
+        onNodeWithText("Убрать срок").performClick()
+        onNodeWithTag(COMPETITION_DUE_TAG).assertTextContains("Без срока")
+        onNodeWithText("Сохранить").performClick()
+        awaitNode(hasTestTag(COMPETITION_PICK_TAG))
+        onNodeWithTag(COMPETITION_DUE_LINE_TAG).assertDoesNotExist()
+        assertNull(runBlocking { repo.rows.first().single().competition.due })
+    }
+
+    @Test
+    fun homeAsksToCollectAndPersonLeavesTheList() = runComposeUiTest {
+        // Шаг 5.42: до срока пять дней — «Собрать к Кубку города» на «Главной»; нажатие — сразу те, кто не сдал.
+        val lev = kid("Петров", "Лев", Sex.MALE, 2014)
+        val dan = kid("Ким", "Дан", Sex.MALE, 2011)
+        val id = cup(date = LocalDate(2026, 10, 31), due = LocalDate(2026, 10, 25))
+        runBlocking {
+            repo.add(id, listOf(lev, dan))
+            repo.setHanded(repo.rows.first().single().participants.first { it.clientId == lev }.id, paper.id, true)
+        }
+        openApp()
+        val todo = hasTestTag(todoTag(TodoKind.COLLECT))
+        awaitNode(todo)
+        onNode(todo).assertTextContains("Собрать к Кубку города").assertTextContains(s("2_взноса и 1_справка · до вс_25.10")).assertTextContains("2")
+        onNode(todo).performClick()
+
+        awaitNode(hasText(s("Не сдали взнос 1^500_₽")))
+        onNodeWithTag(COMPETITION_PICK_TAG).assertDoesNotExist()
+        onNodeWithTag(COMPETITION_COPY_TAG).performScrollTo().performClick()
+        onNodeWithText("Список скопирован").assertIsDisplayed()
+        // Сдал — строка ушла, внизу «Отменить»; отменили — вернулась.
+        onNodeWithTag(participantTag("Петров Лев")).performScrollTo().performClick()
+        awaitNode(hasText("Петров Лев: взнос сдан"))
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag(participantTag("Петров Лев"))).fetchSemanticsNodes().isEmpty() }
+        onNodeWithTag(COMPETITION_COLLECTED_TAG).assertTextContains(s("Собрано 1^500 из 3^000_₽"))
+        onNodeWithText("Отменить").performClick()
+        awaitNode(hasTestTag(participantTag("Петров Лев")))
+        // Сдали оба — «Взнос сдали все», копировать нечего; «Все» возвращает участников.
+        listOf("Петров Лев", "Ким Дан").forEach { name ->
+            onNodeWithTag(participantTag(name)).performScrollTo().performClick()
+            waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag(participantTag(name))).fetchSemanticsNodes().isEmpty() }
+        }
+        awaitNode(hasText("Взнос сдали все"))
+        onNodeWithTag(COMPETITION_COPY_TAG).assertDoesNotExist()
+        onNodeWithTag(COMPETITION_ALL_TAG).performClick()
+        awaitNode(hasTestTag(COMPETITION_PICK_TAG))
+        onNodeWithText("Участники · 2").performScrollTo().assertIsDisplayed()
+        // «Назад» — снова «Главная»; осталась справка Кима.
+        onNodeWithContentDescription("Назад").performClick()
+        awaitNode(todo)
+        onNode(todo).assertTextContains(s("1_справка · до вс_25.10")).assertTextContains("1")
+    }
+
+    @Test
+    fun clientCardShowsStartAndTakesTheFee() = runComposeUiTest {
+        // Шаг 5.42: в карточке клиента — ближайшее соревнование и что не сдано; отметить можно, не уходя из карточки.
+        val lev = kid("Петров", "Лев", Sex.MALE, 2014)
+        val id = cup(date = LocalDate(2026, 10, 31), due = LocalDate(2026, 10, 25))
+        runBlocking {
+            repo.add(id, listOf(lev))
+            val me = repo.rows.first().single().participants.single()
+            repo.saveStart(me.id, null, SwimStyle.FREESTYLE, 50, 3812, null, null)
+        }
+        openApp()
+        onNodeWithTag(navTag(Section.CLIENTS)).performClick()
+        awaitNode(hasTestTag(clientRowTag("Петров Лев")))
+        onNodeWithTag(clientRowTag("Петров Лев")).performClick()
+        awaitNode(hasTestTag(clientStartTag("Кубок города")))
+        onNodeWithTag(clientStartTag("Кубок города"))
+            .assertTextContains(s("Кубок города · сб_31.10")).assertTextContains(s("Не сданы: взнос 1^500_₽, справка"))
+        onNodeWithTag(clientStartTag("Кубок города")).performClick()
+        onNodeWithText(s("50_м вольный 38,12")).assertIsDisplayed()
+        onNodeWithTag(clientHandTag("Взнос")).assertIsOff().performClick()
+        awaitNode(hasTestTag(clientHandTag("Взнос")) and isOn())
+        onNodeWithTag(clientHandTag("Справка")).performClick()
+        awaitNode(hasTestTag(clientHandTag("Справка")) and isOn())
+        onNodeWithText("Готово").performClick()
+        onNodeWithTag(clientStartTag("Кубок города")).assertTextContains(s("Всё сдано · 50_м вольный"))
+        // «Открыть соревнование» — и «Назад» в ту же карточку.
+        onNodeWithTag(clientStartTag("Кубок города")).performClick()
+        onNodeWithTag(CLIENT_START_OPEN_TAG).performClick()
+        awaitNode(hasTestTag(COMPETITION_PICK_TAG))
+        onNodeWithContentDescription("Назад").performClick()
+        awaitNode(hasTestTag(clientStartTag("Кубок города")))
     }
 
     private companion object {

@@ -91,10 +91,12 @@ import com.akenory.personalka.data.training.TrainingCard
 import com.akenory.personalka.domain.ClubTime
 import com.akenory.personalka.domain.cabinet.ConsentDue
 import com.akenory.personalka.domain.client.ClientName
+import com.akenory.personalka.domain.competition.Collecting
 import com.akenory.personalka.domain.format.CabinetLinkFormat
 import com.akenory.personalka.domain.format.CalendarFormat
 import com.akenory.personalka.domain.format.CalendarSettingsFormat
 import com.akenory.personalka.domain.format.ClientFormat
+import com.akenory.personalka.domain.format.CompetitionFormat
 import com.akenory.personalka.domain.format.DateFormat
 import com.akenory.personalka.domain.format.FollowupFormat
 import com.akenory.personalka.domain.format.GroupFormat
@@ -203,6 +205,8 @@ data class HomeTodo(
     val clientId: String? = null,
     /** Карточка группы: «Не ходят в группу» (шаг 3.9у) — группа первого ребёнка. */
     val groupId: String? = null,
+    /** «Собрать к …» (шаг 5.42) — карточка соревнования сразу с теми, кто не сдал. */
+    val competitionId: String? = null,
 )
 
 internal fun CalendarTraining.slot() = HomeSlot(id, start, durationMin, group, cancelled, marked)
@@ -229,7 +233,8 @@ data class SyncTodo(val late: Boolean, val lastSync: LocalDateTime?)
  * `CabinetRepository.due`); с шага 3.7а — СПТ, ждущие покупки ([spt] — `SptRepository.waiting`); с шага 3.9 — аванс
  * ([advance] — `SalaryRepository.advance`): с дня аванса, пока сумма не введена; с шага 3.12 — кого предупредить
  * об отпуске ([notices] — `CalendarSettingsRepository.notices`); с шага 3.9у — кто не ходит в группу 30 дней
- * ([absent] — `GroupRepository.absent`); с шага 3.14 — «Уточнить, придёт ли» ([confirm] — `ClientReliability.confirm`). [backup] `null` — раздела копии нет
+ * ([absent] — `GroupRepository.absent`); с шага 3.14 — «Уточнить, придёт ли» ([confirm] — `ClientReliability.confirm`); с шага 5.42 —
+ * «Собрать к …» ([competitions] — `CompetitionRepository.collecting`), у каждого соревнования свой пункт. [backup] `null` — раздела копии нет
  * (тесты). Их число —
  * счётчик дел на значке «Главной».
  */
@@ -250,6 +255,7 @@ fun homeTodos(
     confirm: List<ConfirmVisit> = emptyList(),
     reminders: List<OverdueReminder> = emptyList(),
     hideMoney: Boolean = false,
+    competitions: List<Collecting> = emptyList(),
 ): List<HomeTodo> = buildList {
     if (reminders.isNotEmpty()) {
         // Напоминания без отметки (шаг 5.49б): нажатие — окно со списком, у каждого «Сделано» и «Перенести».
@@ -290,6 +296,18 @@ fun homeTodos(
     if (notices.isNotEmpty()) {
         // Кого предупредить об отпуске (5.16, шаг 3.12): нажатие — список с «Предупредил» у каждого.
         add(HomeTodo(TodoKind.VACATION_NOTICE, CalendarSettingsFormat.NOTICE_TODO, HomeFormat.names(notices.map { it.title }), count = notices.size))
+    }
+    competitions.forEach { c ->
+        // Взносы и справки к соревнованию (5.21, шаг 5.42): нажатие — его карточка сразу с теми, кто не сдал.
+        add(
+            HomeTodo(
+                kind = TodoKind.COLLECT,
+                title = CompetitionFormat.collectTodo(c.competition.name),
+                note = CompetitionFormat.collectNote(c, now.date),
+                count = c.people,
+                competitionId = c.competition.id,
+            ),
+        )
     }
     if (noDiary.isNotEmpty()) {
         add(
@@ -370,6 +388,7 @@ fun homeTodos(
  * @param card открытая карточка ([TrainingCardKey]); [onCard] — открыть или закрыть.
  * @param onDay «Ещё сегодня», «Сегодня всё» и «Завтра» — этот день в «Календаре».
  * @param onBackup пункт про копию — «Настройки → Данные».
+ * @param onCompetition «Собрать к …» — карточка соревнования с теми, кто не сдал (шаг 5.42).
  * @param onDiary «Дневник» у «Ближайшей» и в карточке, пункт «Без дневника» — экран дневника (5.7).
  * @param onNoBooking пункт «Клиенты без записи» — «Клиенты» с фильтром «Без записи».
  * @param onClientInfo пункт «СПТ ждут покупки» — карточка клиента на «Инфо».
@@ -398,6 +417,7 @@ fun HomeScreen(
     onBackup: () -> Unit,
     onNoBooking: () -> Unit = {},
     onReconcile: () -> Unit = {},
+    onCompetition: (String) -> Unit = {},
     onEdit: (String) -> Unit,
     onClient: (String) -> Unit,
     onGroup: (String) -> Unit,
@@ -446,6 +466,7 @@ fun HomeScreen(
             todo.kind == TodoKind.RECONCILE -> onReconcile()
             todo.kind == TodoKind.VACATION_NOTICE -> noticesOpen = true
             todo.groupId != null -> onGroup(todo.groupId)
+            todo.competitionId != null -> onCompetition(todo.competitionId)
             client != null && todo.kind == TodoKind.SPT_PURCHASE -> onClientInfo(client)
             client != null -> onClient(client)
             id == null -> onBackup()
@@ -876,6 +897,7 @@ private fun iconOf(kind: TodoKind): ImageVector = when (kind) {
     TodoKind.SPT_PURCHASE -> PIcons.ShoppingBag
     TodoKind.ADVANCE -> PIcons.Payments
     TodoKind.VACATION_NOTICE -> PIcons.Call
+    TodoKind.COLLECT -> PIcons.Trophy
     TodoKind.RECONCILE -> PIcons.FactCheck
     TodoKind.REMINDERS -> PIcons.Notifications
     else -> PIcons.Info

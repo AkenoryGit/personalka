@@ -1,5 +1,8 @@
 package com.akenory.personalka.ui.competitions
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -7,12 +10,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -23,20 +30,26 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.akenory.personalka.data.competitions.CompetitionRepository
 import com.akenory.personalka.data.competitions.CompetitionRow
+import com.akenory.personalka.domain.competition.Collected
+import com.akenory.personalka.domain.competition.CollectItem
 import com.akenory.personalka.domain.competition.Competition
 import com.akenory.personalka.domain.competition.CompetitionRules
 import com.akenory.personalka.domain.competition.CompetitionStart
@@ -48,6 +61,7 @@ import com.akenory.personalka.domain.result.ResultItem
 import com.akenory.personalka.domain.result.ResultRules
 import com.akenory.personalka.domain.result.ResultTime
 import com.akenory.personalka.domain.result.SwimEvent
+import com.akenory.personalka.ui.components.CheckBox
 import com.akenory.personalka.ui.components.CheckRow
 import com.akenory.personalka.ui.components.ChoiceChip
 import com.akenory.personalka.ui.components.Field
@@ -62,12 +76,16 @@ import com.akenory.personalka.ui.components.SecondaryButton
 import com.akenory.personalka.ui.components.SectionLabel
 import com.akenory.personalka.ui.components.StatusLabel
 import com.akenory.personalka.ui.components.doneTone
+import com.akenory.personalka.ui.components.motionSpec
+import com.akenory.personalka.ui.components.rowEnter
+import com.akenory.personalka.ui.components.rowLeave
 import com.akenory.personalka.ui.groups.FormLabelSpaced
 import com.akenory.personalka.ui.icons.PIcons
 import com.akenory.personalka.ui.results.TimeTransformation
 import com.akenory.personalka.ui.shell.ShellState
 import com.akenory.personalka.ui.shell.TopBar
 import com.akenory.personalka.ui.theme.Dimens
+import com.akenory.personalka.ui.theme.Motion
 import com.akenory.personalka.ui.theme.PersonalkaTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -78,6 +96,9 @@ const val COMPETITION_EDIT_TAG = "competition-edit"
 const val COMPETITION_SHARE_TAG = "competition-share"
 const val COMPETITION_COLLECTED_TAG = "competition-collected"
 const val COMPETITION_PAST_TAG = "competition-past"
+const val COMPETITION_ALL_TAG = "competition-all"
+const val COMPETITION_COPY_TAG = "competition-copy"
+const val COMPETITION_DUE_LINE_TAG = "competition-due-line"
 const val SHARE_ENTRY_TAG = "competition-share-entry"
 const val SHARE_DEBT_TAG = "competition-share-debt"
 const val SHARE_RESULTS_TAG = "competition-share-results"
@@ -101,6 +122,9 @@ private const val NEW_START = "new"
  * Карточка соревнования (5.21): дата, бассейн, место и условия; «что не сдано» чипами с отбором; «Собрано … из …»;
  * главная кнопка «Подобрать участников»; участники с флажками «сдал». Нажатие на участника — его окно: отметки,
  * старты, «Убрать из соревнования»; нажатие на старт — окно старта. «Поделиться» — заявка, кто не сдал, итоги.
+ *
+ * Чип «Взнос · не сдали 3» — сбор (шаг 5.42): только те, кто не сдал, с флажком справа. Отметили — человек уходит из
+ * списка, главная кнопка — «Скопировать список». [owing] — открыть сразу так: из «Собрать к …» на «Главной».
  */
 @Composable
 internal fun CompetitionCard(
@@ -113,11 +137,14 @@ internal fun CompetitionCard(
     today: LocalDate,
     onBack: (() -> Unit)?,
     shareText: ((String) -> Unit)?,
+    owing: Boolean = false,
 ) {
     val colors = PersonalkaTheme.colors
     val row = rows.firstOrNull { it.competition.id == id }
     val results by remember(repo) { repo.results }.collectAsState(initial = emptyMap())
-    var filter by rememberSaveable(id) { mutableStateOf<String?>(null) }
+    var filter by rememberSaveable(id, owing) {
+        mutableStateOf(row?.takeIf { owing }?.let { CompetitionRules.firstMissing(it.competition.items, it.participants)?.id })
+    }
     var openEntry by rememberSaveable(id) { mutableStateOf<String?>(null) }
     var openStart by rememberSaveable(id) { mutableStateOf<String?>(null) }
     var sharing by rememberSaveable(id) { mutableStateOf(false) }
@@ -129,7 +156,6 @@ internal fun CompetitionCard(
     val c = row.competition
     val participants = row.participants
     val item = c.items.firstOrNull { it.id == filter }
-    val shown = if (item == null) participants else participants.filter { item.id !in it.handedIn }
     val resultsOf: (String) -> List<ResultItem> = { results[it].orEmpty() }
 
     Box(Modifier.fillMaxSize()) {
@@ -157,6 +183,9 @@ internal fun CompetitionCard(
                 Spacer(Modifier.height(Dimens.space1))
                 Text(CompetitionFormat.header(c), style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
                 CompetitionFormat.rules(c.rules)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.textMuted) }
+                CompetitionFormat.dueLine(c)?.let {
+                    Text(it, Modifier.testTag(COMPETITION_DUE_LINE_TAG), style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                }
                 if (c.items.isNotEmpty() && participants.isNotEmpty()) {
                     Spacer(Modifier.height(Dimens.space3))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Dimens.space2)) {
@@ -169,29 +198,38 @@ internal fun CompetitionCard(
                                 modifier = Modifier.testTag(missingTag(collect.title)),
                             )
                         }
+                        if (item != null) {
+                            ChoiceChip(CompetitionFormat.ALL, false, onClick = { filter = null }, modifier = Modifier.testTag(COMPETITION_ALL_TAG))
+                        }
                     }
-                    CompetitionRules.collected(c.items, participants)?.let {
-                        Text(
-                            CompetitionFormat.collected(it),
-                            Modifier.padding(top = Dimens.space1).testTag(COMPETITION_COLLECTED_TAG),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.text,
-                        )
-                    }
+                    CompetitionRules.collected(c.items, participants)?.let { CollectedCard(it) }
                 }
-                Spacer(Modifier.height(Dimens.space4))
-                PrimaryButton(CompetitionFormat.PICK, { shell.open(CompetitionRoute.pick(id)) }, Modifier.fillMaxWidth().testTag(COMPETITION_PICK_TAG))
-                FormLabelSpaced(
-                    if (item == null) "Участники · ${participants.size}" else "${CompetitionFormat.NOT_HANDED} ${item.title.lowercase()} · ${shown.size}",
-                )
-                if (participants.isEmpty()) {
-                    Text(CompetitionFormat.NO_PARTICIPANTS, style = MaterialTheme.typography.bodyLarge, color = colors.textMuted)
+                if (item != null && participants.isNotEmpty()) {
+                    OwingList(
+                        c = c,
+                        item = item,
+                        participants = participants,
+                        onHanded = { p ->
+                            scope.launch {
+                                repo.setHanded(p.id, item.id, true)
+                                messages.showUndo(CompetitionFormat.handed(p.name, item)) { scope.launch { repo.setHanded(p.id, item.id, false) } }
+                            }
+                        },
+                        onCopied = { messages.show(CompetitionFormat.COPIED) },
+                    )
                 } else {
-                    ListCard {
-                        shown.forEachIndexed { index, p ->
-                            if (index > 0) RowDivider()
-                            ParticipantRow(c, p, resultsOf(p.clientId), onOpen = { openEntry = p.id }) { itemId, handed ->
-                                scope.launch { repo.setHanded(p.id, itemId, handed) }
+                    Spacer(Modifier.height(Dimens.space4))
+                    PrimaryButton(CompetitionFormat.PICK, { shell.open(CompetitionRoute.pick(id)) }, Modifier.fillMaxWidth().testTag(COMPETITION_PICK_TAG))
+                    FormLabelSpaced(CompetitionFormat.participantsTitle(participants.size))
+                    if (participants.isEmpty()) {
+                        Text(CompetitionFormat.NO_PARTICIPANTS, style = MaterialTheme.typography.bodyLarge, color = colors.textMuted)
+                    } else {
+                        ListCard {
+                            participants.forEachIndexed { index, p ->
+                                if (index > 0) RowDivider()
+                                ParticipantRow(c, p, resultsOf(p.clientId), onOpen = { openEntry = p.id }) { itemId, handed ->
+                                    scope.launch { repo.setHanded(p.id, itemId, handed) }
+                                }
                             }
                         }
                     }
@@ -237,6 +275,103 @@ internal fun CompetitionCard(
                 shareText(text)
             }, onClose = { sharing = false })
         }
+    }
+}
+
+/** «Собрано 9 000 из 13 500 ₽» и зелёная полоса: отметили «сдал» — полоса подъезжает (шаг 5.42). */
+@Composable
+private fun CollectedCard(collected: Collected) {
+    val colors = PersonalkaTheme.colors
+    val part = if (collected.total > 0) (collected.got.toDouble() / collected.total).toFloat().coerceIn(0f, 1f) else 0f
+    val shown by animateFloatAsState(part, motionSpec(Motion.MEDIUM))
+    ListCard(Modifier.padding(top = Dimens.space2)) {
+        Column(Modifier.padding(Dimens.space4), verticalArrangement = Arrangement.spacedBy(Dimens.space3)) {
+            Text(
+                CompetitionFormat.collected(collected),
+                Modifier.testTag(COMPETITION_COLLECTED_TAG),
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.text,
+            )
+            Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(colors.surfaceAlt)) {
+                if (shown > 0f) Box(Modifier.fillMaxWidth(shown).fillMaxHeight().clip(RoundedCornerShape(4.dp)).background(colors.done))
+            }
+        }
+    }
+}
+
+/**
+ * Сбор по одному пункту (шаг 5.42): «Не сдали взнос 1 500 ₽», под ним — кто, со стартами и флажком. Нажатие на строку —
+ * сдал: видно галочку, строка уходит, внизу «Отменить». Под списком — «Скопировать список»; никого не осталось —
+ * «Взнос сдали все».
+ */
+@Composable
+private fun OwingList(c: Competition, item: CollectItem, participants: List<Participant>, onHanded: (Participant) -> Unit, onCopied: () -> Unit) {
+    val colors = PersonalkaTheme.colors
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    val left = participants.filter { item.id !in it.handedIn }
+    // Другой пункт — другой список: он появляется сразу, без ухода строк прежнего.
+    key(item.id) {
+        AnimatedVisibility(left.isNotEmpty(), enter = rowEnter(), exit = rowLeave()) {
+            Column {
+                FormLabelSpaced(CompetitionFormat.owingTitle(item))
+                ListCard {
+                    participants.forEach { p ->
+                        key(p.id) {
+                            val owes = item.id !in p.handedIn
+                            AnimatedVisibility(owes, enter = rowEnter(), exit = rowLeave()) {
+                                Column {
+                                    if (p.id != left.firstOrNull()?.id) RowDivider()
+                                    OwingRow(p, handed = !owes) { onHanded(p) }
+                                }
+                            }
+                        }
+                    }
+                }
+                PrimaryButton(
+                    CompetitionFormat.COPY,
+                    {
+                        clipboard.setText(AnnotatedString(CompetitionFormat.owingText(c, item, participants)))
+                        onCopied()
+                    },
+                    Modifier.fillMaxWidth().padding(top = Dimens.space4).testTag(COMPETITION_COPY_TAG),
+                    icon = PIcons.ContentCopy,
+                )
+            }
+        }
+        AnimatedVisibility(left.isEmpty(), enter = rowEnter(), exit = rowLeave()) {
+            Row(
+                Modifier.padding(top = Dimens.space6),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Dimens.space2),
+            ) {
+                Icon(PIcons.CheckCircle, contentDescription = null, tint = colors.done, modifier = Modifier.size(22.dp))
+                Text(CompetitionFormat.allHanded(item), style = MaterialTheme.typography.bodyLarge, color = colors.text)
+            }
+        }
+    }
+}
+
+/** Кто не сдал: имя, старты и флажок справа; нажимается вся строка. */
+@Composable
+private fun OwingRow(p: Participant, handed: Boolean, onHanded: () -> Unit) {
+    val colors = PersonalkaTheme.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp)
+            // Вибрацию даёт сообщение с «Отменить»: здесь она была бы второй подряд. Уходящую строку не нажать.
+            .toggleable(value = handed, enabled = !handed, role = Role.Checkbox) { onHanded() }
+            .testTag(participantTag(p.name.short))
+            .padding(horizontal = Dimens.space4, vertical = Dimens.space2),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Dimens.space3),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(p.name.short, style = MaterialTheme.typography.labelLarge, color = colors.text)
+            Text(CompetitionFormat.starts(p.starts.map { it.event to null }), style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+        }
+        CheckBox(handed)
     }
 }
 

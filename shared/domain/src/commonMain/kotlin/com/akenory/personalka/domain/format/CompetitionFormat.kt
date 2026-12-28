@@ -83,6 +83,9 @@ object CompetitionFormat {
     /** «Собрано 9 000 из 12 000 ₽». */
     fun collected(c: Collected): String = "Собрано ${MoneyFormat.amount(c.got)} из ${MoneyFormat.rub(c.total)}"
 
+    /** Подпись списка в карточке: «Участники · 9». */
+    fun participantsTitle(n: Int): String = "Участники · $n"
+
     // --- Срок сдачи и сбор (шаг 5.42) ---
 
     /** Под шапкой карточки: «Сдать до пт 08.01»; срока нет или собирать нечего — `null`. */

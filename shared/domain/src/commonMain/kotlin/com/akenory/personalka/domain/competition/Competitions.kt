@@ -214,6 +214,10 @@ object CompetitionRules {
         }
     }
 
+    /** С какого дня открыть календарь «Сдать до», пока срока нет: за неделю до соревнования [date], но не раньше сегодня. */
+    fun dueGuess(date: LocalDate, today: LocalDate): LocalDate =
+        maxOf(date.minus(REMIND_DAYS, DateTimeUnit.DAY), minOf(today, date))
+
     /** Есть ли что собирать: без пунктов срока в форме нет. */
     fun hasItems(items: List<ItemInput>): Boolean = items.any { !it.isBlank() }
 
@@ -329,6 +333,10 @@ object CompetitionRules {
         }
         .sortedWith(compareBy({ it.competition.date }, { ClientRules.key(it.competition.name) }))
         .take(CLIENT_STARTS)
+
+    /** Клиент сдал не всё, а до срока не больше [REMIND_DAYS] дней или срок вышел: строка в его карточке — красным. */
+    fun hurry(start: ClientStart, today: LocalDate): Boolean =
+        start.owed.isNotEmpty() && today >= start.competition.collectBy.minus(REMIND_DAYS, DateTimeUnit.DAY)
 
     /** Отметки участника после изменения пунктов: остаются только существующие пункты. */
     fun keepHanded(handedIn: Set<String>, items: List<CollectItem>): Set<String> = handedIn.intersect(items.map { it.id }.toSet())

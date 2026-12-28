@@ -215,6 +215,7 @@ fun ClientsScreen(
     cabinet: CabinetTools? = null,
     onFindTime: ((String) -> Unit)? = null,
     onReport: ((String) -> Unit)? = null,
+    onCompetition: ((String) -> Unit)? = null,
 ) {
     val wide = LocalWide.current
     val scroll = rememberLazyListState()
@@ -264,6 +265,7 @@ fun ClientsScreen(
                         onForm = onForm,
                         cabinet = cabinet,
                         onReport = onReport,
+                        onCompetition = onCompetition,
                         // На разложенном у первого экрана «Назад» нет: список и так слева. Пришли из тренировки — есть.
                         onBack = if (!wide || stack.size > 1 || shell.linked) nav::back else null,
                     )
@@ -329,6 +331,7 @@ private fun ClientDetail(
     onForm: (String) -> Unit,
     cabinet: CabinetTools?,
     onReport: ((String) -> Unit)?,
+    onCompetition: ((String) -> Unit)?,
     onBack: (() -> Unit)?,
 ) {
     when (screen) {
@@ -336,6 +339,7 @@ private fun ClientDetail(
             screen.clientId, rows, clients, forms, nav, messages, scope, now, onForm, onBack, followup, waiting, cabinet,
             startTab = if (screen.info) CardTab.INFO else CardTab.TRAININGS,
             onReport = onReport,
+            onCompetition = onCompetition,
         )
         is ClientScreen.Wait -> WaitEditor(screen.entryId, screen.clientId, rows, followup, clients, nav, messages, scope, now.date, voice)
         is ClientScreen.New -> ClientEditor(

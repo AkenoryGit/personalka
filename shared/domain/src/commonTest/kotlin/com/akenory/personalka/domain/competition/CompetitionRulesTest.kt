@@ -10,6 +10,7 @@ import com.akenory.personalka.domain.result.SwimEvent
 import kotlinx.datetime.LocalDate
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -201,6 +202,26 @@ class CompetitionRulesTest {
         assertTrue(CompetitionRules.problems("Кубок", emptyList(), emptyList(), date, LocalDate(2027, 1, 17)).isEmpty())
         assertNull(CompetitionRules.draft("Кубок", date, 50, "", emptyList(), emptyList(), LocalDate(2027, 1, 8))!!.due)
         assertEquals(LocalDate(2027, 1, 8), CompetitionRules.draft("Кубок", date, 50, "", emptyList(), items, LocalDate(2027, 1, 8))!!.due)
+    }
+
+    @Test
+    fun clientLineTurnsRedAWeekBeforeTheDeadline() {
+        val c = cup("a", LocalDate(2027, 1, 16), due = LocalDate(2027, 1, 8))
+        val owes = ClientStart(c, p("1", "Петров", "paper"), listOf(fee))
+        assertFalse(CompetitionRules.hurry(owes, LocalDate(2026, 12, 31)))
+        assertTrue(CompetitionRules.hurry(owes, LocalDate(2027, 1, 1)))
+        assertTrue(CompetitionRules.hurry(owes, LocalDate(2027, 1, 10)))
+        // Сдал всё — торопить не с чем.
+        assertFalse(CompetitionRules.hurry(ClientStart(c, p("1", "Петров", "fee", "paper"), emptyList()), LocalDate(2027, 1, 8)))
+    }
+
+    @Test
+    fun deadlineCalendarOpensAWeekBeforeTheDayButNotInThePast() {
+        val today = LocalDate(2027, 1, 4)
+        assertEquals(LocalDate(2027, 1, 9), CompetitionRules.dueGuess(LocalDate(2027, 1, 16), today))
+        assertEquals(today, CompetitionRules.dueGuess(LocalDate(2027, 1, 8), today))
+        // Соревнование уже прошло — его день, а не сегодня: позже срок не поставить.
+        assertEquals(LocalDate(2027, 1, 2), CompetitionRules.dueGuess(LocalDate(2027, 1, 2), today))
     }
 
     @Test

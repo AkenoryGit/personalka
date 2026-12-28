@@ -198,6 +198,8 @@ fun SectionScreen(
                 shell.select(Section.MORE)
                 shell.reset(MoreItem.RECONCILE.route)
             },
+            // «Собрать к …» (шаг 5.42): «Назад» из соревнования возвращает на «Главную».
+            onCompetition = { id -> shell.openLinked(Section.MORE, CompetitionRoute.owing(id)) },
             onEdit = { id -> onForm(TrainingFormKey.edit(id)) },
             onClient = openClientLinked,
             onClientInfo = { id ->
@@ -268,7 +270,7 @@ fun SectionScreen(
             shell.select(Section.MORE)
             shell.reset(ReportsRoute.ROOT)
             shell.open(ReportsRoute.forClient(id))
-        })
+        }, onCompetition = { id -> shell.openLinked(Section.MORE, CompetitionRoute.card(id)) })
         Section.SALARY -> SalaryScreen(settings, account, now.date, messages, scope, shareText, advanceAsk, { onAdvanceAsk(false) }, { openSlots(SlotsRoute.ROOT) }) {
             shell.select(Section.MORE)
             shell.reset(SettingsRoute.RATES)

@@ -20,6 +20,7 @@ import com.akenory.personalka.domain.client.ClientDraft
 import com.akenory.personalka.domain.client.ClientName
 import com.akenory.personalka.domain.client.ClientRules
 import com.akenory.personalka.domain.competition.CompetitionDraft
+import com.akenory.personalka.domain.competition.CompetitionRules
 import com.akenory.personalka.domain.restriction.BlockKind
 import com.akenory.personalka.domain.restriction.Restriction
 import com.akenory.personalka.domain.restriction.RestrictionDraft
@@ -519,7 +520,7 @@ class HelperTools(private val helper: Helper) {
         }
 
         // --- Соревнования и результаты ---
-        tool("get_competitions", "Соревнования", "Соревнования с участниками, стартами и результатами.", Effect.READ, { date("from", "С даты") }) { a ->
+        tool("get_competitions", "Соревнования", "Соревнования с участниками, стартами и результатами: что собрать (collect), к какому дню (due_date) и кто что ещё не сдал (not_handed_in).", Effect.READ, { date("from", "С даты") }) { a ->
             val from = a.date("from")
             val rows = competitions.rows.first().filter { from == null || it.competition.date >= from }
             buildJsonObject {
@@ -527,10 +528,12 @@ class HelperTools(private val helper: Helper) {
                     rows.forEach { r ->
                         addJsonObject {
                             put("competition_id", r.competition.id); put("name", r.competition.name); put("date", r.competition.date.toString()); put("pool_m", r.competition.poolM); put("place", r.competition.place)
+                            put("due_date", r.competition.due?.toString()); putJsonArray("collect") { r.competition.items.forEach { add(it.title) } }
                             putJsonArray("participants") {
                                 r.participants.forEach { p ->
                                     addJsonObject {
                                         put("client_id", p.clientId); put("name", p.name.short)
+                                        putJsonArray("not_handed_in") { CompetitionRules.owed(r.competition.items, p).forEach { add(it.title) } }
                                         putJsonArray("starts") {
                                             p.starts.forEach { s ->
                                                 addJsonObject {
@@ -551,17 +554,21 @@ class HelperTools(private val helper: Helper) {
             "save_competition", "Создать или изменить соревнование", "Без competition_id — новое. Меняются только переданные поля; участников можно добавлять и убирать.", Effect.CHANGE,
             {
                 text("competition_id", "id из get_competitions"); text("name", "Название"); date("date", "Дата"); int("pool_m", "Бассейн, м: 25 или 50"); text("place", "Место")
+                date("due_date", "Сдать до: последний день для взносов и справок, не позже дня соревнования; пустая строка — убрать срок")
                 list("add_clients", "Добавить участников"); list("remove_clients", "Убрать участников"); confirm()
             },
         ) { a ->
             val id = a.text("competition_id")?.ifEmpty { null }
             val was = id?.let { competitions.row(it).first()?.competition ?: refuse("Такого соревнования нет") }
+            val date = a.date("date") ?: was?.date ?: refuse("Не хватает «date»")
+            val due = if (a.text("due_date") == "") null else a.date("due_date") ?: was?.due
+            if (due != null && due > date) refuse("«due_date»: ${CompetitionRules.DUE_LATE.lowercase()} $date")
             val draft = CompetitionDraft(
-                a.text("name")?.ifEmpty { null } ?: was?.name ?: refuse("Не хватает «name»"), a.date("date") ?: was?.date ?: refuse("Не хватает «date»"),
-                (a.int("pool_m") ?: was?.poolM ?: 25).also { if (it != 25 && it != 50) refuse("Бассейн — 25 или 50 м") }, a.text("place") ?: was?.place, was?.rules.orEmpty(), was?.items.orEmpty(),
+                a.text("name")?.ifEmpty { null } ?: was?.name ?: refuse("Не хватает «name»"), date,
+                (a.int("pool_m") ?: was?.poolM ?: 25).also { if (it != 25 && it != 50) refuse("Бассейн — 25 или 50 м") }, a.text("place") ?: was?.place, was?.rules.orEmpty(), was?.items.orEmpty(), due,
             )
             val saved = id ?: competitions.create(draft)
-            if (was != null && draft != CompetitionDraft(was.name, was.date, was.poolM, was.place, was.rules, was.items)) competitions.update(saved, draft)
+            if (was != null && draft != CompetitionDraft(was.name, was.date, was.poolM, was.place, was.rules, was.items, was.due)) competitions.update(saved, draft)
             a.list("add_clients")?.map { client(it).id }?.let { competitions.add(saved, it) }
             a.list("remove_clients")?.forEach { q ->
                 val who = client(q)

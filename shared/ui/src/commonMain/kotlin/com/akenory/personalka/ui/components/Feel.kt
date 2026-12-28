@@ -1,11 +1,17 @@
 package com.akenory.personalka.ui.components
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -81,6 +87,23 @@ fun FeelProvider(state: FeelState, content: @Composable () -> Unit) {
 @Composable
 fun <T> motionSpec(millis: Int = Motion.SHORT): FiniteAnimationSpec<T> =
     if (LocalMotion.current) tween(millis, easing = FastOutSlowInEasing) else snap()
+
+/**
+ * Строка уходит из списка сделанного (шаг 5.42): сперва видно, как встала галочка, потом строка тает, и нижние
+ * поднимаются на её место. Анимации выключены — уходит сразу.
+ */
+@Composable
+fun rowLeave(): ExitTransition =
+    if (LocalMotion.current) {
+        fadeOut(tween(Motion.MEDIUM, delayMillis = Motion.SHORT)) + shrinkVertically(tween(Motion.MEDIUM, delayMillis = Motion.SHORT, easing = FastOutSlowInEasing))
+    } else {
+        ExitTransition.None
+    }
+
+/** Строка вернулась («Отменить»): место раздвигается, и она проявляется. */
+@Composable
+fun rowEnter(): EnterTransition =
+    if (LocalMotion.current) fadeIn(tween(Motion.MEDIUM)) + expandVertically(tween(Motion.MEDIUM, easing = FastOutSlowInEasing)) else EnterTransition.None
 
 /**
  * Сумма «докатывается» до новой, когда изменилась на глазах (отметили тренировку). Первый показ — сразу готовая сумма.
