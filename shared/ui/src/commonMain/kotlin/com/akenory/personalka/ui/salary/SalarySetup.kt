@@ -114,6 +114,7 @@ fun SalaryScreen(
     advanceAsk: Boolean = false,
     onAdvanceShown: () -> Unit = {},
     onSlots: (() -> Unit)? = null,
+    onMonthResult: ((YearMonth) -> Unit)? = null,
     onRates: () -> Unit,
 ) {
     val schemes by remember(settings) { settings.salary.schemes }.collectAsState(initial = null)
@@ -126,7 +127,7 @@ fun SalaryScreen(
         SalarySetupWizard(settings, loadedPlaces.filter { !it.archived }, loadedTypes.filter { !it.archived }, openFeatures(account, today), today, messages, scope)
         return
     }
-    SalaryMonthScreen(settings, today, messages, scope, onRates, shareText, advanceAsk, onAdvanceShown, onSlots)
+    SalaryMonthScreen(settings, today, messages, scope, onRates, shareText, advanceAsk, onAdvanceShown, onSlots, onMonthResult)
 }
 
 /**

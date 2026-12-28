@@ -53,6 +53,9 @@
 			</array>
 		</dict>
 	</array>
+	<!-- «Сохранить изображение» в окне «Поделиться» (итог месяца, шаг 5.55): без этой строки iPhone закрывает приложение. -->
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Чтобы сохранить картинку с итогом месяца в «Фото».</string>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
 	<key>ITSAppUsesNonExemptEncryption</key>

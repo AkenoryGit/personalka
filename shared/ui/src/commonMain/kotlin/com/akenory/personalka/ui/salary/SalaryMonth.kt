@@ -1,5 +1,6 @@
 package com.akenory.personalka.ui.salary
 
+import com.akenory.personalka.ui.month.MonthResultLink
 import com.akenory.personalka.ui.theme.AuroraSolid
 import com.akenory.personalka.ui.components.auroraTone
 import androidx.compose.foundation.layout.RowScope
@@ -174,6 +175,7 @@ internal fun SalaryMonthScreen(
     advanceAsk: Boolean = false,
     onAdvanceShown: () -> Unit = {},
     onSlots: (() -> Unit)? = null,
+    onMonthResult: ((YearMonth) -> Unit)? = null,
 ) {
     var monthText by rememberSaveable { mutableStateOf(today.yearMonth.toString()) }
     val month = YearMonth.parse(monthText)
@@ -270,6 +272,7 @@ internal fun SalaryMonthScreen(
                         onPlan = { planOpen = true },
                         onAdjust = { adjusting = it },
                         onSlots = onSlots,
+                        onResult = onMonthResult?.takeIf { remember(loaded, today) { loaded.hasResult(today) } }?.let { open -> { open(loaded.view.month) } },
                     )
                     SalaryTab.PAYOUTS -> PayoutsTab(loaded, today, onAdvance = { advanceOpen = true })
                     SalaryTab.COLLEAGUES -> ColleaguesTab(
@@ -499,9 +502,12 @@ private fun MonthTab(
     onPlan: () -> Unit,
     onAdjust: (String) -> Unit,
     onSlots: (() -> Unit)? = null,
+    onResult: (() -> Unit)? = null,
 ) {
     val view = data.view
     EarnedCard(view, onPlan, onSlots)
+    // Итог прошедшего месяца карточкой (5.22, шаг 5.55): с «Главной» он уходит, здесь остаётся.
+    onResult?.let { MonthResultLink(it) }
     data.direct?.let { DirectCard(it) }
     view.tiers?.let { TierCard(it, view.period, data) }
     ChartCard(data, day, onDay, onPeriod)

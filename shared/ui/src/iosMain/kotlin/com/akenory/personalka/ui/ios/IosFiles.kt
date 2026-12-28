@@ -1,5 +1,7 @@
 package com.akenory.personalka.ui.ios
 
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asSkiaBitmap
 import com.akenory.personalka.data.backup.IosBookmarks
 import com.akenory.personalka.data.backup.toByteArray
 import com.akenory.personalka.data.backup.toNSData
@@ -7,6 +9,8 @@ import com.akenory.personalka.ui.settings.PlatformFiles
 import com.akenory.personalka.ui.settings.SharedFile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import org.jetbrains.skia.EncodedImageFormat
+import org.jetbrains.skia.Image
 import platform.Foundation.NSData
 import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
@@ -66,6 +70,12 @@ object IosFiles : PlatformFiles {
         val url = NSURL.fileURLWithPath(NSTemporaryDirectory() + name)
         if (!bytes.toNSData().writeToURL(url, atomically = true)) return
         present(UIActivityViewController(listOf(url), null))
+    }
+
+    /** Итог месяца (5.22): картинка — тем же файлом PNG, что на Android. */
+    override fun shareImage(name: String, image: ImageBitmap) {
+        val png = Image.makeFromBitmap(image.asSkiaBitmap()).encodeToData(EncodedImageFormat.PNG) ?: return
+        share(name, "image/png", png.bytes)
     }
 
     fun shareText(text: String) = present(UIActivityViewController(listOf(text), null))

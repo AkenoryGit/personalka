@@ -1,17 +1,26 @@
 package com.akenory.personalka.android
 
+import android.content.ClipData
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.core.content.FileProvider
+import androidx.lifecycle.lifecycleScope
 import com.akenory.personalka.ui.settings.PlatformFiles
 import com.akenory.personalka.ui.settings.SharedFile
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 /**
@@ -109,7 +118,19 @@ class AndroidFiles(private val activity: ComponentActivity) : PlatformFiles {
             .setType(mime)
             .putExtra(Intent.EXTRA_STREAM, uri)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        // Окно «Поделиться» показывает саму картинку, когда получает её ещё и здесь.
+        send.clipData = ClipData.newRawUri(null, uri)
         activity.startActivity(Intent.createChooser(send, name))
+    }
+
+    /** Итог месяца (5.22): PNG собирается не на экранном потоке — кнопка под пальцем не застывает. */
+    override fun shareImage(name: String, image: ImageBitmap) {
+        activity.lifecycleScope.launch {
+            val bytes = withContext(Dispatchers.Default) {
+                ByteArrayOutputStream().also { image.asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+            }
+            if (bytes.isNotEmpty()) share(name, "image/png", bytes)
+        }
     }
 
     /** Название папки для строки «Папка для копий»: «Personalka», «Download». */

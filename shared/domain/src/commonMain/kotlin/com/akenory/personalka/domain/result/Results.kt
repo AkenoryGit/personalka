@@ -164,6 +164,20 @@ object ResultRules {
     }
 
     /**
+     * Сколько личных рекордов клиент поставил с [from] по [to] (шаг 5.55): каждый результат быстрее всех прежних на своей
+     * дистанции. Первый на дистанции — не рекорд, как и в сообщении «Личный рекорд» (5.11). [results] — все его результаты.
+     */
+    fun recordsSet(results: List<ResultItem>, from: LocalDate, to: LocalDate): Int =
+        results.groupBy { it.event }.values.sumOf { list ->
+            var best: Int? = null
+            list.sortedWith(compareBy({ it.date }, { it.id })).count { r ->
+                val before = best
+                best = minOf(before ?: r.timeCs, r.timeCs)
+                before != null && r.timeCs < before && r.date in from..to
+            }
+        }
+
+    /**
      * Лучший результат на дистанции [event] (стиль, метры и бассейн) за всё время до дня [before] — заявочное время
      * соревнования (5.21): результаты самого соревнования и после него не в счёт. Одинаковое время — показанное раньше.
      */

@@ -1,10 +1,12 @@
 package com.akenory.personalka.ui.reports
 
+import com.akenory.personalka.domain.report.MonthResultRules
 import com.akenory.personalka.ui.components.RaisedIconButton
 import com.akenory.personalka.ui.components.ChooserRow
 import com.akenory.personalka.data.prefs.DevicePrefs
 import com.akenory.personalka.domain.backup.Xlsx
 import com.akenory.personalka.domain.format.GroupReportFormat
+import com.akenory.personalka.ui.month.MonthResultLink
 import com.akenory.personalka.ui.settings.PlatformFiles
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -149,6 +151,7 @@ internal fun ReportsScreen(
     initialClient: String? = null,
     prefs: DevicePrefs? = null,
     files: PlatformFiles? = null,
+    onMonthResult: ((YearMonth) -> Unit)? = null,
 ) {
     val today = now.date
     // Вкладка и клиент (шаг 5.3к): из карточки клиента «⋮ → Отчёт» открывает «Клиент» с ним и текущим месяцем.
@@ -364,7 +367,13 @@ internal fun ReportsScreen(
                                 tabText = ReportTab.CLIENT.name
                             },
                         )
-                        table != null -> TableContent(table, names) { openRow = keyText(it) }
+                        table != null -> TableContent(
+                            table,
+                            names,
+                            // Итог месяца карточкой (5.22, шаг 5.55) — у прошедшего месяца целиком.
+                            onResult = onMonthResult?.takeIf { period == ReportPeriod.MONTH && MonthResultRules.available(month, today, table.items.values) }
+                                ?.let { open -> { open(month) } },
+                        ) { openRow = keyText(it) }
                         yearView != null -> YearContent(yearView, names, what, wide, onWhat = { whatText = it?.let(::keyText) }) { m ->
                             monthText = m.toString()
                             periodText = ReportPeriod.MONTH.name
@@ -445,7 +454,7 @@ internal fun ReportsScreen(
 
 /** Отчёт месяца или своего периода: строки, итог, «впереди по расписанию». */
 @Composable
-private fun TableContent(table: ReportTable, names: ReportNames, onRow: (ReportKey) -> Unit) {
+private fun TableContent(table: ReportTable, names: ReportNames, onResult: (() -> Unit)? = null, onRow: (ReportKey) -> Unit) {
     val colors = PersonalkaTheme.colors
     ReportFormat.countedTo(table)?.let { Muted(it) }
     if (table.isEmpty) {
@@ -477,6 +486,7 @@ private fun TableContent(table: ReportTable, names: ReportNames, onRow: (ReportK
             )
             if (table.ptCount > 0) Muted(ReportFormat.totalLine(table))
         }
+        onResult?.let { MonthResultLink(it) }
     }
     if (table.waiting > 0) Muted(ReportFormat.waiting(table.waiting))
     if (table.ahead > 0) Muted(ReportFormat.ahead(table.ahead))

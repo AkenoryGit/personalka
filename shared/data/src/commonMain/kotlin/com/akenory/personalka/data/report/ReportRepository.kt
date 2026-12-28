@@ -4,6 +4,7 @@ import com.akenory.personalka.data.backup.BackupMade
 import com.akenory.personalka.data.backup.BackupPlatform
 import com.akenory.personalka.data.groups.member
 import com.akenory.personalka.data.groups.sharing
+import com.akenory.personalka.data.results.toItem
 import com.akenory.personalka.domain.backup.Xlsx
 import com.akenory.personalka.domain.format.GroupReportFormat
 import com.akenory.personalka.domain.format.SalaryFormat
@@ -28,6 +29,8 @@ import com.akenory.personalka.domain.model.ClientStatus
 import com.akenory.personalka.domain.report.ClientParticipation
 import com.akenory.personalka.domain.report.ClientReport
 import com.akenory.personalka.domain.report.ClientReportRules
+import com.akenory.personalka.domain.report.MonthResult
+import com.akenory.personalka.domain.report.MonthResultRules
 import com.akenory.personalka.domain.format.CalendarFormat
 import com.akenory.personalka.domain.format.ReportFormat
 import com.akenory.personalka.domain.money.SalaryYearRules
@@ -44,6 +47,7 @@ import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
+import kotlinx.datetime.YearMonth
 import kotlinx.datetime.atTime
 import kotlinx.datetime.plus
 
@@ -182,6 +186,24 @@ class ReportRepository(private val db: PersonalkaDatabase, private val salary: S
         GroupReportView(
             report,
             reportGroups.filter { it.id in withTrainings }.sortedBy { ClientRules.key(it.name) }.map { it.id to it.name },
+        )
+    }.flowOn(Dispatchers.Default)
+
+    /**
+     * Итог месяца [month] карточкой (5.22, шаг 5.55): те же тренировки, что в отчёте месяца, кто на них пришёл, рекорды
+     * всех клиентов и выполнение плана из «Зарплаты». Сумм и имён в ответе нет.
+     */
+    fun monthResult(month: YearMonth, today: LocalDate): Flow<MonthResult> = combine(
+        salary.month(month, today),
+        trainingDao.observeParticipationsBetween(month.firstDay.atTime(LocalTime(0, 0)), month.lastDay.plus(1, DateTimeUnit.DAY).atTime(LocalTime(0, 0))),
+        db.competitionDao().observeResults(),
+    ) { data, participations, results ->
+        MonthResultRules.build(
+            month = month,
+            items = data.reportPairs().flatMap { (input, pay) -> ReportRules.items(input, pay) },
+            attended = participations.filter { it.status == ParticipationStatus.ATTENDED }.groupBy({ it.trainingId }, { it.clientId }).mapValues { it.value.toSet() },
+            results = results.groupBy { it.clientId }.values.map { list -> list.map { it.toItem() } },
+            planPercent = data.view.percent,
         )
     }.flowOn(Dispatchers.Default)
 

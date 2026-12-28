@@ -1,5 +1,7 @@
 package com.akenory.personalka.ui.home
 
+import com.akenory.personalka.domain.report.MonthResult
+import com.akenory.personalka.ui.month.MonthOfferBlock
 import com.akenory.personalka.ui.theme.Motion
 import com.akenory.personalka.ui.components.rollingAmount
 import com.akenory.personalka.ui.components.motionSpec
@@ -157,6 +159,7 @@ import kotlinx.coroutines.launch
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.YearMonth
 import kotlinx.datetime.plus
 
 internal const val NEAREST_TAG = "home-nearest"
@@ -402,6 +405,8 @@ fun homeTodos(
  * @param onForm «Записать» в окне «Без записи» — форма тренировки.
  * @param consents окно «Удалить данные клиента» (шаг 3.16а): отозванные согласия.
  * @param hideMoney суммы скрыты глазом у «Денег» (шаг 5.52); [onHideMoney] — скрыть или показать.
+ * @param monthResult итог прошлого месяца под «Деньгами» (5.22, шаг 5.55); `null` — предлагать нечего. [onMonthResult] —
+ *   открыть карточку, [onHideMonthResult] — строку смахнули.
  */
 @Composable
 fun HomeScreen(
@@ -435,6 +440,9 @@ fun HomeScreen(
     onConsentDone: ((ConsentDue, Boolean) -> Unit)? = null,
     hideMoney: Boolean = false,
     onHideMoney: (Boolean) -> Unit = {},
+    monthResult: MonthResult? = null,
+    onMonthResult: (YearMonth) -> Unit = {},
+    onHideMonthResult: (YearMonth) -> Unit = {},
 ) {
     val wide = LocalWide.current
     var noticesOpen by rememberSaveable { mutableStateOf(false) }
@@ -478,7 +486,11 @@ fun HomeScreen(
     @Composable
     fun Blocks(laterRow: Boolean) {
         // «Деньги» — первыми (просьба Дмитрия 26.10.2026): сегодня и месяц видны сразу.
-        money?.let { MoneyBlock(it, today, onSalary, hideMoney, onHideMoney) }
+        // Итог месяца — в той же колонке: строка уходит вместе со своим отступом, без скачка.
+        if (money != null || monthResult != null) Column {
+            money?.let { MoneyBlock(it, today, onSalary, hideMoney, onHideMoney) }
+            MonthOfferBlock(monthResult, onMonthResult, onHideMonthResult)
+        }
         NearestBlock(
             nearest = nearest,
             card = nearestCard?.takeIf { it.id == nearest?.id },

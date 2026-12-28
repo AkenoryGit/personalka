@@ -22,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -72,6 +73,9 @@ interface PlatformFiles {
 
     /** Отправить файл: мессенджер, почта, облако, календарь. */
     fun share(name: String, mime: String, bytes: ByteArray)
+
+    /** Отправить картинку [image] файлом PNG (итог месяца, 5.22). */
+    fun shareImage(name: String, image: ImageBitmap) {}
 
     /** Выбрать PDF-отчёт 1С (шаг 4.2б): ответ — имя файла (в нём время выгрузки, ТЗ 8.1) и содержимое. */
     fun openReport(onOpened: (SharedFile) -> Unit) = openFile { onOpened(SharedFile("", it)) }

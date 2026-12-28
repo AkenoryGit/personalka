@@ -1,8 +1,11 @@
 package com.akenory.personalka.ui
 
+import com.akenory.personalka.domain.format.MonthResultFormat
 import com.akenory.personalka.ui.components.FeelProvider
 import com.akenory.personalka.ui.components.FeelState
 import com.akenory.personalka.domain.format.ClientFormat
+import com.akenory.personalka.ui.month.MonthResultScreen
+import com.akenory.personalka.ui.month.MonthResults
 import com.akenory.personalka.ui.theme.screenBackground
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -84,6 +87,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.YearMonth
 import kotlinx.datetime.plus
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.yearMonth
@@ -164,6 +168,10 @@ fun App(
         var calendarSearch by rememberSaveable { mutableStateOf(false) }
         // Открытый дневник (5.7) — поверх всего: его открывают карточка, «Ближайшая» и «Нужно сделать».
         var diary by rememberSaveable { mutableStateOf<String?>(null) }
+        // Итог месяца (5.22, шаг 5.55) — тоже поверх всего; [monthFromHome] — открыт с «Главной», где больше не появится.
+        val monthResults = remember(prefs) { MonthResults(prefs) }
+        var monthOpen by rememberSaveable { mutableStateOf<String?>(null) }
+        var monthFromHome by rememberSaveable { mutableStateOf(false) }
         // День, который «Главная» попросила открыть в «Календаре».
         var calendarDay by rememberSaveable { mutableStateOf<String?>(null) }
         // «Главная» (5.2): тренировки и «Нужно сделать» считаются здесь — счётчик дел виден на значке из любого раздела.
@@ -265,6 +273,8 @@ fun App(
         // Папка была выбрана ещё до остановки «Копия»: тогда знакомство только говорит, куда ложится копия.
         var folderBefore by rememberSaveable { mutableStateOf(false) }
         val salaryNeeded = tourSchemes?.let(SalarySetupRules::needed) ?: true
+        // Где открыть итог месяца снова: «Зарплата», а пока она не настроена — «Отчёты».
+        val monthPlace = if (salaryNeeded) MonthResultFormat.IN_REPORTS else MonthResultFormat.IN_SALARY
         val folderChosen = backupState?.folder != null
         // Пустой час первой остановки: сегодня, а если сегодня места нет (вечер, всё занято) — завтра с начала дня.
         val tourHours = tourCalendar
@@ -469,6 +479,7 @@ fun App(
                     // «Назад» при открытой форме закрывает форму, а не экран под ней.
                     backHandler(form != null) { form = null }
                     backHandler(diary != null) { diary = null }
+                    backHandler(monthOpen != null) { monthOpen = null }
                     AppShell(
                         shell = shell,
                         messages = messages,
@@ -540,6 +551,13 @@ fun App(
                             },
                             about = about,
                             feel = feel,
+                            monthResults = monthResults,
+                            monthPlace = monthPlace,
+                            onMonthResult = { month, fromHome ->
+                                monthResults.see(month)
+                                monthFromHome = fromHome
+                                monthOpen = month.toString()
+                            },
                         )
                     }
                     form?.let { key ->
@@ -588,8 +606,18 @@ fun App(
                             onClose = { diary = null },
                         )
                     }
+                    monthOpen?.let { month ->
+                        MonthResultScreen(
+                            month = YearMonth.parse(month),
+                            today = now.date,
+                            reports = settings.reports,
+                            files = backup?.files,
+                            where = monthPlace.takeIf { monthFromHome },
+                            onClose = { monthOpen = null },
+                        )
+                    }
                     val stop = tour.stop
-                    val tourHidden = form != null || diary != null || askNoBackup ||
+                    val tourHidden = form != null || diary != null || monthOpen != null || askNoBackup ||
                         stop == TourStop.SALARY && salaryStarted && shell.section == Section.SALARY
                     if (stop != null && !tourHidden) {
                         TourOverlay(tour, tourCard(stop))

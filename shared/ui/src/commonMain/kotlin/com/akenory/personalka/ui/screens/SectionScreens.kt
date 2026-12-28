@@ -19,7 +19,9 @@ import com.akenory.personalka.data.settings.SettingsRepository
 import com.akenory.personalka.domain.about.AppTheme
 import com.akenory.personalka.domain.cabinet.ConsentDue
 import com.akenory.personalka.domain.calendar.ZoneKind
+import com.akenory.personalka.domain.format.MonthResultFormat
 import com.akenory.personalka.domain.money.SalarySetupRules
+import com.akenory.personalka.domain.report.MonthResultRules
 import com.akenory.personalka.ui.about.AboutScreen
 import com.akenory.personalka.ui.about.AboutTools
 import com.akenory.personalka.ui.calendar.CalendarScreen
@@ -38,6 +40,7 @@ import com.akenory.personalka.ui.groups.GroupsScreen
 import com.akenory.personalka.ui.home.HomeMoney
 import com.akenory.personalka.ui.home.HomeScreen
 import com.akenory.personalka.ui.home.HomeTodo
+import com.akenory.personalka.ui.month.MonthResults
 import com.akenory.personalka.ui.reconcile.ReconcileScreen
 import com.akenory.personalka.ui.reconcile.Report1cResultScreen
 import com.akenory.personalka.ui.reconcile.Report1cRoute
@@ -60,8 +63,10 @@ import com.akenory.personalka.ui.training.VoiceInput
 import com.akenory.personalka.ui.watch.WatchTools
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.YearMonth
 import kotlinx.datetime.yearMonth
 
 /**
@@ -90,6 +95,8 @@ import kotlinx.datetime.yearMonth
  *   ни раздела «Кабинеты» в настройках, ни кнопки «Кабинет» в карточке.
  * @param shareText системное «Поделиться» текстом: «Поделиться расчётом» с коллегой (шаг 3.8).
  * @param privacy скрыты ли суммы (шаг 5.52): глаз у «Денег» и календарь.
+ * @param monthResults какой итог месяца уже видели (5.22, шаг 5.55), [monthPlace] — где он остаётся, [onMonthResult] —
+ *   открыть карточку; `true` — с «Главной».
  */
 @Composable
 fun SectionScreen(
@@ -139,6 +146,9 @@ fun SectionScreen(
     about: AboutTools? = null,
     feel: FeelState = remember { FeelState(prefs) },
     privacy: MoneyPrivacy = remember { MoneyPrivacy(prefs) },
+    monthResults: MonthResults = remember { MonthResults(prefs) },
+    monthPlace: String = MonthResultFormat.IN_SALARY,
+    onMonthResult: (YearMonth, Boolean) -> Unit = { _, _ -> },
 ) {
     // Суммы скрыты (шаг 5.52): один глаз на «Главную» и календарь.
     val hideMoney by privacy.hidden.collectAsState()
@@ -170,6 +180,11 @@ fun SectionScreen(
             val month by remember(settings, now.date) { settings.months.month(now.date.yearMonth, now.date, nowFlow) }.collectAsState(initial = null)
             // Именинники (шаг 3.9р) — тоже только пока «Главная» открыта.
             val birthdays by remember(clients, now.date) { clients.birthdays(now.date) }.collectAsState(initial = emptyList())
+            // Итог прошлого месяца (5.22, шаг 5.55): с 1-го по 10-е, пока его не открыли и не смахнули.
+            val offered = MonthResultRules.offered(now.date, monthResults.seen)
+            val monthResult by remember(settings, offered, now.date) {
+                offered?.let { settings.reports.monthResult(it, now.date) } ?: flowOf(null)
+            }.collectAsState(initial = null)
             val loadedSchemes = schemes
             val money = when {
                 loadedSchemes == null -> null
@@ -227,6 +242,12 @@ fun SectionScreen(
             onConsentDone = onConsentDone,
             hideMoney = hideMoney,
             onHideMoney = privacy::change,
+            monthResult = monthResult?.takeIf { it.month == offered && it.ready },
+            onMonthResult = { onMonthResult(it, true) },
+            onHideMonthResult = { closed ->
+                val before = monthResults.see(closed)
+                messages.showUndo(MonthResultFormat.hidden(closed, monthPlace)) { monthResults.restore(before) }
+            },
         )
         }
         Section.CALENDAR -> {
@@ -271,7 +292,10 @@ fun SectionScreen(
             shell.reset(ReportsRoute.ROOT)
             shell.open(ReportsRoute.forClient(id))
         }, onCompetition = { id -> shell.openLinked(Section.MORE, CompetitionRoute.card(id)) })
-        Section.SALARY -> SalaryScreen(settings, account, now.date, messages, scope, shareText, advanceAsk, { onAdvanceAsk(false) }, { openSlots(SlotsRoute.ROOT) }) {
+        Section.SALARY -> SalaryScreen(
+            settings, account, now.date, messages, scope, shareText, advanceAsk, { onAdvanceAsk(false) }, { openSlots(SlotsRoute.ROOT) },
+            onMonthResult = { onMonthResult(it, false) },
+        ) {
             shell.select(Section.MORE)
             shell.reset(SettingsRoute.RATES)
         }
@@ -313,6 +337,7 @@ fun SectionScreen(
                     initialClient = ReportsRoute.clientOf(route),
                     prefs = prefs,
                     files = backup?.files,
+                    onMonthResult = { onMonthResult(it, false) },
                 )
                 SlotsRoute.isSlots(route) -> SlotsScreen(calendar, prefs, now, messages, onBack, onForm, shareText, SlotsRoute.waitOf(route))
                 Report1cRoute.idOf(route) != null -> Report1cResultScreen(settings.report1c, Report1cRoute.idOf(route)!!, messages, scope, onBack, shareText)

@@ -42,6 +42,8 @@ import com.akenory.personalka.domain.money.SalaryYearRules
 import com.akenory.personalka.domain.money.SptCase
 import com.akenory.personalka.domain.money.TierScheme
 import com.akenory.personalka.domain.money.Versions
+import com.akenory.personalka.domain.report.MonthResultRules
+import com.akenory.personalka.domain.report.ReportRules
 import com.akenory.personalka.domain.training.CancelReasons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -88,6 +90,10 @@ data class SalaryMonthData(
      */
     fun reportPairs(): List<Pair<MonthInput, MonthPay>> =
         listOfNotNull(input?.let { it to view.pay }, direct?.let { it.input to it.pay })
+
+    /** Есть ли у месяца итог карточкой (5.22, шаг 5.55). */
+    fun hasResult(today: LocalDate): Boolean =
+        MonthResultRules.available(view.month, today, reportPairs().flatMap { (input, pay) -> ReportRules.items(input, pay) })
 }
 
 /** «Период» (5.12, 3.7в): расчёт [view] и месяцы, которые он задевает, — для имён, доплат и тренировок. */

@@ -44,6 +44,12 @@ interface DevicePrefs {
 
         /** Суммы скрыты глазом у «Денег» (шаг 5.52, [MoneyPrivacy]); по умолчанию — нет. */
         const val MONEY_HIDDEN = "money.hidden"
+
+        /** Последний месяц, чей итог открыли или смахнули с «Главной» («2026-12», шаг 5.55); нет — ни одного. */
+        const val MONTH_RESULT_SEEN = "month.result.seen"
+
+        /** О каком выпуске этот телефон уже показал «Что нового» (`WhatsNewRules.RELEASE`, шаг 5.56); нет — ни о каком. */
+        const val NEWS_SEEN = "news.seen"
     }
 }
 

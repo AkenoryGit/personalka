@@ -122,6 +122,15 @@ class ResultRulesTest {
     }
 
     @Test
+    fun recordsOfPeriod() {
+        // Итог месяца (5.22): в сентябре 42,80 и 42,00 после 44,10; в октябре 41,20 и 39,62, а 40,30 — уже медленнее.
+        assertEquals(2, ResultRules.recordsSet(ksenia, d(1, 9), d(30, 9)))
+        assertEquals(2, ResultRules.recordsSet(ksenia, d(1), d(31)))
+        // Первый результат на дистанции и повтор лучшего времени — не рекорды.
+        assertEquals(0, ResultRules.recordsSet(listOf(r("1", d(1), free50, 4000), r("2", d(2), free50, 4000)), d(1), d(31)))
+    }
+
+    @Test
     fun distancesByStyle() {
         assertEquals(ResultRules.DISTANCES, ResultRules.distances(SwimStyle.FREESTYLE))
         assertEquals(listOf(25, 50, 100, 200), ResultRules.distances(SwimStyle.BUTTERFLY))
