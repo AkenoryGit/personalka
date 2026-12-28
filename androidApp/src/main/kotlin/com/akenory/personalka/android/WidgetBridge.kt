@@ -62,7 +62,7 @@ class WidgetBridge(
         Widgets.updateAll(context)
     }
 
-    private fun day(today: LocalDate): Flow<WidgetDay> = WidgetSource.day(app.calendar, app.settings, today, app.watch.todo)
+    private fun day(today: LocalDate): Flow<WidgetDay> = WidgetSource.day(app.calendar, app.settings, today, app.watch.todo, app.privacy.hidden)
 
     companion object {
         const val KEY = "widget.day"

@@ -3,6 +3,7 @@ package com.akenory.personalka.ui.home
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertTextContains
@@ -19,6 +20,8 @@ import com.akenory.personalka.data.db.SyncFields
 import com.akenory.personalka.data.db.entity.ParticipationEntity
 import com.akenory.personalka.data.db.entity.RateVersionEntity
 import com.akenory.personalka.data.db.entity.TrainingEntity
+import com.akenory.personalka.data.prefs.DevicePrefs
+import com.akenory.personalka.data.prefs.MemoryPrefs
 import com.akenory.personalka.domain.ClubTime
 import com.akenory.personalka.domain.format.HomeFormat
 import com.akenory.personalka.domain.format.MoneyFormat
@@ -41,6 +44,7 @@ import com.akenory.personalka.ui.shell.Section
 import com.akenory.personalka.ui.shell.navTag
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.LocalDate
@@ -79,10 +83,10 @@ class HomeMoneyUiTest {
         }
     }
 
-    private fun ComposeUiTest.openHome(now: LocalDateTime = TestData.now) {
+    private fun ComposeUiTest.openHome(now: LocalDateTime = TestData.now, prefs: DevicePrefs = MemoryPrefs()) {
         setContent {
             Box(Modifier.size(412.dp, 960.dp)) {
-                App("0.1.0", settings, TestData.clientsOf(settings), TestData.groupsOf(settings), TestData.calendarOf(settings), clock = { ClubTime.toMillis(now) })
+                App("0.1.0", settings, TestData.clientsOf(settings), TestData.groupsOf(settings), TestData.calendarOf(settings), prefs, clock = { ClubTime.toMillis(now) })
             }
         }
         awaitNode(hasTestTag(MONEY_TAG))
@@ -184,6 +188,34 @@ class HomeMoneyUiTest {
     }
 
     /** Строка внутри колонки «Денег»: карточка — одна кнопка, поэтому ищем в несклеенном дереве. */
+    @Test
+    fun eyeHidesSumsAndIsRemembered() = runComposeUiTest {
+        // Шаг 5.52: телефон лежит на бортике — глаз прячет суммы, проценты, ПТ и ступень остаются.
+        prepare()
+        runBlocking { settings.months.savePlan(october, rub(3680)) }
+        val prefs = MemoryPrefs()
+        openHome(prefs = prefs)
+        val earned = hasTestTag(MONEY_TAG) and hasText(MoneyFormat.rub(rub(1840)))
+        awaitNode(earned)
+        onNodeWithTag(MONEY_EYE_TAG, useUnmergedTree = true).performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodes(earned).fetchSemanticsNodes().isEmpty() }
+        assertEquals(true, prefs.boolean(DevicePrefs.MONEY_HIDDEN))
+        awaitNode(hasTestTag(MONEY_TAG) and hasText(HomeFormat.HIDDEN_SUM))
+        awaitIn(MONEY_MONTH_TAG, HomeFormat.SUMS_HIDDEN)
+        awaitIn(MONEY_TODAY_TAG, HomeFormat.HIDDEN)
+        awaitIn(MONEY_PT_TAG, "2")
+        awaitNode(hasTestTag(MONEY_TAG) and hasText(s("Поднажать: до плана ещё 1_ПТ")))
+        awaitIn(MONEY_TIER_TAG, s("Ступень 1 · до бонуса 99_ПТ"))
+        // Рублей в карточке нет вовсе; пояснения к сумме — тоже: в нём сумма по расписанию.
+        val card = onNodeWithTag(MONEY_TAG).fetchSemanticsNode().config[SemanticsProperties.Text].joinToString(" ") { it.text }
+        assertFalse(Regex("[0-9]\\s?₽").containsMatchIn(card), card)
+        assertEquals(0, onAllNodes(hasTestTag(MONEY_INFO_TAG), useUnmergedTree = true).fetchSemanticsNodes().size)
+        // Глаз не открывает «Зарплату»; второе нажатие возвращает суммы.
+        onNodeWithTag(MONEY_EYE_TAG, useUnmergedTree = true).performClick()
+        awaitNode(earned)
+        assertEquals(false, prefs.boolean(DevicePrefs.MONEY_HIDDEN))
+    }
+
     @Test
     fun dutyLineBySwitch() = runComposeUiTest {
         // Шаг 5.44 (просьба Дмитрия 29.11.2026): строка дежурств в «Деньгах» — только по выключателю в «Профиле».

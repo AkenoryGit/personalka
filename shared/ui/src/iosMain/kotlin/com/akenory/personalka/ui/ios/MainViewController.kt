@@ -100,6 +100,7 @@ fun MainViewController(): UIViewController = ComposeUIViewController {
             groups = app.groups,
             calendar = app.calendar,
             prefs = app.prefs,
+            privacy = app.privacy,
             backup = backup,
             account = app.account,
             sync = sync,

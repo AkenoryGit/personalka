@@ -15,6 +15,7 @@ import com.akenory.personalka.data.db.PersonalkaDatabase
 import com.akenory.personalka.data.db.personalkaDatabase
 import com.akenory.personalka.data.groups.GroupRepository
 import com.akenory.personalka.data.prefs.DevicePrefs
+import com.akenory.personalka.data.prefs.MoneyPrivacy
 import com.akenory.personalka.data.prefs.devicePrefs
 import com.akenory.personalka.data.settings.SettingsRepository
 import com.akenory.personalka.data.sync.SyncRepository
@@ -51,6 +52,9 @@ object IosApp {
     val groups: GroupRepository by lazy { GroupRepository(database, ::systemMillis) }
     val calendar: CalendarRepository by lazy { CalendarRepository(database, account.payTypes(::systemMillis), ::systemMillis) }
     val prefs: DevicePrefs by lazy { devicePrefs() }
+
+    /** Скрыты ли суммы (шаг 5.52): один глаз на экраны и виджеты. */
+    val privacy: MoneyPrivacy by lazy { MoneyPrivacy(prefs) }
 
     /** Копии: папка — выбранная в «Файлах» (закладка); копии перед обновлением базы — в личной папке. */
     val backup: BackupRepository by lazy {

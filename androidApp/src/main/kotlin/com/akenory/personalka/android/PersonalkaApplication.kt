@@ -17,6 +17,7 @@ import com.akenory.personalka.data.db.PersonalkaDatabase
 import com.akenory.personalka.data.db.personalkaDatabase
 import com.akenory.personalka.data.groups.GroupRepository
 import com.akenory.personalka.data.prefs.DevicePrefs
+import com.akenory.personalka.data.prefs.MoneyPrivacy
 import com.akenory.personalka.data.prefs.devicePrefs
 import com.akenory.personalka.data.settings.SettingsRepository
 import com.akenory.personalka.data.sync.SyncRepository
@@ -52,6 +53,9 @@ class PersonalkaApplication : Application() {
 
     /** Настройки этого телефона: масштаб календаря, папка и ключ копий. */
     val prefs: DevicePrefs by lazy { devicePrefs(this) }
+
+    /** Скрыты ли суммы (шаг 5.52): один глаз на экраны, виджеты и часы. */
+    val privacy: MoneyPrivacy by lazy { MoneyPrivacy(prefs) }
 
     /**
      * Резервная копия (шаг 1.15): папка — выбранная тренером через системный диалог; копии перед обновлением базы
@@ -154,8 +158,11 @@ class PersonalkaApplication : Application() {
         }
     }
 
-    /** «План на день» и разрешение не видны в базе — будильник переставляется по просьбе экрана. */
+    /** «План на день», «Идущая тренировка» и разрешение не видны в базе — будильники переставляются по просьбе экрана. */
     fun remindersChanged() {
-        scope.launch { AndroidReminders.schedule(this@PersonalkaApplication, reminders.nextCheck().first()) }
+        scope.launch {
+            Widgets.updateAll(this@PersonalkaApplication)
+            AndroidReminders.schedule(this@PersonalkaApplication, reminders.nextCheck().first())
+        }
     }
 }

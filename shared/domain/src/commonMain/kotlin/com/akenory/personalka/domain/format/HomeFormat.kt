@@ -151,9 +151,28 @@ object HomeFormat {
     /** Пункт «Нужно сделать» с 25-го (4.11): фактическая сумма аванса ещё не введена. */
     const val ADVANCE = "Введите сумму аванса"
 
-    /** Подпись пункта: «аванс 25.10 · ожидается 13 546,50 ₽»; ожидаемой суммы в схеме нет — «аванс 25.10». */
-    fun advanceNote(advance: AdvanceState): String =
-        "аванс " + DateFormat.dayMonth(advance.date) + (advance.expected?.let { DOT + "ожидается " + MoneyFormat.rub(it) } ?: "")
+    /**
+     * Подпись пункта: «аванс 25.10 · ожидается 13 546,50 ₽»; ожидаемой суммы в схеме нет или суммы скрыты ([hidden],
+     * шаг 5.52) — «аванс 25.10».
+     */
+    fun advanceNote(advance: AdvanceState, hidden: Boolean = false): String =
+        "аванс " + DateFormat.dayMonth(advance.date) +
+            (advance.expected?.takeIf { !hidden }?.let { DOT + "ожидается " + MoneyFormat.rub(it) } ?: "")
+
+    // --- «Скрыть суммы» (шаг 5.52): глаз у «Денег», один на «Главную», календарь, виджеты и часы ---
+
+    /** Вместо любой суммы. */
+    const val HIDDEN_SUM = "•••$NBSP₽"
+
+    /** Вместо «будет ≈ …» под суммой месяца: почему точки. */
+    const val SUMS_HIDDEN = "Суммы скрыты"
+
+    /** То же коротко — под суммой в плитке и в виджетах. */
+    const val HIDDEN = "скрыто"
+
+    /** Глаз для экранного диктора. */
+    const val HIDE_SUMS = "Скрыть суммы"
+    const val SHOW_SUMS = "Показать суммы"
 
     // --- «Деньги» (шаг 3.9) ---
 
@@ -242,12 +261,12 @@ object HomeFormat {
 
     /**
      * Строка дежурств в «Деньгах» (шаг 5.44, включается в «Профиль → Зарплата»): часы проведённых дежурств месяца к
-     * оплате и заработок на них — «Дежурства: 14 ч · 7 000 ₽»; ставки нет — только часы; дежурств ещё не было —
-     * «Дежурств пока не было».
+     * оплате и заработок на них — «Дежурства: 14 ч · 7 000 ₽»; ставки нет или суммы скрыты ([hidden], шаг 5.52) —
+     * только часы; дежурств ещё не было — «Дежурств пока не было».
      */
-    fun dutyLine(minutes: Int, amount: Long): String = when {
+    fun dutyLine(minutes: Int, amount: Long, hidden: Boolean = false): String = when {
         minutes <= 0 && amount == 0L -> "Дежурств пока не было"
-        amount == 0L -> "Дежурства: " + SalaryFormat.hours(minutes)
+        amount == 0L || hidden -> "Дежурства: " + SalaryFormat.hours(minutes)
         else -> "Дежурства: " + SalaryFormat.hours(minutes) + DOT + MoneyFormat.rub(amount)
     }
 

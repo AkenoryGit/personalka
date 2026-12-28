@@ -161,6 +161,23 @@ class CalendarMoneyUiTest {
     }
 
     @Test
+    fun hiddenOnHomeIsHiddenHereAndToggleShowsAgain() = runComposeUiTest {
+        // Шаг 5.52: глаз «Главной» прячет суммы и в календаре; «Деньги по дням» в меню открывает их снова — и там, и тут.
+        prefs.putBoolean(DevicePrefs.MONEY_HIDDEN, true)
+        prepare()
+        openCalendar()
+        chooseView("Месяц")
+        waitForIdle()
+        assertFalse(exists(CALENDAR_MONEY_LINE_TAG))
+        assertNull(money(LocalDate(2026, 10, 15)))
+        onNodeWithTag(CALENDAR_VIEW_TAG).performClick()
+        onNodeWithTag(CALENDAR_MONEY_TOGGLE_TAG).performClick()
+        awaitNode(hasTestTag(CALENDAR_MONEY_LINE_TAG))
+        assertEquals(false, prefs.boolean(DevicePrefs.MONEY_HIDDEN))
+        assertEquals(true, prefs.boolean(DevicePrefs.CALENDAR_SHOW_MONEY))
+    }
+
+    @Test
     fun weekStripShowsDayMoney() = runComposeUiTest {
         prepare()
         openCalendar()

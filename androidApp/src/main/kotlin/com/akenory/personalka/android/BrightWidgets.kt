@@ -67,7 +67,7 @@ object BrightWidgets {
                     Kind.DAY -> day(context, v, view, width - 28f)
                     Kind.PAYDAY -> payday(context, v, view, today, width - 32f)
                 }
-                WidgetScale.texts(v, kind.texts, k)
+                WidgetScale.texts(context, v, kind.texts, k)
                 kind.imageWidth?.let { WidgetScale.width(v, R.id.bright_image, it * k) }
                 kind.imageHeight?.let { WidgetScale.height(v, R.id.bright_image, it * k) }
                 manager.updateAppWidget(id, v)

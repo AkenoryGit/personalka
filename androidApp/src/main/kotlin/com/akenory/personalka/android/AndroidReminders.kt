@@ -55,6 +55,7 @@ object AndroidReminders {
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL_DIGEST, ReminderFormat.CHANNEL_DIGEST, NotificationManager.IMPORTANCE_DEFAULT))
         manager.createNotificationChannel(NotificationChannel(CHANNEL_INSTANT, ReminderFormat.CHANNEL_INSTANT, NotificationManager.IMPORTANCE_DEFAULT))
+        LiveNotice.createChannel(context)
         // Личные дела и напоминания (шаг 5.10ж) — всплывают поверх экрана: ради них их и ставят.
         manager.createNotificationChannel(NotificationChannel(CHANNEL_PERSONAL, PersonalFormat.CHANNEL, NotificationManager.IMPORTANCE_HIGH))
     }
@@ -79,7 +80,7 @@ object AndroidReminders {
      * Будильник на [millis]: точный, если телефон разрешает («Будильники и напоминания» — нужен для личных
      * напоминаний «за 5 минут», шаг 5.10ж), иначе неточный — в глубоком сне он может опоздать на несколько минут.
      */
-    private fun wake(alarms: AlarmManager, millis: Long, pending: PendingIntent) {
+    internal fun wake(alarms: AlarmManager, millis: Long, pending: PendingIntent) {
         val exact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarms.canScheduleExactAlarms()
         try {
             if (exact) alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pending) else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pending)
@@ -210,6 +211,13 @@ class AndroidNotifications(
     }
 
     override fun changed() = onChanged()
+
+    override var live: Boolean?
+        get() = LiveNotice.enabled(prefs)
+        set(value) {
+            LiveNotice.enable(prefs, value == true)
+            onChanged()
+        }
 
     /** Спросить разрешение Android 13+, если ещё не спрашивали; `true` — окно разрешения показано. */
     fun askOnce(): Boolean {

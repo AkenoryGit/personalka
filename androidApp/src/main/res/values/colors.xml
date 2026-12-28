@@ -2,4 +2,6 @@
 <resources>
     <!-- bg светлой темы -->
     <color name="window_background">#F3EFE6</color>
+    <!-- Идущая тренировка (шаг 5.53): вода, по которой плывёт Тюля, — для светлой шторки. -->
+    <color name="live_progress">#1A7A8C</color>
 </resources>

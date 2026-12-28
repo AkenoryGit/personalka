@@ -1,5 +1,6 @@
 package com.akenory.personalka.domain.widget
 
+import com.akenory.personalka.domain.format.HomeFormat
 import com.akenory.personalka.domain.money.Payout
 import com.akenory.personalka.domain.money.PayoutKind
 import com.akenory.personalka.domain.watch.WatchSlot
@@ -7,6 +8,7 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 
 class WidgetTest {
@@ -107,6 +109,42 @@ class WidgetTest {
         )
         val d = WidgetDay(sunday, listOf(slot("a", sunday, 11)), m)
         assertEquals(d, WidgetCodec.decode(WidgetCodec.encode(d)))
+    }
+
+    @Test
+    fun hiddenSumsKeepProgressAndCounts() {
+        // Шаг 5.52: глаз у «Денег» прячет суммы и в виджетах; проценты, ПТ, отмены и ступень остаются.
+        val hidden = with(WidgetRules) { money.copy(paydayDate = LocalDate(2026, 11, 10), paydayAmount = "≈\u00A0103\u00A0980\u00A0₽").hideSums() }
+        val shown = WidgetCodec.encode(WidgetDay(sunday, emptyList(), hidden)).lines()[1]
+        assertFalse(listOf("1 840", "13 880", "48 920", "184 750", "103").any { it in shown }, shown)
+        assertEquals(HomeFormat.HIDDEN_SUM, hidden.today)
+        assertEquals(HomeFormat.HIDDEN_SUM, hidden.month)
+        assertEquals(money.monthPt, hidden.monthPt)
+        assertEquals(money.done, hidden.done)
+        assertEquals(money.paceShort, hidden.paceShort)
+        // «До получки» — дата без суммы; у Тюли в конце дня — без плашки с заработком.
+        assertEquals("10.11", WidgetRules.paydayLine(hidden))
+        val done = WidgetDay(sunday, listOf(slot("a", sunday, 11)), hidden)
+        assertNull(WidgetRules.view(done, LocalDateTime(2026, 11, 8, 14, 0)).mascot?.pill)
+        assertEquals(done, WidgetCodec.decode(WidgetCodec.encode(done)))
+    }
+
+    @Test
+    fun paceUnderPlanBarIsShort() {
+        // Шаг 5.54: в маленьком «Месяце» «прогноз 104 % плана» обрезался.
+        val n = "\u00A0"
+        assertEquals("прогноз 104$n%", money.copy(paceShort = "прогноз 104$n% плана").paceTiny)
+        assertEquals("выполнено 104$n%", money.copy(paceShort = "выполнено 104$n%").paceTiny)
+        assertNull(money.copy(paceShort = null).paceTiny)
+    }
+
+    @Test
+    fun recordOfPreviousBuildIsReadWithSumsShown() {
+        // Обновление приложения: виджеты сначала рисуются из записи прежней сборки, где последнего поля денег ещё нет.
+        val d = WidgetDay(sunday, listOf(slot("a", sunday, 11)), money)
+        val lines = WidgetCodec.encode(d).lines().toMutableList()
+        lines[1] = lines[1].substringBeforeLast('\t')
+        assertEquals(d, WidgetCodec.decode(lines.joinToString("\n")))
     }
 
     @Test

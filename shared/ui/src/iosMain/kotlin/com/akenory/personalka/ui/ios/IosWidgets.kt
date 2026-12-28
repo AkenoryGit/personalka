@@ -52,7 +52,7 @@ object IosWidgets {
         }.distinctUntilChanged()
         scope.launch {
             // Счётчика дел на iPhone в виджете нет: его считает экран «Главной», а часов на iPhone нет.
-            dates.flatMapLatest { WidgetSource.day(IosApp.calendar, IosApp.settings, it, flowOf(0)) }.collect { write(it) }
+            dates.flatMapLatest { WidgetSource.day(IosApp.calendar, IosApp.settings, it, flowOf(0), IosApp.privacy.hidden) }.collect { write(it) }
         }
     }
 

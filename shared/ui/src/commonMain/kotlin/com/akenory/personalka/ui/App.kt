@@ -26,6 +26,7 @@ import com.akenory.personalka.data.clients.ClientRepository
 import com.akenory.personalka.data.clients.Followup
 import com.akenory.personalka.data.groups.GroupRepository
 import com.akenory.personalka.data.prefs.DevicePrefs
+import com.akenory.personalka.data.prefs.MoneyPrivacy
 import com.akenory.personalka.data.prefs.MemoryPrefs
 import com.akenory.personalka.data.settings.SettingsRepository
 import com.akenory.personalka.ui.clients.CabinetTools
@@ -114,6 +115,7 @@ import kotlinx.datetime.yearMonth
  * @param about обновление и журнал ошибок для «О приложении» (шаг 5.33, только Android); `null` — там тема и версия.
  * @param onTheme выбранная тема и тёмная ли она сейчас (шаг 5.33): платформа красит под неё строку состояния.
  * @param clock часы телефона, миллисекунды UTC; тесты подставляют свои.
+ * @param privacy скрыты ли суммы (шаг 5.52): платформа отдаёт тот же, что виджетам и часам.
  */
 @Composable
 fun App(
@@ -138,6 +140,7 @@ fun App(
     about: AboutTools? = null,
     onTheme: (theme: AppTheme, dark: Boolean) -> Unit = { _, _ -> },
     clock: () -> Long = ::systemMillis,
+    privacy: MoneyPrivacy = remember(prefs) { MoneyPrivacy(prefs) },
 ) {
     // Тема (шаг 5.33): выбор хранится в настройках этого телефона, по умолчанию — как в телефоне.
     var theme by remember(prefs) { mutableStateOf(AppTheme.of(prefs.string(DevicePrefs.APP_THEME))) }
@@ -233,8 +236,9 @@ fun App(
         val overdue by remember(calendar, hasCoach, now) {
             if (hasCoach == true) calendar.restrictions.overdue(now) else flowOf(emptyList())
         }.collectAsState(initial = emptyList())
-        val todos = remember(home, backupState, now, noDiary, followup, waiting, syncTodo, consentDue, sptWaiting, advance, notices, report1c, groupAbsent, confirm, overdue) {
-            homeTodos(home, backupState, now, noDiary, followup, waiting, syncTodo, consentDue, sptWaiting, advance, notices, report1c, groupAbsent, confirm, overdue)
+        val hideMoney by privacy.hidden.collectAsState()
+        val todos = remember(home, backupState, now, noDiary, followup, waiting, syncTodo, consentDue, sptWaiting, advance, notices, report1c, groupAbsent, confirm, overdue, hideMoney) {
+            homeTodos(home, backupState, now, noDiary, followup, waiting, syncTodo, consentDue, sptWaiting, advance, notices, report1c, groupAbsent, confirm, overdue, hideMoney)
         }
         // Счётчик дел — и на часы (шаг 5.3т): его считает только приложение.
         LaunchedEffect(watch, todos.size) { watch?.todoCount(todos.size) }
@@ -485,6 +489,7 @@ fun App(
                             groups = groups,
                             calendar = calendar,
                             prefs = prefs,
+                            privacy = privacy,
                             messages = messages,
                             scope = scope,
                             onForm = { form = it },

@@ -57,6 +57,9 @@ class ReminderSettingsUiTest {
         override fun changed() {
             changes++
         }
+
+        // Шаг 5.53: на iPhone и в тестах без платформы — `null`, строки нет.
+        override var live: Boolean? = null
     }
 
     private fun s(text: String) = text.replace('_', RuText.NBSP)
@@ -141,6 +144,23 @@ class ReminderSettingsUiTest {
         waitUntil(timeoutMillis = 5_000) { !saved().groups.absent }
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag(groupAbsentDaysTag(20))).fetchSemanticsNodes().isEmpty() }
         assertTrue(saved().reliability, "Надёжность от этих выключателей не зависит")
+    }
+
+    @Test
+    fun liveTrainingRowOnlyWherePhoneShowsIt() = runComposeUiTest {
+        // Шаг 5.53: на Android строка есть и включена; выключили — телефон узнаёт сразу.
+        access.live = true
+        openReminders(access)
+        onNodeWithTag(LIVE_TAG).performScrollTo().assertIsOn()
+        onNodeWithTag(LIVE_TAG).performClick()
+        waitUntil(timeoutMillis = 5_000) { access.live == false }
+        onNodeWithTag(LIVE_TAG).assertIsOff()
+    }
+
+    @Test
+    fun noLiveTrainingRowOnIphone() = runComposeUiTest {
+        openReminders(access)
+        onNodeWithTag(LIVE_TAG).assertDoesNotExist()
     }
 
     @Test

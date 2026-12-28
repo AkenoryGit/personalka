@@ -55,7 +55,11 @@ data class WidgetMoney(
     val paydayDate: LocalDate? = null,
     val paydayAmount: String? = null,
     val paydayFrom: LocalDate? = null,
-)
+    val hidden: Boolean = false,
+) {
+    /** Оценка под полосой плана в маленьком «Месяце» (шаг 5.54): «прогноз 115 %» — «плана» там не помещается. */
+    val paceTiny: String? get() = paceShort?.removeSuffix(" плана")
+}
 
 /** Настроение талисмана «Тюля» в ярком виджете (шаг 5.9б): машет ластой или спит. */
 enum class WidgetMood { WAVE, SLEEP }
@@ -129,8 +133,11 @@ object WidgetRules {
     /** Пока тренировка идёт, полоска хода обновляется так часто — минутами. */
     const val RUNNING_REFRESH_MIN: Int = 10
 
-    /** Деньги для виджета из месяца «Главной» (зарплата настроена, месяц текущий — проверяет приложение). */
-    fun money(view: SalaryMonth, today: LocalDate, payouts: List<Payout> = emptyList()): WidgetMoney {
+    /**
+     * Деньги для виджета из месяца «Главной» (зарплата настроена, месяц текущий — проверяет приложение). [hidden] —
+     * суммы скрыты глазом «Главной» (шаг 5.52): вместо них точки, проценты, ПТ и ступень остаются.
+     */
+    fun money(view: SalaryMonth, today: LocalDate, payouts: List<Payout> = emptyList(), hidden: Boolean = false): WidgetMoney {
         val earnedToday = view.today ?: 0
         val donePt = view.todayPt ?: 0
         val plan = view.plan
@@ -170,8 +177,14 @@ object WidgetRules {
             tierNext = view.tiers?.nextFrom,
             tierToNext = view.tiers?.toNext,
             hasTiers = view.tiers != null,
-        ).withPayday(payday(payouts, today))
+        ).withPayday(payday(payouts, today)).let { if (hidden) it.hideSums() else it }
     }
+
+    /** Суммы — точками: телефон с виджетами лежит на бортике, их видят все. */
+    internal fun WidgetMoney.hideSums(): WidgetMoney = copy(
+        today = HomeFormat.HIDDEN_SUM, todayWill = HomeFormat.HIDDEN, todaySigned = HomeFormat.HIDDEN_SUM,
+        month = HomeFormat.HIDDEN_SUM, monthWill = HomeFormat.HIDDEN, paydayAmount = null, hidden = true,
+    )
 
     /**
      * Ближайшая выплата для «До получки» (шаг 5.9б): из выплат прошлого и текущего месяца — первая с сегодняшнего дня,
@@ -201,11 +214,14 @@ object WidgetRules {
         return if (days <= 0) "" to "сегодня!" else RuText.digits(days.toLong()) to RuText.plural(days.toLong(), "день", "дня", "дней")
     }
 
-    /** Под числом дней: «10.11 · ≈ 103 980 ₽». */
+    /** Под числом дней: «10.11 · ≈ 103 980 ₽»; суммы скрыты — только дата. */
     fun paydayLine(m: WidgetMoney): String? {
         val date = m.paydayDate ?: return null
-        return DateFormat.dayMonth(date) + DOT + m.paydayAmount.orEmpty()
+        return listOfNotNull(DateFormat.dayMonth(date), m.paydayAmount).joinToString(DOT)
     }
+
+    /** Плашка Тюли, когда день закончен: «+12 400 ₽ за день»; суммы скрыты — без плашки. */
+    private fun dayPill(m: WidgetMoney?): String? = m?.takeIf { !it.hidden }?.let { it.todaySigned + " за день" }
 
     /** Полоска «До получки»: всего дней между выплатами и сколько прошло; прошлой выплаты нет — `null`. */
     fun paydayBar(m: WidgetMoney, today: LocalDate): Pair<Int, Int>? {
@@ -262,7 +278,7 @@ object WidgetRules {
                 next = emptyList(), more = null, count = null, money = money, todo = todo,
                 todayTotal = todayTotal, todayDone = todayDone, dayLine = dayLine,
                 mascot = if (todayTotal > 0) {
-                    WidgetMascot(WidgetMood.SLEEP, TODAY_DONE, "Отдыхайте! Впереди тренировок нет", money?.let { it.todaySigned + " за день" })
+                    WidgetMascot(WidgetMood.SLEEP, TODAY_DONE, "Отдыхайте! Впереди тренировок нет", dayPill(money))
                 } else {
                     WidgetMascot(WidgetMood.SLEEP, "Выходной", "Тренировок впереди нет", null)
                 },
@@ -288,7 +304,7 @@ object WidgetRules {
                     WidgetMood.SLEEP,
                     TODAY_DONE,
                     "Отдыхайте! " + HomeFormat.todayDone(s.start, today).removePrefix("Сегодня всё. "),
-                    money?.takeIf { todayTotal > 0 }?.let { it.todaySigned + " за день" },
+                    dayPill(money.takeIf { todayTotal > 0 }),
                 ),
             )
         }
@@ -460,7 +476,7 @@ object WidgetCodec {
                     m.month, m.monthWill, m.monthPt, m.monthCancelled, m.done, m.forecast, m.pace, m.paceShort,
                     if (m.behind) "1" else "0", m.ptTier,
                     m.todaySigned, m.planPercent, m.poolNote, if (m.planDone) "1" else "0", m.ptCount, m.tierNext, m.tierToNext,
-                    if (m.hasTiers) "1" else "0", m.paydayDate, m.paydayAmount, m.paydayFrom,
+                    if (m.hasTiers) "1" else "0", m.paydayDate, m.paydayAmount, m.paydayFrom, flag(m.hidden),
                 ).joinToString(TAB.toString()) { it?.toString()?.let(::clean).orEmpty() },
             )
         }
@@ -497,6 +513,8 @@ object WidgetCodec {
                     tierToNext = it[24].toIntOrNull(), hasTiers = it[25] == "1",
                     paydayDate = it[26].ifEmpty { null }?.let(LocalDate::parse), paydayAmount = it[27].ifEmpty { null },
                     paydayFrom = it[28].ifEmpty { null }?.let(LocalDate::parse),
+                    // Поле добавлено в шаге 5.52: в записи прежней сборки его нет.
+                    hidden = it.getOrNull(29) == "1",
                 )
             },
             slots = lines.drop(2).filter { it.isNotEmpty() }.map { line ->

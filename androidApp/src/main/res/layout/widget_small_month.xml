@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Маленький виджет «Месяц» (шаг 5.9): заработано, прогноз и план. -->
+<!-- Маленький виджет «Месяц» (шаг 5.9): заработано, прогноз и план. Пять строк и полоса помещаются без запаса шрифта
+     сверху и снизу (шаг 5.54): раньше последняя обрезалась. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
@@ -7,10 +8,12 @@
     android:background="@drawable/widget_bg"
     android:gravity="center_vertical"
     android:orientation="vertical"
-    android:padding="14dp">
+    android:paddingHorizontal="12dp"
+    android:paddingVertical="12dp">
 
     <TextView
         android:id="@+id/month_name"
+        android:includeFontPadding="false"
         android:text="Ноябрь"
         style="@style/WidgetCaptionStrong"
         android:layout_width="match_parent"
@@ -19,6 +22,8 @@
 
     <TextView
         android:id="@+id/month_amount"
+        android:includeFontPadding="false"
+        android:layout_marginTop="1dp"
         android:text="49 840 ₽"
         style="@style/WidgetAmount"
         android:layout_width="match_parent"
@@ -26,6 +31,8 @@
 
     <TextView
         android:id="@+id/month_will"
+        android:includeFontPadding="false"
+        android:layout_marginTop="2dp"
         android:text="будет ≈ 184 980 ₽"
         style="@style/WidgetCaption"
         android:layout_width="match_parent"
@@ -61,7 +68,8 @@
 
         <TextView
             android:id="@+id/pace_text"
-        android:text="прогноз 115 % плана"
+            android:includeFontPadding="false"
+        android:text="прогноз 115 %"
             style="@style/WidgetCaptionStrong"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content" />
@@ -69,6 +77,8 @@
 
     <TextView
         android:id="@+id/month_pt"
+        android:includeFontPadding="false"
+        android:layout_marginTop="4dp"
         android:text="38 ПТ · ступень 1"
         style="@style/WidgetCaption"
         android:layout_width="match_parent"

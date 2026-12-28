@@ -3,6 +3,7 @@ package com.akenory.personalka.ui.home
 import com.akenory.personalka.ui.theme.Motion
 import com.akenory.personalka.ui.components.rollingAmount
 import com.akenory.personalka.ui.components.motionSpec
+import com.akenory.personalka.ui.components.toggle
 import com.akenory.personalka.ui.theme.PlaceGradient
 import com.akenory.personalka.ui.theme.insetLevel
 import com.akenory.personalka.ui.theme.AuroraColors
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.conflate
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Spring
@@ -33,6 +35,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -57,6 +60,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -167,6 +171,7 @@ internal const val MONEY_TAG = "home-money"
 internal const val BIRTHDAYS_TAG = "home-birthdays"
 internal fun birthdayTag(id: String) = "home-birthday-$id"
 internal const val MONEY_SETUP_TAG = "home-money-setup"
+internal const val MONEY_EYE_TAG = "home-money-eye"
 internal const val MONEY_TODAY_TAG = "home-money-today"
 internal const val MONEY_MONTH_TAG = "home-money-month"
 internal const val MONEY_INFO_TAG = "home-money-info"
@@ -244,6 +249,7 @@ fun homeTodos(
     absent: List<AbsentMember> = emptyList(),
     confirm: List<ConfirmVisit> = emptyList(),
     reminders: List<OverdueReminder> = emptyList(),
+    hideMoney: Boolean = false,
 ): List<HomeTodo> = buildList {
     if (reminders.isNotEmpty()) {
         // Напоминания без отметки (шаг 5.49б): нажатие — окно со списком, у каждого «Сделано» и «Перенести».
@@ -328,7 +334,7 @@ fun homeTodos(
     }
     if (advance != null && advance.ask(now.date)) {
         // Аванс (4.11): нажатие — «Зарплата» → «Выплаты» с открытым окном суммы.
-        add(HomeTodo(TodoKind.ADVANCE, HomeFormat.ADVANCE, HomeFormat.advanceNote(advance), count = null))
+        add(HomeTodo(TodoKind.ADVANCE, HomeFormat.ADVANCE, HomeFormat.advanceNote(advance, hideMoney), count = null))
     }
     if (sync != null) {
         // «С сервером» (5.2): вместо напоминаний о копии — изменения, не отправленные больше суток.
@@ -376,6 +382,7 @@ fun homeTodos(
  *   3.16а); `null` (тесты без них) — как раньше, экран.
  * @param onForm «Записать» в окне «Без записи» — форма тренировки.
  * @param consents окно «Удалить данные клиента» (шаг 3.16а): отозванные согласия.
+ * @param hideMoney суммы скрыты глазом у «Денег» (шаг 5.52); [onHideMoney] — скрыть или показать.
  */
 @Composable
 fun HomeScreen(
@@ -406,6 +413,8 @@ fun HomeScreen(
     onForm: (String) -> Unit = {},
     consents: List<ConsentDue> = emptyList(),
     onConsentDone: ((ConsentDue, Boolean) -> Unit)? = null,
+    hideMoney: Boolean = false,
+    onHideMoney: (Boolean) -> Unit = {},
 ) {
     val wide = LocalWide.current
     var noticesOpen by rememberSaveable { mutableStateOf(false) }
@@ -448,7 +457,7 @@ fun HomeScreen(
     @Composable
     fun Blocks(laterRow: Boolean) {
         // «Деньги» — первыми (просьба Дмитрия 26.10.2026): сегодня и месяц видны сразу.
-        money?.let { MoneyBlock(it, today, onSalary) }
+        money?.let { MoneyBlock(it, today, onSalary, hideMoney, onHideMoney) }
         NearestBlock(
             nearest = nearest,
             card = nearestCard?.takeIf { it.id == nearest?.id },
@@ -908,9 +917,12 @@ private fun TodoRow(todo: HomeTodo, icon: ImageVector, onClick: () -> Unit) {
  * зелёным («бонус» действует на весь месяц), со 151-й — зелёным с косыми штрихами; прогноз — цветом рамок, конец
  * полосы — план. Под полосой оценка с точкой: зелёная «Хорошо идёте…», «План выполнен…», янтарная «Поднажать…».
  * Плана нет — ни полосы, ни оценки. Нажатие — «Зарплата». Не настроена — приглашение и «Настроить зарплату» (5.18).
+ *
+ * Глаз у заголовка (шаг 5.52) прячет суммы: вместо них точки, проценты, ПТ, отмены и ступень остаются — телефон
+ * лежит на бортике, и цифры видят клиенты.
  */
 @Composable
-private fun MoneyBlock(money: HomeMoney, today: LocalDate, onSalary: () -> Unit) {
+private fun MoneyBlock(money: HomeMoney, today: LocalDate, onSalary: () -> Unit, hidden: Boolean, onHide: (Boolean) -> Unit) {
     val colors = PersonalkaTheme.colors
     when (money) {
         HomeMoney.NotSet -> Block(Modifier.tourTarget(TourTarget.MONEY).testTag(MONEY_TAG)) {
@@ -935,20 +947,32 @@ private fun MoneyBlock(money: HomeMoney, today: LocalDate, onSalary: () -> Unit)
             // Шаг 5.12д (решение Дмитрия 19.11.2026): карточка всегда «Сияние» с бликом от наклона телефона;
             // хорошо или плохо идёт месяц — говорят строка и точка внизу (мятная / янтарная), а не цвет карточки.
             val tone = auroraTone()
-            AuroraCard(Modifier.tourTarget(TourTarget.MONEY).clickable(role = Role.Button, onClick = onSalary).testTag(MONEY_TAG)) {
+            AuroraCard(onSalary, Modifier.tourTarget(TourTarget.MONEY).testTag(MONEY_TAG)) {
                 Row(Modifier.heightIn(min = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(HomeFormat.moneyTitle(today), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = tone.muted)
+                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Dimens.space1)) {
+                        Text(
+                            HomeFormat.moneyTitle(today),
+                            Modifier.weight(1f, fill = false),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tone.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        MoneyEye(hidden, tone.muted, onHide)
+                    }
                     HomeFormat.tierChip(view.tiers)?.let { TierChip(it, tier) }
                 }
                 Column(Modifier.testTag(MONEY_MONTH_TAG)) {
                     Row(verticalAlignment = Alignment.Bottom) {
-                        Text(
-                            MoneyFormat.rub(rollingAmount(view.pay.earned)),
-                            Modifier.weight(1f),
-                            style = MaterialTheme.typography.displayMedium,
-                            color = tone.strong,
-                            maxLines = 1,
-                        )
+                        val earned = MoneyFormat.rub(rollingAmount(view.pay.earned))
+                        Crossfade(hidden, Modifier.weight(1f), animationSpec = motionSpec()) { hide ->
+                            Text(
+                                if (hide) HomeFormat.HIDDEN_SUM else earned,
+                                style = MaterialTheme.typography.displayMedium,
+                                color = tone.strong,
+                                maxLines = 1,
+                            )
+                        }
                         // Шаг 5.22 (Дмитрий 20.11.2026): у суммы — сколько плана сделано сейчас; прогноз — в строке внизу.
                         val badge = view.percent?.takeIf { plan != null }
                         if (badge != null) {
@@ -964,7 +988,8 @@ private fun MoneyBlock(money: HomeMoney, today: LocalDate, onSalary: () -> Unit)
                         Modifier
                             .heightIn(min = 24.dp)
                             .then(
-                                if (view.period == MonthPeriod.CURRENT) {
+                                // Суммы скрыты — пояснения нет: в нём сумма по расписанию.
+                                if (view.period == MonthPeriod.CURRENT && !hidden) {
                                     Modifier.clickable(role = Role.Button, onClickLabel = HomeFormat.FORECAST_INFO) { note = !note }.testTag(MONEY_INFO_TAG)
                                 } else {
                                     Modifier
@@ -973,13 +998,18 @@ private fun MoneyBlock(money: HomeMoney, today: LocalDate, onSalary: () -> Unit)
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(Dimens.space1),
                     ) {
-                        Text(HomeFormat.willBe(view.pay.earned, view.shown.forecast), style = MaterialTheme.typography.bodySmall.tabular(), color = tone.muted, maxLines = 1)
-                        if (view.period == MonthPeriod.CURRENT) {
+                        Text(
+                            if (hidden) HomeFormat.SUMS_HIDDEN else HomeFormat.willBe(view.pay.earned, view.shown.forecast),
+                            style = MaterialTheme.typography.bodySmall.tabular(),
+                            color = tone.muted,
+                            maxLines = 1,
+                        )
+                        if (view.period == MonthPeriod.CURRENT && !hidden) {
                             Icon(PIcons.Info, contentDescription = HomeFormat.FORECAST_INFO, tint = tone.muted, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
-                if (note && view.period == MonthPeriod.CURRENT) {
+                if (note && view.period == MonthPeriod.CURRENT && !hidden) {
                     InsetNote(
                         HomeFormat.forecastNote(
                             view.shown.cancels, view.shown.likelyPtCount, view.shown.forecastPtCount, view.shown.forecast, view.shown.scheduled,
@@ -1012,7 +1042,7 @@ private fun MoneyBlock(money: HomeMoney, today: LocalDate, onSalary: () -> Unit)
                 // Шаг 5.44 (просьба Дмитрия 29.11.2026): часы дежурств месяца к оплате и заработок на них — кто включил.
                 if (money.duties) {
                     Text(
-                        HomeFormat.dutyLine(view.pay.dutyMinutes, view.pay.dutyEarned),
+                        HomeFormat.dutyLine(view.pay.dutyMinutes, view.pay.dutyEarned, hidden),
                         Modifier.padding(top = Dimens.space1).testTag(MONEY_DUTY_TAG),
                         style = MaterialTheme.typography.labelLarge.tabular(),
                         color = tone.content,
@@ -1040,13 +1070,38 @@ private fun MoneyBlock(money: HomeMoney, today: LocalDate, onSalary: () -> Unit)
                     tag = MONEY_CANCEL_TAG,
                 )
                 Tile(
-                    value = MoneyFormat.rub(earnedToday),
+                    value = if (hidden) HomeFormat.HIDDEN_SUM else MoneyFormat.rub(earnedToday),
                     label = HomeFormat.TODAY_TILE,
-                    note = HomeFormat.willBe(earnedToday, earnedToday + (view.todayAhead ?: 0)),
+                    note = if (hidden) HomeFormat.HIDDEN else HomeFormat.willBe(earnedToday, earnedToday + (view.todayAhead ?: 0)),
                     onClick = onSalary,
                     tag = MONEY_TODAY_TAG,
                 )
             }
+        }
+    }
+}
+
+/**
+ * Глаз у заголовка «Денег» (шаг 5.52): открыт — суммы видны, перечёркнут — скрыты. В строке занимает 24 dp, нажимается
+ * на 48; остальная карточка по-прежнему открывает «Зарплату».
+ */
+@Composable
+private fun MoneyEye(hidden: Boolean, tint: Color, onHide: (Boolean) -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    val label = if (hidden) HomeFormat.SHOW_SUMS else HomeFormat.HIDE_SUMS
+    Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .requiredSize(Dimens.touch)
+                .clip(CircleShape)
+                .clickable(role = Role.Button) {
+                    haptics.toggle(!hidden)
+                    onHide(!hidden)
+                }
+                .testTag(MONEY_EYE_TAG),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(if (hidden) PIcons.VisibilityOff else PIcons.Visibility, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -1092,7 +1147,7 @@ private fun auroraTone() = Tone(fill = AURORA[1], content = Color.White.copy(alp
  * телефона ([LocalTilt]). Нет датчика или включено «Уменьшить движение» — блик стоит на месте.
  */
 @Composable
-private fun AuroraCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+private fun AuroraCard(onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val source = LocalTilt.current
     var target by remember { mutableStateOf(Offset.Zero) }
     LaunchedEffect(source) {
@@ -1105,6 +1160,8 @@ private fun AuroraCard(modifier: Modifier = Modifier, content: @Composable Colum
         modifier
             .fillMaxWidth()
             .raised(MaterialTheme.shapes.extraLarge, PersonalkaTheme.colors, elevation = 10)
+            // После скругления: иначе подсветка нажатия закрашивает прямоугольные углы (шаг 5.52).
+            .clickable(role = Role.Button, onClick = onClick)
             .background(Brush.linearGradient(AURORA))
             .drawBehind {
                 val w = size.width

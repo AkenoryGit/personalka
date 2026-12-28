@@ -14,6 +14,7 @@ import com.akenory.personalka.data.clients.Followup
 import com.akenory.personalka.data.clients.WaitRow
 import com.akenory.personalka.data.groups.GroupRepository
 import com.akenory.personalka.data.prefs.DevicePrefs
+import com.akenory.personalka.data.prefs.MoneyPrivacy
 import com.akenory.personalka.data.settings.SettingsRepository
 import com.akenory.personalka.domain.about.AppTheme
 import com.akenory.personalka.domain.cabinet.ConsentDue
@@ -88,6 +89,7 @@ import kotlinx.datetime.yearMonth
  * @param cabinets ссылки кабинетов (шаг 2.13) — когда сервер подключён и «Кабинеты» открыты у аккаунта; `null` —
  *   ни раздела «Кабинеты» в настройках, ни кнопки «Кабинет» в карточке.
  * @param shareText системное «Поделиться» текстом: «Поделиться расчётом» с коллегой (шаг 3.8).
+ * @param privacy скрыты ли суммы (шаг 5.52): глаз у «Денег» и календарь.
  */
 @Composable
 fun SectionScreen(
@@ -136,7 +138,10 @@ fun SectionScreen(
     onTheme: (AppTheme) -> Unit = {},
     about: AboutTools? = null,
     feel: FeelState = remember { FeelState(prefs) },
+    privacy: MoneyPrivacy = remember { MoneyPrivacy(prefs) },
 ) {
+    // Суммы скрыты (шаг 5.52): один глаз на «Главную» и календарь.
+    val hideMoney by privacy.hidden.collectAsState()
     // «Кабинет» в карточке — только при включённых кабинетах (5.9); раздел «Кабинеты» в настройках — чтобы их включить.
     val cabinetsOn by remember(settings) { settings.cabinetsEnabled }.collectAsState(initial = false)
     val openClient: (String) -> Unit = { id ->
@@ -218,6 +223,8 @@ fun SectionScreen(
             onForm = onForm,
             consents = consents,
             onConsentDone = onConsentDone,
+            hideMoney = hideMoney,
+            onHideMoney = privacy::change,
         )
         }
         Section.CALENDAR -> {
@@ -250,6 +257,8 @@ fun SectionScreen(
                 salary = settings.months.takeIf { salaryReady },
                 search = calendarSearch,
                 onSearch = onCalendarSearch,
+                hideMoney = hideMoney,
+                onHideMoney = privacy::change,
             )
         }
         Section.CLIENTS -> ClientsScreen(shell, clients, calendar.forms, messages, scope, now, onForm, followup, clientList, voice, waiting, cabinets?.takeIf { cabinetsOn }, onFindTime = { id ->

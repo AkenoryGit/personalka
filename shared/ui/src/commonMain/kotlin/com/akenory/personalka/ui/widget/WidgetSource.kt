@@ -10,6 +10,7 @@ import com.akenory.personalka.domain.widget.WidgetRules
 import com.akenory.personalka.domain.widget.WidgetSlot
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.minus
@@ -19,18 +20,25 @@ import kotlinx.datetime.yearMonth
 /**
  * Что получают виджеты (шаги 5.9, 5.10) на Android и iPhone одинаково: расписание на [DAYS] дня и «Деньги» — теми же
  * расчётами, что «Главная»; для «До получки» — выплаты прошлого месяца (по проведённым) и текущего (по расписанию).
+ * Суммы скрыты глазом «Главной» (шаг 5.52) — в виджеты уходят точки, самих сумм в их данных нет.
  */
 object WidgetSource {
     const val DAYS: Int = 3
     private const val MAX_SLOTS = 60
 
-    fun day(calendar: CalendarRepository, settings: SettingsRepository, today: LocalDate, todo: Flow<Int>): Flow<WidgetDay> = combine(
+    fun day(
+        calendar: CalendarRepository,
+        settings: SettingsRepository,
+        today: LocalDate,
+        todo: Flow<Int>,
+        hidden: Flow<Boolean> = flowOf(false),
+    ): Flow<WidgetDay> = combine(
         calendar.homeTrainings(today),
         settings.salary.schemes,
         settings.months.month(previous(today), today),
         settings.months.month(today.yearMonth, today),
-        todo,
-    ) { trainings, schemes, last, current, todoCount ->
+        combine(todo, hidden) { count, hide -> count to hide },
+    ) { trainings, schemes, last, current, (todoCount, hide) ->
         val set = !SalarySetupRules.needed(schemes)
         val view = current.view.takeIf { set && it.month == today.yearMonth }
         val payouts = if (set) last.view.payout.payouts + current.view.forecastPayout.payouts else emptyList()
@@ -42,7 +50,7 @@ object WidgetSource {
                 .sortedWith(compareBy({ it.start }, { it.id }))
                 .take(MAX_SLOTS)
                 .map { it.widget() },
-            money = view?.let { WidgetRules.money(it, today, payouts) },
+            money = view?.let { WidgetRules.money(it, today, payouts, hide) },
             todo = todoCount,
         )
     }

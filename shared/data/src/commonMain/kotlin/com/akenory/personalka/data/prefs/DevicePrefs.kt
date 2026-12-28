@@ -41,6 +41,9 @@ interface DevicePrefs {
         /** Анимации и виброотклик (шаг 5.51); по умолчанию — да. */
         const val APP_MOTION = "app.motion"
         const val APP_HAPTICS = "app.haptics"
+
+        /** Суммы скрыты глазом у «Денег» (шаг 5.52, [MoneyPrivacy]); по умолчанию — нет. */
+        const val MONEY_HIDDEN = "money.hidden"
     }
 }
 

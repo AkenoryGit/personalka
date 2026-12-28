@@ -44,6 +44,8 @@ class ReminderReceiver : BroadcastReceiver() {
                 val check = app.reminders.check()
                 AndroidReminders.show(app, check.notices)
                 AndroidReminders.schedule(app, check.next)
+                // Перевели время или телефон включили: идущая тренировка и виджеты — по новым часам (шаг 5.53).
+                if (intent.action != AndroidReminders.ACTION_CHECK) app.widgets.refresh()
             } catch (_: Exception) {
                 // Не вышло (база занята восстановлением копии) — будильник поставит следующий запуск приложения.
             } finally {

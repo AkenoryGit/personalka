@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Яркий виджет «Заряд бонуса» (шаг 5.9б). -->
+<!-- Яркий виджет «Заряд бонуса» (шаг 5.9б). Строки без запаса шрифта сверху и снизу (шаг 5.54): иначе «до ступени 3»
+     обрезается. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/bright_root"
     android:layout_width="match_parent"
@@ -7,7 +8,8 @@
     android:background="@drawable/bright_bonus_bg"
     android:gravity="center"
     android:orientation="vertical"
-    android:padding="14dp">
+    android:paddingHorizontal="14dp"
+    android:paddingVertical="12dp">
 
     <ImageView
         android:id="@+id/bright_image"
@@ -19,6 +21,7 @@
 
     <TextView
         android:id="@+id/bright_big"
+        android:includeFontPadding="false"
         android:text="63 ПТ"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -32,6 +35,8 @@
         android:layout_marginTop="6dp" />
     <TextView
         android:id="@+id/bright_sub"
+        android:includeFontPadding="false"
+        android:layout_marginTop="2dp"
         android:text="до бонуса"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

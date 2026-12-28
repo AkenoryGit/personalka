@@ -56,6 +56,7 @@ internal fun confirmBelowTag(percent: Int) = "confirm-below-$percent"
 internal const val INSTANT_DIARY_TAG = "reminders-instant-diary"
 internal const val INSTANT_GROUP_TAG = "reminders-instant-group"
 internal const val DAY_PLAN_TAG = "reminders-day-plan"
+internal const val LIVE_TAG = "reminders-live"
 internal const val ADVANCE_TAG = "reminders-advance"
 internal const val BLOCKED_TAG = "reminders-blocked"
 internal fun followupDaysTag(days: Int) = "followup-$days"
@@ -66,7 +67,7 @@ internal fun groupRareBelowTag(percent: Int) = "group-rare-$percent"
 
 /**
  * «Ещё → Уведомления» (ТЗ 5.16, 5.19, шаг 2.5; шаг 5.51): вечерняя сводка и её время, «План на день», отметка группы,
- * «Аванс» (шаг 3.9); ниже — что попадает в «Нужно сделать»: «Клиенты без записи» со сроком, «Не ходят в группу» и
+ * «Идущая тренировка» (шаг 5.53), «Аванс» (шаг 3.9); ниже — что попадает в «Нужно сделать»: «Клиенты без записи» со сроком, «Не ходят в группу» и
  * «Редко ходят в группу» со сроком и порогом (шаг 5.46). Всё пишется сразу, без «Сохранить». Время сводки и срок
  * видны, только когда они включены (10.7). «Дневник» и «Отмены» — свои пункты ([DiarySettingsScreen],
  * [CancelSettingsScreen]).
@@ -87,6 +88,7 @@ internal fun ReminderSettingsScreen(
     val loaded = prefs ?: return
     var dayPlan by remember(reminders) { mutableStateOf(reminders?.dayPlan ?: false) }
     var advance by remember(reminders) { mutableStateOf(reminders?.advance ?: false) }
+    var live by remember(notifications) { mutableStateOf(notifications?.live) }
     var timeOpen by rememberSaveable { mutableStateOf(false) }
     // Разрешение меняется в окне Android или в настройках телефона: строка «Включить» сверяется с ним, когда окно
     // приложения снова в фокусе, и сразу после нажатия.
@@ -105,7 +107,7 @@ internal fun ReminderSettingsScreen(
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             TopBar(ReminderFormat.TITLE, onBack = onBack)
             Column(Modifier.padding(horizontal = Dimens.space4)) {
-                if (blocked && (loaded.digest || loaded.instantGroup || dayPlan || advance)) {
+                if (blocked && (loaded.digest || loaded.instantGroup || dayPlan || advance || live == true)) {
                     BlockedNote {
                         notifications?.enable()
                         asked++
@@ -142,6 +144,19 @@ internal fun ReminderSettingsScreen(
                         Modifier.testTag(INSTANT_GROUP_TAG),
                         ReminderFormat.INSTANT_GROUP_NOTE,
                     )
+                    // Шаг 5.53: только Android — на iPhone строки нет.
+                    live?.let { shown ->
+                        SwitchRow(
+                            ReminderFormat.LIVE,
+                            shown,
+                            { on ->
+                                notifications?.live = on
+                                live = on
+                            },
+                            Modifier.testTag(LIVE_TAG),
+                            ReminderFormat.LIVE_NOTE,
+                        )
+                    }
                     // «Аванс» 25-го в 19:00 (5.19) — по умолчанию включён.
                     if (reminders != null) {
                         SwitchRow(

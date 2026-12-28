@@ -95,16 +95,17 @@ class WatchBridge(
         app.calendar.homeTrainings(today),
         app.settings.salary.schemes,
         app.settings.months.month(today.yearMonth, today),
-        combine(_names, todo, tick) { names, todo, _ -> names to todo },
+        combine(_names, todo, tick, app.privacy.hidden) { names, todo, _, hidden -> Triple(names, todo, hidden) },
         quarterTicks(),
-    ) { trainings, schemes, month, (names, todo), _ ->
+    ) { trainings, schemes, month, (names, todo, hidden), _ ->
         val now = ClubTime.now(System.currentTimeMillis())
         val view = month.view.takeIf { !SalarySetupRules.needed(schemes) && it.month == today.yearMonth }
         WatchDay(
             date = now.date,
             slots = WatchRules.slots(trainings.filter { !it.cancelled }.map { it.slot() }, now, names),
-            earned = view?.today,
-            ahead = view?.todayAhead,
+            // Суммы скрыты глазом «Главной» (шаг 5.52): на руке их видят все, кто рядом. План в процентах остаётся.
+            earned = view?.today.takeIf { !hidden },
+            ahead = view?.todayAhead.takeIf { !hidden },
             percent = view?.percent,
             forecastPercent = view?.forecastPercent,
             todo = todo,

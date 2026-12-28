@@ -38,10 +38,11 @@ object Widgets {
         SMALL_MONTH(WidgetSmallMonth::class.java, R.layout.widget_small_month),
     }
 
-    /** Перерисовать все виджеты на экране и поставить будильник на следующую смену. */
+    /** Перерисовать все виджеты на экране и идущую тренировку ([LiveNotice]); поставить будильник на следующую смену. */
     fun updateAll(context: Context) {
         val manager = AppWidgetManager.getInstance(context)
-        val text = (context.applicationContext as PersonalkaApplication).prefs.string(WidgetBridge.KEY)
+        val prefs = (context.applicationContext as PersonalkaApplication).prefs
+        val text = prefs.string(WidgetBridge.KEY)
         val day = text?.let(WidgetCodec::decode)
         val now = ClubTime.now(System.currentTimeMillis())
         val views = mutableMapOf<Int, WidgetView?>()
@@ -50,29 +51,35 @@ object Widgets {
             manager.getAppWidgetIds(ComponentName(context, kind.provider)).forEach { id ->
                 any = true
                 // Большой виджет показывает столько следующих тренировок, сколько влезает по его высоте (шаг 5.9а).
-                val rows = if (kind == Kind.LARGE) rowsFor(manager.getAppWidgetOptions(id)) else WidgetRules.NEXT_ROWS
+                val rows = if (kind == Kind.LARGE) rowsFor(context, manager.getAppWidgetOptions(id)) else WidgetRules.NEXT_ROWS
                 val view = views.getOrPut(rows) { day?.let { WidgetRules.view(it, now, rows) } }
                 val remote = RemoteViews(context.packageName, kind.layout)
                 render(context, kind, remote, view, rows)
                 // Средний и маленькие — текст крупнее под размер виджета (шаг 5.9в); большой заполняется строками.
-                if (kind != Kind.LARGE) WidgetScale.texts(remote, texts(kind), WidgetScale.of(manager.getAppWidgetOptions(id), kind != Kind.MEDIUM))
+                val scale = if (kind == Kind.LARGE) largeFont(context) else WidgetScale.of(manager.getAppWidgetOptions(id), kind != Kind.MEDIUM)
+                WidgetScale.texts(context, remote, texts(kind), scale)
                 manager.updateAppWidget(id, remote)
             }
         }
         // Яркие виджеты (шаг 5.9б) — из того же расписания и денег.
         if (BrightWidgets.updateAll(context, manager, day?.let { WidgetRules.view(it, now) }, now.date)) any = true
+        if (LiveNotice.update(context, prefs, day, now)) any = true
         if (any && day != null) schedule(context, ClubTime.toMillis(WidgetRules.nextUpdate(day, now)))
     }
 
     /**
      * Строк под «Сейчас» по высоте виджета: «Деньги», черта, «Сейчас» и «ещё …» занимают около [BASE_DP], каждая
-     * строка — [ROW_DP]. Высота неизвестна — как у наименьшего.
+     * строка — [ROW_DP]; с крупным шрифтом телефона строки выше, и их помещается меньше (шаг 5.54). Высота неизвестна —
+     * как у наименьшего.
      */
-    private fun rowsFor(options: Bundle): Int {
+    private fun rowsFor(context: Context, options: Bundle): Int {
         val height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)
         if (height <= 0) return WidgetRules.NEXT_ROWS
-        return ((height - BASE_DP) / ROW_DP).coerceIn(1, WidgetRules.MAX_ROWS)
+        return ((height / largeFont(context) - BASE_DP) / ROW_DP).toInt().coerceIn(1, WidgetRules.MAX_ROWS)
     }
+
+    /** Большой виджет растёт за шрифтом телефона до [LARGE_FONT]: дальше не помещается даже одна следующая тренировка. */
+    private fun largeFont(context: Context): Float = context.resources.configuration.fontScale.coerceIn(1f, LARGE_FONT)
 
     private fun texts(kind: Kind): Map<Int, Float> = when (kind) {
         Kind.MEDIUM -> mapOf(
@@ -82,7 +89,7 @@ object Widgets {
         )
         Kind.SMALL_NOW -> mapOf(R.id.small_label to 13f, R.id.now_name to 17f, R.id.now_sub to 13f, R.id.small_when to 15f, R.id.small_count to 13f)
         Kind.SMALL_MONTH -> mapOf(R.id.month_name to 13f, R.id.month_amount to 26f, R.id.month_will to 13f, R.id.pace_text to 13f, R.id.month_pt to 13f)
-        Kind.LARGE -> emptyMap()
+        Kind.LARGE -> LARGE_TEXTS
     }
 
     private val ROWS = listOf(
@@ -96,11 +103,20 @@ object Widgets {
         intArrayOf(R.id.next8, R.id.next8_time, R.id.next8_stripe, R.id.next8_name, R.id.next8_sub),
     )
 
+    private val LARGE_TEXTS = mapOf(
+        R.id.money_unset to 15f, R.id.money_title to 13f, R.id.money_chip to 12f, R.id.money_today_label to 13f, R.id.money_month_label to 13f,
+        R.id.today_amount to 26f, R.id.today_will to 13f, R.id.today_pt to 13f, R.id.today_cancel to 13f,
+        R.id.month_amount to 26f, R.id.month_will to 13f, R.id.month_pt to 13f, R.id.month_cancel to 13f, R.id.pace_text to 13f,
+        R.id.now_header to 13f, R.id.now_right to 13f, R.id.now_name to 17f, R.id.now_sub to 13f, R.id.more to 13f,
+    ) + ROWS.flatMap { (_, time, _, name, sub) -> listOf(time to 13f, name to 15f, sub to 13f) }
+
     private fun render(context: Context, kind: Kind, v: RemoteViews, view: WidgetView?, rows: Int) {
         v.setOnClickPendingIntent(R.id.widget_root, open(context, AppLink.Home))
         when (kind) {
             Kind.LARGE -> {
                 money(v, view?.money, withChip = true)
+                // Крупный шрифт: «Деньги · декабрь» рядом с плашкой ступени обрезается — остаётся месяц.
+                if (largeFont(context) > 1f) view?.money?.let { v.setTextViewText(R.id.money_title, it.monthName) }
                 block(context, v, view, rows)
             }
             Kind.MEDIUM -> money(v, view?.money, withChip = false)
@@ -256,7 +272,7 @@ object Widgets {
         v.setTextViewText(R.id.month_will, m.monthWill)
         v.setTextViewText(R.id.month_pt, m.ptTier)
         bar(v, m)
-        pace(v, m.paceShort, m.behind)
+        pace(v, m.paceTiny, m.behind)
     }
 
     private fun text(v: RemoteViews, id: Int, value: String?) {
@@ -297,6 +313,7 @@ object Widgets {
 
     private const val BASE_DP = 310
     private const val ROW_DP = 27
+    private const val LARGE_FONT = 1.15f
     private const val TICK_REQUEST = 5_900
     private const val REQUEST_BASE = 59_000
 }
@@ -348,8 +365,13 @@ object WidgetScale {
         return minOf(w / (if (small) SMALL_W else MEDIUM_W), h / H).coerceIn(1f, 2f)
     }
 
-    fun texts(v: RemoteViews, sizes: Map<Int, Float>, k: Float) {
-        sizes.forEach { (id, sp) -> v.setTextViewTextSize(id, TypedValue.COMPLEX_UNIT_SP, sp * k) }
+    /**
+     * Текст растёт вместе с виджетом, а крупный шрифт телефона сверх этого не добавляется (шаг 5.54): строки уже занимают
+     * всю высоту, и последние обрезались. Нужен текст крупнее — виджет растягивают.
+     */
+    fun texts(context: Context, v: RemoteViews, sizes: Map<Int, Float>, k: Float) {
+        val unit = if (context.resources.configuration.fontScale > 1f) TypedValue.COMPLEX_UNIT_DIP else TypedValue.COMPLEX_UNIT_SP
+        sizes.forEach { (id, size) -> v.setTextViewTextSize(id, unit, size * k) }
     }
 
     fun width(v: RemoteViews, id: Int, dp: Float) {

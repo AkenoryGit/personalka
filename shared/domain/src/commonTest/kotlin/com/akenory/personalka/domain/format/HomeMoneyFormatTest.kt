@@ -85,6 +85,13 @@ class HomeMoneyFormatTest {
     }
 
     @Test
+    fun hiddenDutyLineKeepsHours() {
+        // Шаг 5.52: часы дежурств — не деньги, их видно всегда.
+        assertEquals("Дежурства: " + SalaryFormat.hours(840), HomeFormat.dutyLine(840, 700_000, hidden = true))
+        assertEquals("Дежурств пока не было", HomeFormat.dutyLine(0, 0, hidden = true))
+    }
+
+    @Test
     fun advance() {
         val october = YearMonth(2026, 10)
         val half = PayScheme(LocalDate(2026, 3, 1), PaySchemeKind.HALF_OFFICIAL, advanceDay = 25, advanceDefault = 1_354_650)
@@ -97,6 +104,8 @@ class HomeMoneyFormatTest {
         assertFalse(state.copy(actual = 1_354_650).ask(LocalDate(2026, 10, 25)))
         assertEquals("аванс 25.10 · ожидается " + MoneyFormat.rub(1_354_650), HomeFormat.advanceNote(state))
         assertEquals("аванс 25.10", HomeFormat.advanceNote(state.copy(expected = null)))
+        // Шаг 5.52: суммы скрыты — день аванса остаётся, суммы нет.
+        assertEquals("аванс 25.10", HomeFormat.advanceNote(state, hidden = true))
         // «Вся сумма, без аванса» — ни пункта, ни уведомления.
         assertNull(Payouts.advance(october, listOf(PayScheme(LocalDate(2026, 3, 1), PaySchemeKind.NONE)), null))
         assertNull(Payouts.advance(october, emptyList(), null))

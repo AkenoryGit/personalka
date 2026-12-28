@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Яркий виджет «Бассейн плана» (шаг 5.9б). -->
+<!-- Яркий виджет «Бассейн плана» (шаг 5.9б). Строки без запаса шрифта сверху и снизу (шаг 5.54): иначе вторая строка
+     плашки обрезается. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/bright_root"
     android:layout_width="match_parent"
@@ -7,7 +8,8 @@
     android:background="@drawable/bright_pool_bg"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:padding="18dp">
+    android:paddingHorizontal="18dp"
+    android:paddingVertical="14dp">
 
     <ImageView
         android:id="@+id/bright_image"
@@ -26,6 +28,7 @@
 
         <TextView
             android:id="@+id/bright_label"
+            android:includeFontPadding="false"
         android:text="Ноябрь"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -36,6 +39,8 @@
             android:textSize="13sp" />
         <TextView
             android:id="@+id/bright_big"
+            android:includeFontPadding="false"
+            android:layout_marginTop="2dp"
         android:text="49 840 ₽"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -47,6 +52,8 @@
             android:textStyle="bold" />
         <TextView
             android:id="@+id/bright_sub"
+            android:includeFontPadding="false"
+            android:layout_marginTop="2dp"
         android:text="31 % плана"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -58,6 +65,7 @@
             android:fontFamily="sans-serif-medium" />
         <TextView
             android:id="@+id/bright_chip"
+            android:includeFontPadding="false"
         android:text="Прогноз 115 % — план переплывёте"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"

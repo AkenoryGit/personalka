@@ -175,6 +175,8 @@ private const val ID_SEPARATOR = "\n"
  * @param onEditZone «Изменить» в окне зоны: форма дежурства или своего запрета (шаг 1.13а).
  * @param goTo открыть этот день — так «Главная» открывает сегодня и завтра (шаг 1.16); [onWent] — день открыт.
  * @param onDiary «Дневник» в карточке — экран дневника (шаг 2.1).
+ * @param hideMoney суммы скрыты глазом «Главной» (шаг 5.52) — в календаре их тоже нет; [onHideMoney] — «Деньги по
+ *   дням» в меню открывает суммы снова.
  */
 @Composable
 fun CalendarScreen(
@@ -197,6 +199,8 @@ fun CalendarScreen(
     salary: SalaryRepository? = null,
     search: Boolean = false,
     onSearch: (Boolean) -> Unit = {},
+    hideMoney: Boolean = false,
+    onHideMoney: (Boolean) -> Unit = {},
 ) {
     val onOpen: (CalendarTraining) -> Unit = { training -> onCard(TrainingCardKey.card(training.id)) }
     val today = now.date
@@ -354,9 +358,10 @@ fun CalendarScreen(
     val place = places.firstOrNull { it.id == placeId }
 
     // Деньги по дням (ТЗ 5.3, шаг 5.10г): флажок на этом телефоне, по умолчанию включён; [salary] нет — зарплата не
-    // настроена, считать нечего. С фильтром места — суммы только по нему.
+    // настроена, считать нечего. С фильтром места — суммы только по нему. Скрыты глазом «Главной» — нет и здесь.
     var showMoney by remember { mutableStateOf(prefs.boolean(DevicePrefs.CALENDAR_SHOW_MONEY) ?: true) }
-    val moneyOn = salary != null && showMoney
+    val moneyShown = showMoney && !hideMoney
+    val moneyOn = salary != null && moneyShown
     val placeIds = remember(place?.id) { place?.id?.let { setOf(it) } }
     val moneyMonths = when {
         !moneyOn -> emptyList()
@@ -509,8 +514,9 @@ fun CalendarScreen(
                     onPick = { date -> go(date, animate = false) },
                     onSlots = onSlots,
                     onSearch = { onSearch(true) },
-                    showMoney = if (salary != null) showMoney else null,
+                    showMoney = if (salary != null) moneyShown else null,
                     onShowMoney = { show ->
+                        if (show) onHideMoney(false)
                         showMoney = show
                         prefs.putBoolean(DevicePrefs.CALENDAR_SHOW_MONEY, show)
                     },
@@ -623,10 +629,10 @@ fun CalendarScreen(
             }
 
             val openYear = monthsYear
-            if (openYear != null) {
+            if (openYear != null && moneyOn) {
                 MonthsPanel(
                     year = openYear,
-                    months = rememberYearMoney(salary.takeIf { moneyOn }, openYear, today, placeIds),
+                    months = rememberYearMoney(salary, openYear, today, placeIds),
                     current = MonthRules.firstOf(months.currentPage).yearMonth,
                     onYear = { monthsYear = it },
                     onMonth = { month ->
