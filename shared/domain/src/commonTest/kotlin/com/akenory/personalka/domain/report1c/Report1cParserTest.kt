@@ -63,6 +63,27 @@ class Report1cParserTest {
         assertEquals(1, read.report.rows.size)
     }
 
+    /** Выгрузка с декабря 2026: без «Стоимости», дата и время — две строчки ячейки. */
+    private fun narrow(y: Double, client: String, status: String = "Пришел") =
+        row(y, "01.12.2026", listOf(client), status).dropLast(2).drop(1) + PdfTextRun(265.2, y, client) +
+            listOf(PdfTextRun(30.0, y + 4.56, "01.12.2026 "), PdfTextRun(30.0, y - 4.56, "09:00"))
+
+    @Test
+    fun readsReportWithoutPriceAndWithTimeOnSecondLine() {
+        val page = top + header.dropLast(1) + narrow(761.0, "Орехов Марк Сергеевич") + narrow(741.0, "Ганеева Кира Олеговна", "Отменил") + totals(720.0, 2).dropLast(1)
+        val r = assertIs<Report1cRead.Read>(Report1cParser.parse(listOf(page))).report
+        assertEquals(listOf("Орехов Марк Сергеевич", "Ганеева Кира Олеговна"), r.rows.map { it.client })
+        assertEquals(listOf(Status1c.CAME, Status1c.CANCELLED), r.rows.map { it.status })
+        assertEquals(LocalDateTime(2026, 12, 1, 9, 0), r.rows[1].at)
+        assertNull(r.rows[0].price)
+    }
+
+    @Test
+    fun rowWithoutTimeIsNotGuessed() {
+        val page = top + header.dropLast(1) + narrow(761.0, "Орехов Марк Сергеевич").dropLast(1) + totals(720.0, 1).dropLast(1)
+        assertIs<Report1cRead.Incomplete>(Report1cParser.parse(listOf(page)))
+    }
+
     @Test
     fun withoutTotalIsIncomplete() {
         val page = top + header + row(769.4, "01.10.2026 08:00", listOf("Орехов Марк Сергеевич"))

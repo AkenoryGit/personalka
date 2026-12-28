@@ -44,7 +44,7 @@ class Report1cFileTest {
         assertEquals(281, rows.count { it.status == Status1c.CAME })
         assertEquals(7, rows.count { it.status == Status1c.CANCELLED })
         assertEquals(1, rows.count { it.status == Status1c.NO_SHOW })
-        assertEquals(40_651_000L, rows.sumOf { it.price })
+        assertEquals(40_651_000L, rows.sumOf { it.price ?: 0 })
         assertEquals(289, rows.sumOf { it.services })
         assertEquals(156, rows.count { it.service == Service1c.GROUP })
         assertEquals(133, rows.count { it.service == Service1c.PERSONAL })

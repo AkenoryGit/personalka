@@ -11,7 +11,8 @@ enum class Status1c { CAME, NO_SHOW, CANCELLED }
 
 /**
  * Строка отчёта 1С — один клиент на одном занятии (ТЗ 8.1). [at] — местное время клуба, [serviceName] — «Наименование
- * услуги» одной строкой, [client] — ФИО как в 1С, [price] — «Стоимость» в копейках (цена для клиента, не оплата тренера).
+ * услуги» одной строкой, [client] — ФИО как в 1С, [price] — «Стоимость» в копейках (цена для клиента, не оплата тренера);
+ * в выгрузке с декабря 2026 этой колонки нет — `null`.
  */
 data class Row1c(
     val at: LocalDateTime,
@@ -21,7 +22,7 @@ data class Row1c(
     val status: Status1c,
     val services: Int,
     val clients: Int,
-    val price: Long,
+    val price: Long?,
 )
 
 /**
@@ -53,7 +54,7 @@ sealed interface Report1cRead {
  * [PdfText], дальше — колонки по строке заголовка и строки по якорю-дате.
  */
 object Report1cParser {
-    /** Колонки слева направо — по словам строки заголовка. */
+    /** Колонки слева направо — по словам строки заголовка. «Стоимости» в выгрузке с декабря 2026 нет, остальные обязательны. */
     private val HEADERS = listOf("Дата", "Услуга", "Наименование услуги", "Клиент", "Статус", "Количество услуг", "Клиентов", "Стоимость")
     private const val DATE = 0
     private const val SERVICE = 1
@@ -71,6 +72,9 @@ object Report1cParser {
     private const val ROW_REACH = 12.0
 
     private val ANCHOR = Regex("""^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}):(\d{2})$""")
+    // С декабря 2026 колонка даты уже: «01.12.2026» и «09:00» — две строчки одной ячейки, а у части строк — по-прежнему одна.
+    private val DAY = Regex("""^\d{2}\.\d{2}\.\d{4}$""")
+    private val TIME = Regex("""^\d{2}:\d{2}$""")
     private val PERIOD = Regex("""за период:\s*(\d{2})\.(\d{2})\.(\d{4})\s*-\s*(\d{2})\.(\d{2})\.(\d{4})""")
     private val FILE_TIME = Regex("""report-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})""")
 
@@ -115,14 +119,14 @@ object Report1cParser {
                 (headerY == null || abs(run.y - headerY) >= 1.0) && (stopY == null || run.y > stopY + 1.0) &&
                     !(header != null && header.third.any { h -> abs(h - run.y) < 1.0 })
             }
-            val anchors = body.filter { column(it.x, cols) == DATE && ANCHOR.matches(it.text.trim()) }.sortedByDescending { it.y }
+            val anchors = anchors(body.filter { column(it.x, cols) == DATE })
             if (anchors.isEmpty()) {
                 if (totals != null) break
                 continue
             }
             val cells = anchors.associateWith { Array(HEADERS.size) { ArrayList<PdfTextRun>() } }
             for (run in body) {
-                if (run in cells) continue
+                if (column(run.x, cols) == DATE) continue
                 val anchor = anchors.minBy { abs(it.y - run.y) }
                 if (abs(anchor.y - run.y) > ROW_REACH) continue
                 cells.getValue(anchor)[column(run.x, cols)].add(run)
@@ -172,11 +176,22 @@ object Report1cParser {
         val lines = page.filter { it.text.trim() == "Клиент" }.mapNotNull { client ->
             val line = page.filter { abs(it.y - client.y) < 1.0 }
             val xs = HEADERS.map { h -> line.firstOrNull { it.text.trim() == h }?.x }
-            if (xs.any { it == null }) null else client.y to xs.map { it!! }
+            if (xs.take(PRICE).any { it == null }) null else client.y to xs.filterNotNull()
         }
         if (lines.isEmpty()) return null
         // Строк заголовка на странице бывает две (вверху и внизу) — колонки у них одни.
         return Triple(lines.first().first, lines.first().second, lines.map { it.first })
+    }
+
+    /** Якоря строк (ТЗ 8.2, п. 3): дата со временем одним куском или две строчки — тогда высота якоря посередине. */
+    private fun anchors(dates: List<PdfTextRun>): List<PdfTextRun> {
+        val whole = dates.filter { ANCHOR.matches(it.text.trim()) }
+        val times = dates.filter { TIME.matches(it.text.trim()) }
+        val split = dates.filter { DAY.matches(it.text.trim()) }.mapNotNull { day ->
+            val time = times.filter { it.y < day.y + 1.0 && day.y - it.y <= ROW_REACH }.maxByOrNull { it.y } ?: return@mapNotNull null
+            PdfTextRun(day.x, (day.y + time.y) / 2, "${day.text.trim()} ${time.text.trim()}")
+        }
+        return (whole + split).sortedByDescending { it.y }
     }
 
     private fun column(x: Double, cols: List<Double>): Int {
@@ -216,7 +231,7 @@ object Report1cParser {
             status = status,
             services = text(SERVICES).toIntOrNull() ?: 1,
             clients = text(CLIENTS).toIntOrNull() ?: 1,
-            price = kopecks(text(PRICE)) ?: 0,
+            price = kopecks(text(PRICE)),
         )
     }
 
