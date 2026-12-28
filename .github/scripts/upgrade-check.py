@@ -503,6 +503,15 @@ class Phone:
         self.sh("input keyevent 4")
         time.sleep(0.9)
 
+    def hide_keyboard(self) -> None:
+        if "mInputShown=true" in self.sh("dumpsys input_method | grep mInputShown", check=False):
+            self.back()
+
+    def front(self) -> str:
+        """Чьё окно сейчас перед глазами."""
+        got = re.search(r"mCurrentFocus=Window\{\S+ \S+ ([^}]+)\}", self.sh("dumpsys window | grep mCurrentFocus", check=False))
+        return got.group(1) if got else ""
+
     def shot(self, name: str) -> None:
         self.shots += 1
         png = run("adb", "exec-out", "screencap", "-p", binary=True, check=False)
@@ -535,7 +544,9 @@ class Phone:
         run("adb", "install", "-r", "-g", str(apk), timeout=300)
 
     def clock(self, moment: datetime) -> None:
-        self.sh("settings put global auto_time 0; settings put global auto_time_zone 0; cmd alarm set-timezone Asia/Yekaterinburg", check=False)
+        # У Android 10 команды `cmd alarm` ещё нет.
+        zone = "cmd alarm set-timezone Asia/Yekaterinburg" if self.api >= 30 else "service call alarm 3 s16 Asia/Yekaterinburg"
+        self.sh(f"settings put global auto_time 0; settings put global auto_time_zone 0; {zone}", check=False)
         self.sh(f"cmd alarm set-time {int(moment.timestamp() * 1000)}", check=False)
         got = datetime.fromtimestamp(int(self.sh("date +%s").strip()), CLUB)
         if abs((got - moment).total_seconds()) > 120:
@@ -706,7 +717,7 @@ echo ready
             reply = p.sh(f"ping -c 1 -W 2 {SERVER}", check=False)
         if "10.0.2.2" not in reply:
             raise RuntimeError(f"адрес сервера в телефоне ведёт не сюда: {reply[:200]}")
-        p.sh("logcat -b all -c", check=False)
+        p.sh("logcat -G 16M; logcat -b all -c", check=False)
         self.r.note("Версии", f"сейчас у людей 0.1.{self.build(self.old)}, проверяется 0.1.{self.build(self.new)}, Android API {self.api}")
 
     def fresh(self, apk: Path) -> None:
@@ -720,6 +731,7 @@ echo ready
         p = self.phone
         p.fill("Почта", MAIL)
         p.fill("Пароль", PASSWORD)
+        p.hide_keyboard()
         p.shot("vhod")
         p.tap_low("Войти")
 
@@ -752,6 +764,29 @@ echo ready
         p.tap(re.compile(r"^(Update|Install|Обновить)$"))
         until("новая версия установлена", lambda: p.version() == want, 180, 2)
 
+    def open_updated(self) -> None:
+        """Что остаётся на экране сразу после установки: кнопка «Открыть» или рабочий стол. Дальше приложение открывается."""
+        p = self.phone
+        offered = None
+        for _ in range(6):
+            if offered := p.seen(re.compile(r"^(Open|Открыть)$")):
+                break
+            time.sleep(1)
+        p.shot("srazu-posle-ustanovki")
+        self.r.note("Сразу после установки", "Android предлагает «Открыть»" if offered else f"кнопки «Открыть» нет, на экране {p.front()}")
+        if offered:
+            p.tap_at(offered)
+        else:
+            p.start()
+        time.sleep(4)
+        # Установщик закрывает свой экран не сразу и может убрать за собой и наш: человек тогда нажмёт на значок ещё раз.
+        for _ in range(3):
+            if p.front().startswith(APP):
+                return
+            self.r.note("Приложение пришлось открыть ещё раз", f"на экране было {p.front()}")
+            p.start()
+            time.sleep(4)
+
     # — A —
 
     def upgrade(self) -> None:
@@ -767,6 +802,7 @@ echo ready
         p.shot("prezhnyaya-glavnaya")
         p.nav("Ещё")
         p.tap_at(p.scroll_to("Аккаунт"))
+        p.tap("Не выполнен вход")
         self.sign_in()
         p.wait(MAIL, 60)
         self.sent()
@@ -801,14 +837,7 @@ echo ready
         p.tap("Установить")
         self.system_install()
         r.check("Обновилось кнопкой из прежней версии", True, f"0.1.{p.version()}")
-        time.sleep(3)
-        p.shot("posle-ustanovki")
-        offered = p.seen(re.compile(r"^(Open|Открыть)$"))
-        r.note("После установки Android предлагает открыть приложение", "да" if offered else "нет: открывают значком")
-        if offered:
-            p.tap_at(offered)
-        else:
-            p.start()
+        self.open_updated()
 
         p.wait("Что нового", 90)
         p.shot("chto-novogo")
@@ -956,6 +985,7 @@ echo ready
     def mixed(self) -> None:
         """B: второй телефон с прежней версией на том же аккаунте, потом он тоже обновляется."""
         p, r = self.phone, self.r
+        p.clock(NOW)
         self.offer(self.old)
         self.fresh(self.old)
         p.start()
@@ -994,6 +1024,7 @@ echo ready
     def newcomer(self) -> None:
         """D: новый человек. Приложение поставлено только что, а уже есть сборка новее — с выдачей разрешения Android."""
         p, r = self.phone, self.r
+        p.clock(NOW)
         self.offer(self.new)
         run("adb", "uninstall", APP, check=False)
         run("adb", "install", "-g", str(self.low), timeout=300)
@@ -1028,12 +1059,7 @@ echo ready
         r.note("Лишних нажатий после разрешения", str(steps))
         self.system_install()
         r.check("Новый человек обновился из приложения", True, f"0.1.{p.version()}")
-        time.sleep(3)
-        opened = p.seen(re.compile(r"^(Open|Открыть)$"))
-        if opened:
-            p.tap_at(opened)
-        else:
-            p.start()
+        self.open_updated()
         p.tap("Начать на телефоне", 90)
         p.fill("Фамилия", "Novikov")
         p.fill("Имя", "Nikita")
@@ -1079,7 +1105,8 @@ echo ready
             log_file = self.work / "server.log"
             if log_file.exists():
                 shutil.copy(log_file, self.out / "server.log")
-            (self.out / "logcat.txt").write_text(run("adb", "logcat", "-d", "-t", "4000", check=False))
+            tags = "ActivityTaskManager:I ActivityManager:I PackageManager:I PackageInstaller:V InstallInstalling:V AndroidRuntime:E System.err:W Personalka:V *:S"
+            (self.out / "logcat.txt").write_text(run("adb", "logcat", "-d", *tags.split(), check=False))
 
 
 def main() -> int:

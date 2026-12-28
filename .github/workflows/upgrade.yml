@@ -77,7 +77,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [33, 36]
+        # Самый старый Android, на который приложение ставится, распространённый и самый новый.
+        api: [29, 33, 36]
     services:
       postgres:
         image: postgres:16
