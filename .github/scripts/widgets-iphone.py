@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""Виджеты на симуляторе iPhone (шаг 5.58) — запускает `.github/workflows/widgets-iphone.yml`.
+
+Собираются только виджеты и маленькая подставка вместо «Персоналки» (`iosApp/tools/widgets/phone/Host.swift`): Kotlin
+для этого не нужен, поэтому всё готово за пару минут. Подставка кладёт виджетам кадры из `WidgetFramesTest`, сдвинутые
+на «сейчас», и рисует все состояния картинками. Потом настоящие виджеты ставятся на экран «Домой» — днём, ночью, с
+отсчётом и нажатиями. Готовой команды для этого нет, поэтому на выключенном симуляторе правится раскладка экрана.
+
+Итоги — отметками и таблицей в сводке запуска, картинки и журналы — в папке `--out`.
+"""
+import argparse
+import importlib.util
+import json
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import uuid
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("upgrade_iphone", Path(__file__).with_name("upgrade-iphone.py"))
+base = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(base)
+APP, Results, log, run = base.APP, base.common.Results, base.common.log, base.common.run
+
+ROOT = Path(__file__).resolve().parents[2]
+WIDGETS = ROOT / "iosApp/PersonalkaWidgets"
+HOST = ROOT / "iosApp/tools/widgets/phone/Host.swift"
+EXTENSION = f"{APP}.widgets"
+WIDE = {"large": "large", "money": "medium", "pool": "medium", "lane": "medium", "tyulya": "medium"}
+PAGES = (("large", "money"), ("now", "month", "pool", "lane"), ("tyulya", "bonus", "day", "payday", "now"))
+
+
+def fail(title: str, text: str) -> None:
+    text = text.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+    print(f"::error title={title}::{text[:3500]}", flush=True)
+
+
+# ─── Сборка ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def compiled(title: str, *cmd) -> str:
+    done = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    text = done.stdout.decode(errors="replace")
+    if done.returncode != 0:
+        bad = [line.replace(str(ROOT) + "/", "") for line in text.splitlines() if re.search(r"error:|error |FAILED", line)]
+        print(text[-12000:], flush=True)
+        fail(title, "\n".join(dict.fromkeys(bad))[:3400] or text[-1500:])
+        sys.exit(1)
+    return text
+
+
+def build(work: Path) -> Path:
+    """Расширение виджетов — настоящим проектом, подставка — одной командой; вместе — приложение «Персоналка»."""
+    sdk = run("xcrun", "--sdk", "iphonesimulator", "--show-sdk-path").strip()
+    target = ("-sdk", sdk, "-target", "arm64-apple-ios16.0-simulator", "-swift-version", "5")
+    swiftc = run("xcrun", "--find", "swiftc").strip()
+    sources = sorted(str(f) for f in WIDGETS.glob("*.swift"))
+    log(run("xcodebuild", "-version").replace("\n", " "))
+    said = compiled("Код виджетов не собирается", swiftc, "-typecheck", *target, "-module-name", "PersonalkaWidgets", *sources)
+    print(said[-6000:], flush=True)
+    compiled(
+        "Виджеты не собрались", "xcodebuild", "-project", "iosApp/iosApp.xcodeproj", "-target", "PersonalkaWidgets", "-configuration", "Release", "-sdk", "iphonesimulator",
+        f"SYMROOT={work}/sym", f"OBJROOT={work}/obj", "ARCHS=arm64", "ONLY_ACTIVE_ARCH=NO", "CODE_SIGN_STYLE=Manual", "CODE_SIGN_IDENTITY=-", "DEVELOPMENT_TEAM=", "PROVISIONING_PROFILE_SPECIFIER=", "build",
+    )
+    extension = work / "sym/Release-iphonesimulator/PersonalkaWidgets.appex"
+    about = plistlib.loads((extension / "Info.plist").read_bytes())
+
+    app = work / "Personalka.app"
+    shutil.rmtree(app, ignore_errors=True)
+    (app / "PlugIns").mkdir(parents=True)
+    (app / "Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleIdentifier": APP, "CFBundleExecutable": "Personalka", "CFBundleName": "Personalka", "CFBundleDisplayName": "Персоналка", "CFBundlePackageType": "APPL",
+        "CFBundleInfoDictionaryVersion": "6.0", "CFBundleDevelopmentRegion": "ru", "CFBundleLocalizations": ["ru"],
+        "CFBundleVersion": about["CFBundleVersion"], "CFBundleShortVersionString": about["CFBundleShortVersionString"],
+        "CFBundleSupportedPlatforms": ["iPhoneSimulator"], "DTPlatformName": "iphonesimulator", "MinimumOSVersion": "16.0", "UIDeviceFamily": [1], "LSRequiresIPhoneOS": True,
+        "UILaunchScreen": {}, "UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait"],
+        "CFBundleURLTypes": [{"CFBundleURLName": APP, "CFBundleURLSchemes": ["personalka"]}],
+    }))
+    # Права на общую папку симулятор читает из самой программы — туда их кладёт и Xcode; в подписи им не место: её смотрит Mac.
+    rights, signed = work / "host.xcent", work / "signed.xcent"
+    rights.write_bytes(plistlib.dumps({"application-identifier": APP, "com.apple.security.application-groups": [base.GROUP]}))
+    signed.write_bytes(plistlib.dumps({"com.apple.security.get-task-allow": True}))
+    run("/usr/bin/derq", "query", "-f", "xml", "-i", str(rights), "-o", f"{rights}.der", "--raw")
+    linker = [x for part in (("__entitlements", rights), ("__ents_der", f"{rights}.der")) for word in ("-sectcreate", "__TEXT", *map(str, part)) for x in ("-Xlinker", word)]
+    pure = [f for f in sources if not f.endswith("/PersonalkaWidgets.swift")]
+    compiled("Подставка не собралась", swiftc, "-O", "-parse-as-library", *target, "-module-name", "Personalka", *pure, str(HOST), *linker, "-o", str(app / "Personalka"))
+    # Те же рисунки, что у виджетов.
+    shutil.copy(extension / "Assets.car", app / "Assets.car")
+    shutil.copytree(extension, app / "PlugIns/PersonalkaWidgets.appex")
+    run("codesign", "--force", "--sign", "-", "--entitlements", str(signed), "--generate-entitlement-der", str(app))
+    size = sum(f.stat().st_size for f in extension.rglob("*") if f.is_file())
+    log(f"Виджеты весят {size // 1024} КБ, рисунки — {(extension / 'Assets.car').stat().st_size // 1024} КБ")
+    return app
+
+
+# ─── Кадры ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def shifted(text: str, now: int) -> str:
+    """Кадры, у которых первый — сейчас: времена словами остаются прежними, отсчёт идёт по-настоящему."""
+    frames = json.loads(text)
+    delta = now - frames["entries"][0]["t"]
+
+    def move(part: dict, *keys) -> None:
+        for key in keys:
+            if part.get(key) is not None:
+                part[key] += delta
+
+    move(frames, "till")
+    for entry in frames["entries"]:
+        move(entry, "t", "start", "end")
+        move(entry["clock"], "until")
+        move(entry["mascot"], "until")
+    return json.dumps(frames, ensure_ascii=False)
+
+
+class Memory(threading.Thread):
+    """Сколько памяти занимает расширение, пока готовит кадры: на iPhone ему дают около 30 МБ."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.most = 0.0
+        self.said: list[str] = []
+        self.stopped = False
+
+    def run(self) -> None:
+        while not self.stopped:
+            for pid in subprocess.run(["pgrep", "-f", "PersonalkaWidgets.appex/PersonalkaWidgets"], capture_output=True, text=True).stdout.split():
+                text = subprocess.run(["vmmap", "--summary", pid], capture_output=True, text=True).stdout
+                found = re.search(r"Physical footprint \(peak\):\s*([\d.]+)([KMG])", text)
+                if found:
+                    size = float(found[1]) * {"K": 1 / 1024, "M": 1, "G": 1024}[found[2]]
+                    self.most = max(self.most, size)
+            time.sleep(0.5)
+
+
+# ─── Телефон ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+class Check:
+    def __init__(self, args):
+        self.out = Path(args.out).resolve()
+        self.shots = self.out / "phone"
+        self.shots.mkdir(parents=True, exist_ok=True)
+        self.frames = Path(args.frames).resolve()
+        self.phone = base.Iphone(self.shots, args.ios == "oldest")
+        self.r = Results("iPhone", "Виджеты")
+        self.layout: dict | None = None
+        self.app: Path | None = None
+
+    @property
+    def documents(self) -> Path:
+        return Path(self.phone.sim("get_app_container", self.phone.udid, APP, "data").strip()) / "Documents"
+
+    @property
+    def disk(self) -> Path:
+        return Path.home() / "Library/Developer/CoreSimulator/Devices" / self.phone.udid / "data"
+
+    def put(self, state: str, pictures=False) -> str:
+        """Положить виджетам кадры [state]; [pictures] — заодно нарисовать все состояния."""
+        p, folder = self.phone, self.documents
+        now = int(time.time())
+        shutil.rmtree(folder / "states", ignore_errors=True)
+        (folder / "done.txt").unlink(missing_ok=True)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "frames.json").write_text(shifted((self.frames / f"{state}.json").read_text("utf-8"), now), "utf-8")
+        if pictures:
+            (folder / "states").mkdir()
+            for file in sorted(self.frames.glob("*.json")):
+                (folder / "states" / file.name).write_text(shifted(file.read_text("utf-8"), now), "utf-8")
+        p.launch()
+        base.until("подставка положила кадры", lambda: (folder / "done.txt").exists(), 240)
+        said = (folder / "done.txt").read_text("utf-8")
+        log(said.replace("\n", "; "))
+        return said
+
+    def home(self) -> None:
+        """Закрыть подставку: видно экран «Домой»."""
+        self.phone.stop()
+
+    def place(self, first: int) -> None:
+        """Виджеты на экран «Домой»: страница [first] — первой. Раскладку SpringBoard читает только при запуске."""
+        p = self.phone
+        p.sim("shutdown", p.udid, timeout=300)
+        file = self.disk / "Library/SpringBoard/IconState.plist"
+        if self.layout is None:
+            base.until("экран «Домой» сохранил раскладку", file.exists, 30)
+            self.layout = plistlib.loads(file.read_bytes())
+            shutil.copy(file, self.out / "IconState.plist")
+
+        def widget(kind: str) -> dict:
+            return {
+                "allowsExternalSuggestions": False, "allowsSuggestions": False, "bundleIdentifier": EXTENSION, "containerBundleIdentifier": APP, "displayIdentifier": str(uuid.uuid4()).upper(),
+                "elementType": "widget", "gridSize": WIDE.get(kind, "small"), "iconType": "custom", "uniqueIdentifier": str(uuid.uuid4()).upper(), "widgetIdentifier": f"personalka.{kind}",
+            }
+
+        order = PAGES[first:] + PAGES[:first]
+        state = dict(self.layout)
+        state["iconLists"] = [[widget(k) for k in page] for page in order] + list(self.layout["iconLists"])
+        if "listUniqueIdentifiers" in state:
+            state["listUniqueIdentifiers"] = [str(uuid.uuid4()).upper() for _ in order] + list(self.layout["listUniqueIdentifiers"])
+        file.write_bytes(plistlib.dumps(state, fmt=plistlib.FMT_BINARY))
+        (file.parent / "DesiredIconState.plist").unlink(missing_ok=True)
+        p.boot()
+        time.sleep(20)
+
+    def look(self, dark: bool) -> None:
+        self.phone.sim("ui", self.phone.udid, "appearance", "dark" if dark else "light")
+        time.sleep(6)
+
+    # ─── Проверки ───
+
+    def pictures(self) -> None:
+        said = self.put("day", pictures=True)
+        shutil.copytree(self.documents / "pictures", self.out / "pictures", dirs_exist_ok=True)
+        count = len(list((self.out / "pictures").glob("*.png")))
+        self.r.check("Все состояния нарисованы", count > 300, f"картинок {count}; {said.replace(chr(10), '; ')}")
+
+    def pages(self) -> None:
+        for i, page in enumerate(PAGES):
+            self.place(i)
+            if i == 0:
+                # После перезапуска виджеты берут кадры сами: приложение никто не открывал.
+                self.phone.shot("ekran-1-srazu")
+                time.sleep(4)
+                self.phone.shot("ekran-1-cherez-4-sekundy")
+            for dark in (False, True):
+                self.look(dark)
+                self.phone.shot(f"ekran-{i + 1}-{'noch' if dark else 'den'}")
+            self.look(False)
+            self.r.note(f"Экран {i + 1}", ", ".join(page))
+
+    def again(self) -> None:
+        """Приложение поменяло данные — виджеты на экране меняются сами."""
+        self.place(0)
+        for state in ("win", "first"):
+            memory = Memory()
+            memory.start()
+            self.put(state)
+            self.home()
+            time.sleep(20)
+            memory.stopped = True
+            self.phone.shot(f"dannye-{state}")
+            self.r.note(f"Память расширения, «{state}»", f"до {memory.most:.1f} МБ")
+
+    def taps(self) -> None:
+        """Нажатия на большой виджет: деньги — «Главная», строка — своя карточка."""
+        p = self.phone
+        self.put("day")
+        self.home()
+        time.sleep(15)
+        tree = run("maestro", "--device", p.udid, "hierarchy", check=False, timeout=600)
+        (self.out / "derevo.json").write_text(tree, "utf-8")
+        nodes = []
+
+        def walk(node: dict) -> None:
+            a = node.get("attributes", {})
+            found = re.fullmatch(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", a.get("bounds", ""))
+            if found:
+                nodes.append((" ".join(str(a.get(k, "")) for k in ("text", "accessibilityText", "title", "value", "resource-id")), [int(x) for x in found.groups()]))
+            for child in node.get("children", []):
+                walk(child)
+
+        walk(json.loads(tree[tree.index("{"):]))
+        icons = [(b, t) for t, b in nodes if "Персоналка" in t and b[2] - b[0] > 250 and 300 < b[3] - b[1] < 450]
+        if not icons:
+            self.r.check("Большой виджет найден на экране", False, "; ".join(f"{t.strip()} {b}" for t, b in nodes if t.strip())[:800])
+            return
+        left, top, right, bottom = icons[0][0]
+        want = {"dengi": (0.3, 0.12), "seichas": (0.3, 0.57), "stroka-1": (0.4, 0.74), "stroka-2": (0.4, 0.83)}
+        got = {}
+        for name, (x, y) in want.items():
+            file = self.documents / "opened.txt"
+            file.unlink(missing_ok=True)
+            try:
+                p.act(f"nazhatie-{name}", {"pressKey": "home"}, {"tapOn": {"point": f"{int(left + (right - left) * x)},{int(top + (bottom - top) * y)}"}})
+            except RuntimeError as e:
+                log(str(e))
+            for _ in range(10):
+                if file.exists():
+                    break
+                time.sleep(1)
+            got[name] = file.read_text("utf-8") if file.exists() else "—"
+            p.shot(f"nazhatie-{name}")
+        now = json.loads((self.frames / "day.json").read_text("utf-8"))["entries"][0]
+        cards = [f"personalka://card/{x}" for x in (now["id"], now["next"][0]["id"], now["next"][1]["id"])]
+        self.r.check("Нажатия открывают своё", list(got.values()) == ["personalka://home", *cards], json.dumps(got, ensure_ascii=False))
+
+    def journals(self) -> None:
+        """Журнал расширения и вес готовых рисунков: слишком большие iPhone не принимает и показывает пустой виджет."""
+        p = self.phone
+        text = p.sim("spawn", p.udid, "log", "show", "--last", "40m", "--style", "compact", "--predicate",
+                     f'process == "PersonalkaWidgets" OR (process == "chronod" AND eventMessage CONTAINS "{EXTENSION}")', check=False, timeout=300)
+        (self.out / "zhurnal.txt").write_text(text, "utf-8")
+        bad = [line for line in text.splitlines() if re.search(r"archiv\w* (failed|error)|too large|exceed|unable to|Terminated|jetsam", line, re.I)]
+        self.r.check("Рисунки виджетов приняты", not bad, "\n".join(dict.fromkeys(re.sub(r"^\S+ \S+ ", "", b)[:300] for b in bad))[:1200])
+        weights: dict[str, int] = {}
+        for file in self.disk.rglob("*.chrono-timeline"):
+            if "personalka" in str(file):
+                name = re.sub(r"[0-9A-F-]{30,}", "", str(file.relative_to(self.disk)))
+                weights[name[-120:]] = max(weights.get(name[-120:], 0), file.stat().st_size)
+        rows = [f"{size / 1024 / 1024:.2f} МБ {name}" for name, size in sorted(weights.items(), key=lambda x: -x[1])]
+        (self.out / "ves.txt").write_text("\n".join(rows), "utf-8")
+        most = max(weights.values(), default=0) / 1024 / 1024
+        self.r.check("Готовые кадры легче 10 МБ", 0 < most < 10, f"самые тяжёлые — {most:.2f} МБ, файлов {len(weights)}")
+        crashed = p.crashes()
+        self.r.check("Без падений", not crashed, crashed[:1500])
+
+    def about(self) -> None:
+        """Чем на этой iOS выбирается вид значков — пригодится, чтобы снять одноцветные виджеты."""
+        p = self.phone
+        said = [p.sim("spawn", p.udid, "defaults", "read", "com.apple.springboard", check=False)]
+        said += [str(f.relative_to(self.disk)) for f in sorted((self.disk / "Library/SpringBoard").rglob("*")) if f.is_file()]
+        (self.out / "springboard.txt").write_text("\n".join(said), "utf-8")
+
+    def all(self) -> None:
+        try:
+            self.phone.prepare()
+            self.r.name = f"iOS {self.phone.ios}"
+            self.phone.install(self.app)
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            self.r.check("Подготовка", False, str(e))
+            return
+        for title, step in (("Картинки", self.pictures), ("Экран «Домой»", self.pages), ("Новые данные", self.again), ("Нажатия", self.taps), ("Журналы", self.journals), ("Настройки", self.about)):
+            log(f"=== {title}")
+            try:
+                step()
+            except Exception as e:  # noqa: BLE001 — остальное всё равно нужно увидеть
+                traceback.print_exc()
+                self.phone.shot(f"oshibka-{len(self.r.rows)}")
+                self.r.check(title, False, str(e))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--frames", required=True, help="папка кадров из WidgetFramesTest")
+    parser.add_argument("--ios", choices=("newest", "oldest"), default="newest", help="какую iOS взять из стоящих на машине")
+    parser.add_argument("--work", required=True, help="где собирать")
+    parser.add_argument("--out", required=True, help="куда класть картинки и журналы")
+    args = parser.parse_args()
+    work = Path(args.work).resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    os.environ.update({"MAESTRO_CLI_NO_ANALYTICS": "1", "MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED": "true", "MAESTRO_DRIVER_STARTUP_TIMEOUT": "300000"})
+    check = Check(args)
+    check.app = build(work)
+    check.all()
+    check.r.report()
+    return 1 if check.r.failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

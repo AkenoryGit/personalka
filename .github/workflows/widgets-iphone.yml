@@ -1,0 +1,151 @@
+# Виджеты на симуляторе iPhone (шаг 5.58): собираются без Kotlin, встают на экран «Домой» и снимаются днём и ночью.
+# Что именно проверяется — .github/scripts/widgets-iphone.py. Секретов не требует, ничего не публикует и не выгружает.
+# Итоги — отметками и таблицей в сводке запуска, картинки и журналы — архивом на один день.
+name: Виджеты iPhone
+
+on:
+  push:
+    branches: ['step-*']
+    paths:
+      - 'iosApp/PersonalkaWidgets/**'
+      - 'iosApp/tools/widgets/**'
+      - '.github/workflows/widgets-iphone.yml'
+      - '.github/scripts/widgets-iphone.py'
+  workflow_dispatch:
+    inputs:
+      ios:
+        description: 'Какие iOS проверить: newest — самую новую, oldest — самую старую'
+        default: 'newest oldest'
+      attempt:
+        description: 'Который раз ищется свободный Mac'
+        default: '1'
+
+concurrency:
+  group: widgets-iphone-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Кадры — те, что пишет приложение: их готовит тест общего кода на Linux.
+  frames:
+    name: Кадры и список iPhone
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      phones: ${{ steps.phones.outputs.list }}
+    steps:
+      - name: Какие iPhone проверить
+        id: phones
+        env:
+          IOS: ${{ inputs.ios || 'newest oldest' }}
+        run: |
+          LIST=$(jq -nc --arg ios "$IOS" \
+            '[{title: "новая iOS", mac: "macos-latest", ios: "newest"},
+              {title: "старая iOS", mac: "macos-15", ios: "oldest"}]
+             | map(select(.ios as $one | $ios | split(" ") | index($one)))')
+          echo "$LIST"
+          echo "list=$LIST" >> "$GITHUB_OUTPUT"
+
+      - name: Код
+        uses: actions/checkout@v7
+
+      - name: Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Кадры
+        run: ./gradlew :shared:ui:jvmTest --tests '*WidgetFramesTest*' --console=plain
+
+      - name: Кадры — проверке
+        uses: actions/upload-artifact@v7
+        with:
+          name: widget-frames
+          path: shared/ui/build/widget-frames
+          retention-days: 1
+
+  phone:
+    name: Виджеты, симулятор — ${{ matrix.title }}
+    needs: frames
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.frames.outputs.phones) }}
+    steps:
+      - name: Код
+        uses: actions/checkout@v7
+
+      - name: Кадры
+        uses: actions/download-artifact@v8
+        with:
+          name: widget-frames
+          path: widget-frames
+
+      - name: Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      # Нужен для нажатий на экран «Домой»; версия закреплена, как в проверке обновления.
+      - name: Maestro
+        env:
+          MAESTRO_VERSION: 2.14.0
+        run: |
+          curl -fsSL "https://get.maestro.mobile.dev" | bash
+          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+
+      - name: Проверка
+        run: python3 .github/scripts/widgets-iphone.py --frames widget-frames --ios ${{ matrix.ios }} --work "$RUNNER_TEMP/widgets" --out widgets-out
+
+      - name: Картинки и журналы
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: widgets-iphone-${{ matrix.ios }}
+          path: widgets-out
+          retention-days: 1
+          if-no-files-found: ignore
+
+  # Mac не нашёлся за 15 минут — GitHub отменяет задание. Проверка встаёт в очередь снова сама, как «Проверка обновления iPhone».
+  again:
+    name: Снова в очередь за Mac
+    needs: [frames, phone]
+    if: ${{ !cancelled() && needs.frames.result == 'success' && needs.phone.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Поставить снова
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATTEMPT: ${{ inputs.attempt || '1' }}
+        run: |
+          LEFT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=50" \
+            --jq '.jobs[] | select(.conclusion == "cancelled" and (.runner_name // "") == "") | .name')
+          echo "Без машины: ${LEFT:-нет таких}"
+          [ -n "$LEFT" ] || exit 0
+          case "$LEFT" in
+            *новая*старая* | *старая*новая*) NEXT="newest oldest" ;;
+            *новая*) NEXT="newest" ;;
+            *) NEXT="oldest" ;;
+          esac
+          if [ "$ATTEMPT" -ge 20 ]; then
+            echo "::error title=Виджеты iPhone::Свободный Mac не нашёлся за $ATTEMPT попыток. Запустить снова: Actions → «Виджеты iPhone»"
+            exit 1
+          fi
+          gh workflow run widgets-iphone.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f ios="$NEXT" -f attempt=$((ATTEMPT + 1))
