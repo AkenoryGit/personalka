@@ -102,9 +102,11 @@ internal class UpdatePromptModel(application: Application) : AndroidViewModel(ap
         }
         try {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+            // Установщик — своей задачей. Внутри нашей Android при обновлении убирает экран приложения из-под него, и
+            // «Открыть» возвращает на рабочий стол (Android 13, шаг 5.59).
             context.startActivity(
                 Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
             )
             later()
         } catch (_: RuntimeException) {

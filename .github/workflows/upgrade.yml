@@ -134,7 +134,7 @@ jobs:
           ram-size: 4096M
           enable-hw-keyboard: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
-          script: python3 .github/scripts/upgrade-check.py --api ${{ matrix.api }} --old upgrade-apps/old.apk --new upgrade-apps/new.apk --low upgrade-apps/low.apk --server upgrade-apps/server.jar --seed shared/data/src/jvmTest/resources/release-30.db.gz --out upgrade-out/shots --only "$ONLY"
+          script: python3 .github/scripts/upgrade-check.py --api ${{ matrix.api }} --old upgrade-apps/old.apk --new upgrade-apps/new.apk --low upgrade-apps/low.apk --server upgrade-apps/server.jar --seed shared/data/src/jvmTest/resources/release-30.db.gz --report shared/domain/src/jvmTest/resources/report1c/otchet-dekabr-2026.pdf --out upgrade-out/shots --only "$ONLY"
 
       - name: Экраны
         if: always()

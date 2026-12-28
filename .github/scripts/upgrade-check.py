@@ -35,6 +35,7 @@ import traceback
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+import zipfile
 from collections import namedtuple
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -456,7 +457,10 @@ class Phone:
         self.tap_low(title)
 
     def fill(self, label: str, text: str) -> None:
-        """Набрать [text] в поле с подписью [label]. Только латиница и цифры: `input text` других букв не умеет."""
+        """Набрать [text] в поле с подписью [label] и сверить, что получилось: пока поле не готово, первые буквы теряются.
+
+        Только латиница и цифры — других букв `input text` не умеет. Пароль на экране точками, у него сверяется длина.
+        """
         def field():
             nodes = self.nodes()
             edits = [n for n in nodes if n.cls == "EditText"]
@@ -465,11 +469,21 @@ class Phone:
             below = sorted((n for n in edits if title and n.y1 >= title.y1), key=lambda n: n.y1)
             return next(iter(exact or below), None)
 
-        node = until(f"поле «{label}»", field, 30)
-        self.tap_at(node)
-        time.sleep(0.6)
-        self.sh(f"input text {shlex.quote(text)}")
-        time.sleep(0.6)
+        got = ""
+        for attempt in range(4):
+            self.tap_at(until(f"поле «{label}»", field, 30))
+            time.sleep(1 + attempt)
+            if attempt:
+                # Курсор в конец и стереть всё, что набралось.
+                self.sh("input keyevent 123 " + "67 " * (len(got) + 3))
+                time.sleep(0.5)
+            self.sh(f"input text {shlex.quote(text)}")
+            time.sleep(0.8)
+            got = until(f"поле «{label}»", field, 30).text
+            if got == text or (got and not got.strip("•") and len(got) == len(text)):
+                return
+            log(f"поле «{label}»: набралось «{got}», ещё раз")
+        raise RuntimeError(f"в поле «{label}» не набирается «{text}»: «{got}»")
 
     @property
     def size(self) -> tuple[int, int]:
@@ -503,9 +517,10 @@ class Phone:
         self.sh("input keyevent 4")
         time.sleep(0.9)
 
-    def hide_keyboard(self) -> None:
-        if "mInputShown=true" in self.sh("dumpsys input_method | grep mInputShown", check=False):
-            self.back()
+    def enter(self) -> None:
+        """«Готово» на клавиатуре, чтобы она не закрывала кнопку под полем. Не «Назад»: без клавиатуры он закроет саму форму."""
+        self.sh("input keyevent 66")
+        time.sleep(0.8)
 
     def front(self) -> str:
         """Чьё окно сейчас перед глазами."""
@@ -731,23 +746,39 @@ echo ready
         p = self.phone
         p.fill("Почта", MAIL)
         p.fill("Пароль", PASSWORD)
-        p.hide_keyboard()
+        p.enter()
         p.shot("vhod")
         p.tap_low("Войти")
 
+    def live(self, query: str) -> str:
+        """Ответ базы телефона, пока приложение открыто; пусто — в телефоне нет `sqlite3`."""
+        return self.phone.sh(f"sqlite3 {DATA}/databases/personalka.db {shlex.quote(query)} 2>/dev/null", check=False).strip()
+
     def sent(self, timeout=150) -> None:
-        """Подождать, пока очередь правок опустеет: приложение открыто, файл базы читается на ходу."""
-        p = self.phone
+        """Подождать конца обмена: очередь правок пуста, в телефоне есть всё, что на сервере, и числа больше не меняются.
 
-        def left():
-            got = p.sh(f"sqlite3 {DATA}/databases/personalka.db 'SELECT count(*) FROM sync_outbox' 2>/dev/null", check=False).strip()
-            if got.isdigit():
-                return got == "0"
-            count = self.stand.sql("SELECT count(*) FROM sync_row WHERE owner <> ''")[0]
-            time.sleep(4)
-            return int(count) > 0 and count == self.stand.sql("SELECT count(*) FROM sync_row WHERE owner <> ''")[0]
+        Записей в телефоне бывает больше: данные клуба тренер не отправляет.
+        """
+        def counts(lines: list[str]) -> dict[str, int]:
+            return {table: int(n) for table, n in (line.split("|") for line in lines)}
 
-        until("очередь правок ушла на сервер", left, timeout, 2)
+        last = None
+
+        def done():
+            nonlocal last
+            server = counts(self.stand.sql("SELECT entity, count(*) FROM sync_row WHERE owner <> '' AND data::text <> '{}' GROUP BY entity"))
+            if not server:
+                return False
+            phone = counts(self.live(" UNION ALL ".join(f"SELECT '{t}', count(*) FROM `{t}`" for t in sorted(server))).splitlines())
+            queue = self.live("SELECT count(*) FROM sync_outbox")
+            now = (server, phone, queue)
+            same, last = now == last, now
+            return same and queue in ("", "0") and (not phone or all(phone[t] >= n for t, n in server.items()))
+
+        try:
+            until("всё ушло на сервер и пришло с него", done, timeout, 3)
+        except RuntimeError as e:
+            raise RuntimeError(f"{e}; сервер, телефон, очередь: {last}") from None
 
     def money(self) -> list[str]:
         """Суммы на экране «Зарплата»."""
@@ -764,8 +795,11 @@ echo ready
         p.tap(re.compile(r"^(Update|Install|Обновить)$"))
         until("новая версия установлена", lambda: p.version() == want, 180, 2)
 
-    def open_updated(self) -> None:
-        """Что остаётся на экране сразу после установки: кнопка «Открыть» или рабочий стол. Дальше приложение открывается."""
+    def open_updated(self, ours: bool) -> None:
+        """Что остаётся на экране сразу после установки и открывает ли приложение кнопка «Открыть».
+
+        [ours] — установщик открыла проверяемая версия, и «Открыть» обязана работать; у прежней версии это уже не исправить.
+        """
         p = self.phone
         offered = None
         for _ in range(6):
@@ -773,17 +807,17 @@ echo ready
                 break
             time.sleep(1)
         p.shot("srazu-posle-ustanovki")
-        self.r.note("Сразу после установки", "Android предлагает «Открыть»" if offered else f"кнопки «Открыть» нет, на экране {p.front()}")
         if offered:
             p.tap_at(offered)
+            time.sleep(5)
+        front = p.front()
+        opened = bool(offered) and front.startswith(APP)
+        detail = f"на экране {front}" if offered else f"кнопки нет, на экране {front}"
+        if ours:
+            self.r.check("«Открыть» после установки открывает приложение", opened, detail)
         else:
-            p.start()
-        time.sleep(4)
-        # Установщик закрывает свой экран не сразу и может убрать за собой и наш: человек тогда нажмёт на значок ещё раз.
-        for _ in range(3):
-            if p.front().startswith(APP):
-                return
-            self.r.note("Приложение пришлось открыть ещё раз", f"на экране было {p.front()}")
+            self.r.note("«Открыть» после установки из прежней версии", "открывает приложение" if opened else detail)
+        if not opened:
             p.start()
             time.sleep(4)
 
@@ -804,7 +838,8 @@ echo ready
         p.tap_at(p.scroll_to("Аккаунт"))
         p.tap("Не выполнен вход")
         self.sign_in()
-        p.wait(MAIL, 60)
+        # Почта видна и в самой форме, поэтому ждём то, что бывает только после входа.
+        p.wait(re.compile("^(Выйти|Устройства)$"), 60)
         self.sent()
         p.shot("prezhnyaya-akkaunt")
         r.check("Прежняя версия: вход и копия на сервере", True, f"на сервере {len(self.stand.rows())} записей")
@@ -817,7 +852,7 @@ echo ready
         p.fill("Фамилия", "Bezsvyazi")
         p.fill("Имя", "Boris")
         p.tap("Сохранить")
-        p.wait(re.compile("Bezsvyazi"), 30)
+        p.wait(re.compile("Bezsvyazi Boris"), 30)
         p.shot("prezhnyaya-bez-svyazi")
         sums = self.money()
         p.shot("prezhnyaya-zarplata")
@@ -837,7 +872,7 @@ echo ready
         p.tap("Установить")
         self.system_install()
         r.check("Обновилось кнопкой из прежней версии", True, f"0.1.{p.version()}")
-        self.open_updated()
+        self.open_updated(ours=False)
 
         p.wait("Что нового", 90)
         p.shot("chto-novogo")
@@ -864,7 +899,6 @@ echo ready
         r.check("Второй раз «Что нового» не показывается", not p.seen("Что нового"))
         r.check("Повторно обновиться не предлагает", not p.seen(re.compile("Есть новая версия")))
         self.sent()
-        time.sleep(3)
         server = self.stand.rows()
         r.check("Правка без связи ушла на сервер", any(e == "client" and d.get("lastName") == "Bezsvyazi" for (e, _), d in server.items()))
         differ = p.database("synced").against(server)
@@ -900,6 +934,11 @@ echo ready
                 if p.seen("Поиск по настройкам"):
                     missed.append(f"{title}: не открылся")
                     continue
+                if title == "О приложении":
+                    p.tap("Что нового")
+                    p.wait("Понятно", 20)
+                    p.shot("chto-novogo-snova")
+                    p.tap("Понятно")
                 p.back()
             except RuntimeError as e:
                 missed.append(f"{title}: {str(e)[:200]}")
@@ -908,6 +947,41 @@ echo ready
                 p.wait("Календарь", 60)
         r.check("Открываются все разделы", not missed, "; ".join(missed) or f"{len(self.SECTIONS) + 4}")
         self.crashed("при обходе разделов")
+
+    def files(self) -> None:
+        """Отчёт 1С, Excel и календарь: файлы читает и собирает код приложения, без проверки делом его пропажу не заметить."""
+        p, r = self.phone, self.r
+        cache = f"{DATA}/cache"
+        p.stop()
+        run("adb", "push", str(self.args.report), "/data/local/tmp/report.pdf")
+        p.sh(
+            f"cat /data/local/tmp/report.pdf > {cache}/report.pdf && chown $(stat -c %u:%g {DATA}/files) {cache}/report.pdf",
+        )
+        p.sh(f"am start -W -a android.intent.action.VIEW -t application/pdf -d file://{cache}/report.pdf -n {APP}/{APP}.android.MainActivity")
+        p.wait(re.compile("В отчёте — Тренеров"), 60)
+        p.shot("otchet-1s")
+        r.check("Отчёт 1С читается", True, next(t for t in p.texts() if "Тренеров" in t))
+        p.stop()
+        p.start()
+        p.nav("Ещё")
+        p.tap_at(p.scroll_to("Резервная копия и выгрузки"))
+        p.tap_at(p.scroll_to("Выгрузки"))
+        made = []
+        for button, mask in (("Выгрузить в календарь (.ics)", "*.ics"), ("Выгрузить в Excel", "*.xlsx")):
+            p.tap(button)
+            name = until(f"файл {mask}", lambda: p.sh(f"ls {cache}/shared/{mask} 2>/dev/null", check=False).strip(), 60)
+            time.sleep(2)
+            p.shot("vygruzka-" + mask.strip("*."))
+            made.append(self.work / Path(name).name)
+            run("adb", "pull", name, str(made[-1]))
+            p.back()
+            p.wait(button, 20)
+        events = made[0].read_text(encoding="utf-8").count("BEGIN:VEVENT")
+        with zipfile.ZipFile(made[1]) as book:
+            sheets = [n for n in book.namelist() if n.startswith("xl/worksheets/")]
+            whole = book.testzip() is None
+        r.check("Календарь и Excel выгружаются", events > 0 and whole and len(sheets) > 1, f"событий {events}, листов {len(sheets)}")
+        self.crashed("файлы")
 
     def due(self) -> None:
         """Срок «Сдать до» в новой версии: прежняя такого поля не знает, она встретит его в сценарии B."""
@@ -925,7 +999,6 @@ echo ready
         p.wait(re.compile("^Сдать до "), 30)
         p.shot("sorevnovanie")
         self.sent()
-        time.sleep(2)
         got = [d.get("dueDate") for (e, _), d in self.stand.rows().items() if e == "competition"]
         r.check("Срок соревнования дошёл до сервера", any(got), str(got))
         p.stop()
@@ -944,9 +1017,10 @@ echo ready
         p.start()
         p.wait("Календарь", 60)
         p.nav("Главная")
-        p.wait("Итог декабря", 40)
+        time.sleep(3)
+        row = p.scroll_to("Итог декабря")
         p.shot("itog-na-glavnoi")
-        p.tap("Итог декабря")
+        p.tap_at(row)
         p.wait("Поделиться", 30)
         p.shot("itog-kartochka")
         words = " | ".join(p.texts())
@@ -962,10 +1036,18 @@ echo ready
             p.tap("Закрыть")
         else:
             p.back()
+        # С чистого запуска: «Главная» открывается с начала, и видно, что итог не вернулся.
+        p.stop()
         p.start()
+        p.wait("Календарь", 60)
         p.nav("Главная")
-        r.check("Открытый итог с «Главной» уходит", p.gone("Итог декабря", 10))
+        time.sleep(3)
         p.shot("itog-ushel")
+        left = p.seen("Итог декабря")
+        for _ in range(3):
+            p.swipe()
+            left = left or p.seen("Итог декабря")
+        r.check("Открытый итог с «Главной» уходит", not left)
         p.nav("Зарплата")
         p.tap("Месяц")
         # Итог есть только у закончившегося месяца: если открыт январь, листаем назад.
@@ -992,9 +1074,8 @@ echo ready
         p.tap("Войти", 90)
         self.sign_in()
         p.wait("Календарь", 120)
-        time.sleep(4)
-        p.shot("vtoroi-telefon")
         self.sent()
+        p.shot("vtoroi-telefon")
         loaded = p.database("second-old")
         differ = loaded.against(self.stand.rows())
         r.check("Прежняя версия берёт данные с нового сервера", not differ, f"{loaded.count} записей" if not differ else f"{len(differ)}: " + "; ".join(differ[:12]))
@@ -1004,7 +1085,7 @@ echo ready
         p.fill("Фамилия", "Staryi")
         p.fill("Имя", "Semen")
         p.tap("Сохранить")
-        p.wait(re.compile("Staryi"), 30)
+        p.wait(re.compile("Staryi Semen"), 30)
         self.sent()
         r.check("Правка прежней версии доходит до нового сервера", any(d.get("lastName") == "Staryi" for d in self.stand.rows().values()))
         before = p.database("second-before")
@@ -1013,10 +1094,18 @@ echo ready
         p.start()
         p.wait("Что нового", 90)
         p.tap("Понятно")
+        # Прежняя версия «Сдать до» пропустила; после обновления телефон один раз получает всё с начала.
+        if self.live("SELECT 1"):
+            until("срок соревнования пришёл", lambda: self.live("SELECT count(*) FROM competition WHERE dueDate IS NOT NULL").strip("0"), 90, 3)
+        else:
+            time.sleep(30)
         self.sent()
         after = p.database("second-after")
         lost = before.changes(after)
         r.check("Второй телефон обновился без потерь", not lost and after.version == SCHEMA, f"сверено {before.count}" if not lost else f"{len(lost)}: " + "; ".join(lost[:12]))
+        due = [row["dueDate"] for row in after.tables["competition"].values()]
+        differ = after.against(self.stand.rows())
+        r.check("Второй телефон получил срок соревнования с первого", any(due) and not differ, "; ".join([str(due)] + differ[:12]))
         self.crashed("второй телефон")
 
     # — D —
@@ -1059,7 +1148,7 @@ echo ready
         r.note("Лишних нажатий после разрешения", str(steps))
         self.system_install()
         r.check("Новый человек обновился из приложения", True, f"0.1.{p.version()}")
-        self.open_updated()
+        self.open_updated(ours=True)
         p.tap("Начать на телефоне", 90)
         p.fill("Фамилия", "Novikov")
         p.fill("Имя", "Nikita")
@@ -1079,7 +1168,8 @@ echo ready
 
     def all(self) -> None:
         plan = (
-            ("A: обновление", self.upgrade), ("A: обход разделов", self.walk), ("A: срок соревнования", self.due), ("C: итог месяца", self.new_year),
+            ("A: обновление", self.upgrade), ("A: обход разделов", self.walk), ("A: файлы", self.files), ("A: срок соревнования", self.due),
+            ("C: итог месяца", self.new_year),
             ("B: две версии вместе", self.mixed), ("D: новый человек", self.newcomer),
         )
         try:
@@ -1117,6 +1207,7 @@ def main() -> int:
     parser.add_argument("--low", required=True, help="тот же код с маленьким номером сборки")
     parser.add_argument("--server", required=True, help="personalka-server.jar")
     parser.add_argument("--seed", required=True, help="база прежней версии с придуманными данными, gzip")
+    parser.add_argument("--report", required=True, help="отчёт 1С (PDF) с придуманными именами")
     parser.add_argument("--out", required=True, help="куда класть экраны")
     parser.add_argument("--only", default="", help="первые буквы сценариев, например AC")
     args = parser.parse_args()

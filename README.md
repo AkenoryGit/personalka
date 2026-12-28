@@ -18,4 +18,6 @@
 
 iPhone (TestFlight) собирается сам после push в `main`, если менялись `iosApp/`, `shared/` или Gradle, — через 20–40 минут сборка в TestFlight; в ветках `step-*` — только проверка архива. Вручную: Actions → «iPhone» → Run workflow. Подробно — [`iosApp/README.md`](iosApp/README.md).
 
+Проверка обновления идёт на эмуляторах Android 10, 13 и 16 в ветках `step-*` и вручную (Actions → «Проверка обновления»): поверх опубликованной сборки ставится новая, сверяются данные и обмен с сервером. Настоящий сервер не участвует, ничего не публикуется.
+
 Локально: `./gradlew check :androidApp:assembleRelease` (нужна Java 21 и Android SDK).
