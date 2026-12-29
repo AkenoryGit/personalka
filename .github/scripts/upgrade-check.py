@@ -11,6 +11,9 @@
 Сценарии: A — обновление с данными и неотправленной правкой, C — итог месяца 2 января, B — старая и новая версия на
 одном аккаунте, D — первая установка и обновление с выдачей разрешения, E — виджеты, которые уже стоят на экране телефона
 (вместо рабочего стола — программа из `widgets-android/`). Итоги — отметками и таблицей в сводке запуска, экраны — в папке `--out`.
+
+Отдельно, только по просьбе (`--only R`) — настоящий выпуск: телефон с прежней сборкой спрашивает настоящий GitHub и
+обновляется на то, что лежит в «Последней сборке», как у людей. Аккаунта в нём нет, настоящий сервер закрыт и здесь.
 """
 import argparse
 import email
@@ -326,11 +329,16 @@ class Stand:
 
         return until("ответ сервера", health, 60)
 
-    def redirect(self) -> None:
-        """Адреса — на этот компьютер (для телефона он 10.0.2.2), а настоящий сервер закрыт совсем."""
+    @staticmethod
+    def shut() -> None:
+        """Дорога к настоящему серверу закрыта."""
         real = {line.split()[0] for line in run("getent", "ahostsv4", SERVER, check=False).splitlines() if line.strip()}
         for ip in real - {"10.0.2.2", "127.0.0.1"}:
             run("sudo", "iptables", "-I", "OUTPUT", "-d", ip, "-j", "REJECT")
+
+    def redirect(self) -> None:
+        """Адреса — на этот компьютер (для телефона он 10.0.2.2), а настоящий сервер закрыт совсем."""
+        self.shut()
         # Телефон стучится в 10.0.2.2:443, для этого компьютера это 127.0.0.1:443. Порт может быть занят — переводим на свой.
         run("sudo", "iptables", "-t", "nat", "-I", "OUTPUT", "-d", "127.0.0.1", "-p", "tcp", "--dport", "443", "-j", "REDIRECT", "--to-ports", "8443")
         self.hosts_before = Path("/etc/hosts").read_text()
@@ -755,6 +763,15 @@ echo ready
         log("сервер: " + " / ".join(health.split("\n")))
         self.stand.redirect()
         self.stand.account()
+        self.awake()
+        self.phone.clock(NOW)
+        self.trust(ca, name)
+        self.addresses()
+        self.phone.sh("logcat -G 16M; logcat -b all -c", check=False)
+        self.r.note("Версии", f"прежняя 0.1.{self.build(self.old)}, проверяется 0.1.{self.build(self.new)}, Android API {self.api}")
+
+    def awake(self) -> None:
+        """Права на телефоне, экран горит, анимаций и лишних проверок нет."""
         p = self.phone
         # Сразу после загрузки телефон ещё рвёт соединение, поэтому несколько попыток.
         until("права на телефоне", lambda: run("adb", "root", check=False) and p.sh("id -u", check=False).strip() == "0", 120, 3)
@@ -764,11 +781,6 @@ echo ready
             "settings put system screen_off_timeout 1800000; svc power stayon true; wm dismiss-keyguard; setprop log.tag.Personalka DEBUG",
             check=False,
         )
-        p.clock(NOW)
-        self.trust(ca, name)
-        self.addresses()
-        p.sh("logcat -G 16M; logcat -b all -c", check=False)
-        self.r.note("Версии", f"прежняя 0.1.{self.build(self.old)}, проверяется 0.1.{self.build(self.new)}, Android API {self.api}")
 
     def addresses(self) -> None:
         """Все три адреса в телефоне ведут на этот компьютер. Одного файла hosts машины мало: 28.12.2026 на одной из них запросы к
@@ -845,10 +857,10 @@ echo ready
         time.sleep(2)
         return sorted({t for t in self.phone.texts() if "₽" in t})
 
-    def system_install(self) -> None:
-        """Окно Android «Обновить приложение?» и ожидание, пока версия сменится."""
+    def system_install(self, want: int | None = None) -> None:
+        """Окно Android «Обновить приложение?» и ожидание, пока версия сменится на [want], обычно — на проверяемую."""
         p = self.phone
-        want = self.build(self.new)
+        want = want or self.build(self.new)
         p.wait(re.compile(r"^(Update|Install|Обновить|Установить)$"), 60)
         p.shot("okno-android")
         p.tap(re.compile(r"^(Update|Install|Обновить)$"))
@@ -1400,6 +1412,74 @@ echo ready
         p.stop()
         p.clock(NOW)
 
+    # — R —
+
+    def released(self) -> None:
+        """R: настоящий выпуск — прежняя сборка с данными сама находит его на GitHub, скачивает и ставит."""
+        p, r = self.phone, self.r
+        request = urllib.request.Request("https://api.github.com" + RELEASE)
+        if token := os.environ.get("GH_TOKEN"):
+            request.add_header("Authorization", f"Bearer {token}")
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            want = int(re.search(r"Сборка (\d+)", json.load(answer)["body"]).group(1))
+        r.note("Версии", f"прежняя 0.1.{self.build(self.old)}, в «Последней сборке» 0.1.{want}, Android API {self.api}")
+
+        # Первый запуск и данные — без связи, иначе предложение обновиться закроет экран раньше времени.
+        p.sh("svc wifi disable; svc data disable", check=False)
+        self.fresh(self.old)
+        p.start()
+        p.wait("Начать на телефоне", 90)
+        p.seed(gzip.decompress(Path(self.args.seed).read_bytes()), self.work)
+        p.start()
+        p.wait("Календарь", 60)
+        p.shot("vypusk-prezhnyaya")
+        before = p.database("released-before")
+        p.sh(f"appops set {APP} REQUEST_INSTALL_PACKAGES allow")
+        p.sh("svc wifi enable; svc data enable", check=False)
+
+        # Связь у эмулятора возвращается не сразу, а приложение спрашивает GitHub один раз при открытии.
+        def offered():
+            p.stop()
+            p.start()
+            try:
+                return p.wait(re.compile("Есть новая версия"), 30)
+            except RuntimeError:
+                return None
+
+        try:
+            until("прежняя версия предложила обновиться", offered, 240, 5)
+        except RuntimeError as e:
+            # Без входа GitHub отвечает на 60 запросов в час с одного адреса, а у машин Actions адреса общие.
+            with urllib.request.urlopen("https://api.github.com/rate_limit", timeout=30) as answer:
+                left = json.load(answer)["resources"]["core"]["remaining"]
+            raise RuntimeError(f"{e}; этому адресу GitHub ответит ещё {left} раз") from None
+        p.shot("vypusk-predlozhenie")
+        p.tap("Скачать")
+        p.wait(re.compile("Файл проверен"), 240)
+        p.shot("vypusk-skachano")
+        p.tap("Установить")
+        self.system_install(want)
+        r.check("Настоящий выпуск поставился кнопкой из прежней версии", True, f"0.1.{p.version()}")
+        self.open_updated(ours=False)
+        p.wait("Что нового", 90)
+        p.shot("vypusk-chto-novogo")
+        p.tap("Понятно")
+        r.check("«Что нового» показано и закрывается", p.gone("Что нового"))
+        p.shot("vypusk-glavnaya")
+
+        after = p.database("released-after")
+        r.check("База перешла на новую версию и цела", after.version == SCHEMA and after.intact == "ok", f"{before.version} → {after.version}, {after.intact}")
+        lost = before.changes(after)
+        r.check("Все записи на месте", not lost, f"сверено {before.count}" if not lost else f"{len(lost)}: " + "; ".join(lost[:12]))
+        copies = p.sh(f"ls {DATA}/files/update-backups 2>/dev/null", check=False).split()
+        r.check("Копия перед обновлением сделана", bool(copies), ", ".join(copies))
+        p.start()
+        p.wait("Календарь", 60)
+        time.sleep(10)
+        r.check("Второй раз «Что нового» не показывается", not p.seen("Что нового"))
+        r.check("Повторно обновиться не предлагает", not p.seen(re.compile("Есть новая версия")))
+        self.crashed("настоящий выпуск")
+
     def on_desk(self, name: str) -> dict:
         return next(c for c in self.seen_on_desk()["cells"] if c["name"] == name)
 
@@ -1409,8 +1489,15 @@ echo ready
             ("C: итог месяца", self.new_year),
             ("B: две версии вместе", self.mixed), ("D: новый человек", self.newcomer), ("E: виджеты", self.widgets),
         )
+        released = "R" in self.args.only
+        if released:
+            plan = (("R: настоящий выпуск", self.released),)
         try:
-            self.prepare()
+            if released:
+                self.stand.shut()
+                self.awake()
+            else:
+                self.prepare()
             for title, step in plan:
                 if self.args.only and title[0] not in self.args.only:
                     continue
@@ -1446,7 +1533,7 @@ def main() -> int:
     parser.add_argument("--seed", required=True, help="база прежней версии с придуманными данными, gzip")
     parser.add_argument("--report", required=True, help="отчёт 1С (PDF) с придуманными именами")
     parser.add_argument("--out", required=True, help="куда класть экраны")
-    parser.add_argument("--only", default="", help="первые буквы сценариев, например AC")
+    parser.add_argument("--only", default="", help="первые буквы сценариев, например AC; R — настоящий выпуск")
     args = parser.parse_args()
     results = Results(f"Android, API {args.api}")
     Scenarios(args, results).all()

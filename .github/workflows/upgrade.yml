@@ -9,11 +9,11 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: Только эти сценарии, например AC (пусто — все)
+        description: 'Только эти сценарии, например AC (пусто — все). R — настоящий выпуск: прежняя сборка обновляется с GitHub'
         default: ''
 
 concurrency:
-  group: upgrade-${{ github.ref }}
+  group: upgrade-${{ github.ref }}-${{ inputs.only }}
   cancel-in-progress: true
 
 permissions:
@@ -158,6 +158,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           ONLY: ${{ inputs.only }}
+          GH_TOKEN: ${{ github.token }}
         with:
           api-level: ${{ matrix.api }}
           target: google_apis
