@@ -96,6 +96,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.akenory.personalka.data.calendar.CalendarTraining
@@ -621,6 +622,7 @@ internal fun DayGrid(
                         flashAlpha = flashAlpha,
                     )
                 }
+                NowDot(hours, hourDp, now, scrollPx, columns * columnWidth) { columnStart(pageOf(now.date)) }
                 DragLayer(drag, target, grid, hours, heightDp, columnWidth, columns, ::columnStart)
             }
         }
@@ -1020,7 +1022,7 @@ private fun TimeColumn(hours: GridHours, hourDp: Float, scrollPx: () -> Float) {
 
 /**
  * Колонка дня. Слои снизу вверх (ТЗ 5.3): фон дня и приглушённое прошлое → дежурства → запреты и полоски зон →
- * линии сетки → тренировки со значками → линия «сейчас». Перетаскиваемый блок — над всем этим, в [DragLayer];
+ * линии сетки → тренировки со значками → линия «сейчас». Её точка [NowDot] и перетаскиваемый блок [DragLayer] — выше;
  * на его старом месте — призрак [ghostId], блок под пальцем и с открытым меню [selectedId] — в обводке.
  * [divider] — линия по правому краю: в «Нескольких днях» она отделяет колонки (макеты «3 дня»).
  */
@@ -2211,15 +2213,40 @@ private fun DrawScope.drawBlockShadow(rect: Rect, corner: CornerRadius, colors: 
     }
 }
 
-/** Линия «сейчас» — коралловая с точкой и мягким свечением, поверх тренировок (ТЗ 5.3, шаг 5.13б). */
-private fun DrawScope.drawNow(hours: GridHours, hourDp: Float, now: LocalDateTime, colors: PersonalkaColors) {
+/** Высота «сейчас» от верха сетки, px; `null` — сейчас вне её часов. */
+private fun Density.nowY(hours: GridHours, hourDp: Float, now: LocalDateTime): Float? {
     val minute = ClubTime.minuteOfDay(now)
-    if (minute < hours.startMinute || minute > hours.endMinute) return
-    val y = (minute - hours.startMinute) * hourDp.dp.toPx() / 60f
-    val dot = Dimens.nowDot.toPx()
-    val glow = colors.accent.copy(alpha = if (colors.isDark) 0.30f else 0.22f)
-    drawLine(glow, Offset(0f, y), Offset(size.width, y), NOW_GLOW.toPx())
+    if (minute < hours.startMinute || minute > hours.endMinute) return null
+    return (minute - hours.startMinute) * hourDp.dp.toPx() / 60f
+}
+
+private fun nowGlow(colors: PersonalkaColors): Color = colors.accent.copy(alpha = if (colors.isDark) 0.30f else 0.22f)
+
+/** Линия «сейчас» — коралловая с мягким свечением, поверх тренировок (ТЗ 5.3, шаг 5.13б). Точка — [NowDot]. */
+private fun DrawScope.drawNow(hours: GridHours, hourDp: Float, now: LocalDateTime, colors: PersonalkaColors) {
+    val y = nowY(hours, hourDp, now) ?: return
+    drawLine(nowGlow(colors), Offset(0f, y), Offset(size.width, y), NOW_GLOW.toPx())
     drawLine(colors.accentGraphic, Offset(0f, y), Offset(size.width, y), Dimens.nowLine.toPx())
-    drawCircle(glow, radius = dot, center = Offset(dot / 2, y))
-    drawCircle(colors.accent, radius = dot / 2, center = Offset(dot / 2, y))
+}
+
+/**
+ * Точка в начале линии «сейчас» (шаг 5.60). Лежит на границе со шкалой времени, поверх неё: внутри колонки дня её
+ * свечение срезал край. [start] — левый край сегодняшней колонки, dp от левого края дней, [width] — ширина всех колонок.
+ * При листании гаснет у краёв, а не едет по шкале.
+ */
+@Composable
+private fun NowDot(hours: GridHours, hourDp: Float, now: LocalDateTime, scrollPx: () -> Float, width: Float, start: () -> Float) {
+    val colors = PersonalkaTheme.colors
+    Canvas(Modifier.fillMaxSize()) {
+        val x = start()
+        val fade = Dimens.nowDot.value
+        val alpha = minOf(1f + x / fade, (width - x) / fade).coerceIn(0f, 1f)
+        val y = nowY(hours, hourDp, now)
+        if (alpha == 0f || y == null) return@Canvas
+        val center = Offset(x.dp.toPx(), y - scrollPx())
+        val dot = Dimens.nowDot.toPx()
+        val glow = nowGlow(colors)
+        drawCircle(glow, radius = dot, center = center, alpha = alpha)
+        drawCircle(colors.accent, radius = dot / 2, center = center, alpha = alpha)
+    }
 }

@@ -662,6 +662,42 @@ class CalendarUiTest {
         awaitBlocks(2)
     }
 
+    /** Точка «сейчас» (шаг 5.60) — целиком, поверх шкалы времени; в другом дне и под листанием на шкале её нет. */
+    @Test
+    fun nowDotLiesOverTimeScale() = runComposeUiTest {
+        openCalendar()
+        val d = density.density
+        fun close(a: Color, b: Color) = abs(a.red - b.red) + abs(a.green - b.green) + abs(a.blue - b.blue) < 0.04f
+        /** Точка сетки: [x] dp от границы шкалы, [dy] dp от линии 15:40. */
+        fun pixels(vararg at: Pair<Float, Float>): List<Color> {
+            val image = onNodeWithTag(CALENDAR_GRID_TAG).captureToImage().toPixelMap()
+            val y = yOf("15:40") - grid()[SemanticsProperties.VerticalScrollAxisRange].value() / d
+            return at.map { (x, dy) -> image[((48f + x) * d).toInt(), ((y + dy) * d).toInt()] }
+        }
+        val (left, right, above, glow, line) = pixels(-2.5f to 0f, 1.5f to 0f, 0f to -2.5f, -6f to 0f, 100f to 0f)
+        assertTrue(close(LightColors.accent, left), "Половина точки на шкале: $left")
+        assertTrue(close(LightColors.accent, right), "Половина точки в дне: $right")
+        assertTrue(close(LightColors.accent, above), "Верх точки: $above")
+        assertTrue(!close(LightColors.surface, glow), "Свечение на шкале: $glow")
+        assertTrue(!close(LightColors.surface, line), "Линия: $line")
+
+        chooseView("3_дня")
+        assertTrue(close(LightColors.accent, pixels(-2.5f to 0f).single()), "Точка в «3 днях»")
+        chooseView("День")
+
+        onNodeWithTag(weekDayTag(LocalDate(2026, 10, 21))).performClick()
+        waitForIdle()
+        assertSelected(LocalDate(2026, 10, 21), "Завтра")
+        assertTrue(close(LightColors.surface, pixels(-2.5f to 0f).single()), "Завтра точки нет")
+        onNodeWithTag(weekDayTag(LocalDate(2026, 10, 19))).performClick()
+        waitForIdle()
+        assertSelected(LocalDate(2026, 10, 19), "Вчера")
+        assertTrue(close(LightColors.surface, pixels(-2.5f to 0f).single()), "Вчера точки нет на шкале")
+        // У края фон нерабочих часов: точку и свечение видно по отличию от фона ниже.
+        val (edge, below) = pixels(gridWidth() - 48f - 2f to 0f, gridWidth() - 48f - 2f to 12f)
+        assertTrue(close(below, edge), "Вчера точки нет у правого края: $edge")
+    }
+
     @Test
     fun restrictionVisibleUnderTraining() = runComposeUiTest {
         restriction("ДБ", "17:00", "18:00")
