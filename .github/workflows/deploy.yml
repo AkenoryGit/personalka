@@ -62,7 +62,9 @@ jobs:
           # Как на VPS: Caddy уже стоит, в Caddyfile — сайт Planovo.
           sudo apt-get install -y -qq --no-install-recommends caddy >/dev/null
           printf '%s\n' 'planovo.test {' '	tls internal' '	respond "planovo"' '}' | sudo tee /etc/caddy/Caddyfile >/dev/null
-          sudo systemctl reload caddy
+          # Первая перезагрузка сразу после установки изредка виснет (27 и 29.12.2026 — на все 15 минут).
+          # Минута — и в журнал то, что пишет Caddy, а сам он запускается заново.
+          sudo timeout 60 systemctl reload caddy || { sudo journalctl -u caddy -n 40 --no-pager; sudo systemctl restart caddy; }
           # Ящик Planovo на сервере (как его пишет setup.sh Planovo) и свой пароль «Персоналки» — он главнее.
           sudo install -d -m 755 /etc/planovo
           printf '%s\n' 'MAIL_USER="box@mail.ru"' 'MAIL_PASSWORD="planovo-pass"' 'SMTP_HOST="smtp.mail.ru"' 'SMTP_PORT=""' 'ALERT_EMAIL="admin@example.ru"' \
@@ -158,7 +160,7 @@ jobs:
           echo "::notice title=Проверка установки::установка, повтор, сайт Planovo рядом, автоматический откат упавшей версии, ночная копия с пробой и письмо о её сбое — всё как надо"
 
       - name: Журнал при ошибке
-        if: failure()
+        if: failure() || cancelled()
         run: |
           for unit in trener caddy postgresql; do
             body=$(sudo journalctl -u "$unit" -n 25 --no-pager 2>&1 | sed 's/%/%25/g' | awk 'BEGIN { ORS = "%0A" } { print }')
