@@ -22,7 +22,7 @@
 | `androidApp`, `iosApp`, `server`, `tools/import` | Приложения Android и iPhone (с шага 5.1), сервер, утилита импорта |
 | [`deploy/`](deploy/README.md) | Сервер на VPS: служба, Caddy, база, переключение версии с откатом, установка по шагам |
 | [`gradle/libs.versions.toml`](gradle/libs.versions.toml) | Все версии: Kotlin, AGP, Compose, библиотеки |
-| [`.github/workflows/build.yml`](.github/workflows/build.yml) | Тесты, lint и APK. [`ios.yml`](.github/workflows/ios.yml) запускается по изменениям iOS, общего кода или Gradle и вручную. Из `main` сборка отправляется в TestFlight при наличии ключей. [`upgrade.yml`](.github/workflows/upgrade.yml) на эмуляторах Android обновляет опубликованную сборку до той, что в ветке, и сверяет данные (шаг 5.59), [`upgrade-iphone.yml`](.github/workflows/upgrade-iphone.yml) — то же на симуляторах iPhone, с новой и старой iOS (нет свободного Mac — встаёт в очередь снова сама); идут в ветках `step-*` и кнопкой, ничего не публикуют. |
+| [`.github/workflows/build.yml`](.github/workflows/build.yml) | Тесты, lint и APK. [`ios.yml`](.github/workflows/ios.yml) запускается по изменениям iOS, общего кода или Gradle и вручную. Из `main` сборка отправляется в TestFlight при наличии ключей. [`upgrade.yml`](.github/workflows/upgrade.yml) на эмуляторах Android обновляет сборку 0.1.647 до той, что в ветке, и сверяет данные (шаг 5.59), [`upgrade-iphone.yml`](.github/workflows/upgrade-iphone.yml) — то же на симуляторах iPhone, с новой и старой iOS (нет свободного Mac — встаёт в очередь снова сама); идут в ветках `step-*` и кнопкой, ничего не публикуют. |
 
 ## Сборка
 

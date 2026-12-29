@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Проверка обновления на эмуляторе Android (шаг 5.59) — её запускает `.github/workflows/upgrade.yml`.
 
-Телефон проходит тот же путь, что и люди: стоит сборка, которая опубликована сейчас, в ней данные и вход в аккаунт,
+Телефон проходит тот же путь, что и люди: стоит прежняя сборка, 0.1.647, в ней данные и вход в аккаунт,
 дальше новую версию предлагает и ставит само приложение. Потом сверяется база до и после, очередь правок и сервер.
 
 Настоящие сервер и GitHub не участвуют. Их адреса на время проверки ведут сюда: сервер собран из этого же кода и стоит
@@ -768,7 +768,7 @@ echo ready
         self.trust(ca, name)
         self.addresses()
         p.sh("logcat -G 16M; logcat -b all -c", check=False)
-        self.r.note("Версии", f"сейчас у людей 0.1.{self.build(self.old)}, проверяется 0.1.{self.build(self.new)}, Android API {self.api}")
+        self.r.note("Версии", f"прежняя 0.1.{self.build(self.old)}, проверяется 0.1.{self.build(self.new)}, Android API {self.api}")
 
     def addresses(self) -> None:
         """Все три адреса в телефоне ведут на этот компьютер. Одного файла hosts машины мало: 28.12.2026 на одной из них запросы к
@@ -1439,7 +1439,7 @@ echo ready
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--api", required=True, help="версия Android (API) эмулятора")
-    parser.add_argument("--old", required=True, help="APK, который опубликован сейчас")
+    parser.add_argument("--old", required=True, help="APK прежней сборки, её собирает upgrade.yml")
     parser.add_argument("--new", required=True, help="APK, который собираются выпустить")
     parser.add_argument("--low", required=True, help="тот же код с маленьким номером сборки")
     parser.add_argument("--server", required=True, help="personalka-server.jar")

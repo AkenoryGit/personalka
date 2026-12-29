@@ -1,4 +1,4 @@
-# Проверка обновления на симуляторе iPhone (шаг 5.59): сборка, которая сейчас в TestFlight, обновляется на ту, что в ветке.
+# Проверка обновления на симуляторе iPhone (шаг 5.59): сборка 0.1.0 (539) из TestFlight обновляется на ту, что в ветке.
 # Что именно проверяется — .github/scripts/upgrade-iphone.py. Секретов не требует, ничего не публикует и не выгружает.
 # Итоги — отметками и таблицей в сводке запуска, экраны — архивом на один день.
 name: Проверка обновления iPhone
@@ -28,13 +28,12 @@ concurrency:
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
   # Свободный Mac на GitHub бывает не сразу, а задание без него отменяется через 15 минут. Готовые сборки поэтому
   # достаются из кэша здесь, на Linux: если код приложения не менялся, Mac нужен один — для самой проверки.
   plan:
-    name: Какая сборка в TestFlight и что уже собрано
+    name: Что уже собрано
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -55,16 +54,11 @@ jobs:
           echo "$LIST"
           echo "list=$LIST" >> "$GITHUB_OUTPUT"
 
-      # В TestFlight уходит удачный запуск «iPhone» из main; пропущенные запуски (правки только сервера) — не выпуск.
-      - name: Последний выпуск
+      # С какой версии обновляются — сборка 539: под её базу (версия 30) написан upgrade-iphone.py. Она была у людей до общего
+      # выпуска 29.12.2026.
+      - name: Прежняя версия
         id: old
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          SHA=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ios.yml --branch main --status success --limit 1 --json headSha --jq '.[0].headSha')
-          [ -n "$SHA" ] || { echo "::error title=iPhone::Нет ни одного выпуска в TestFlight"; exit 1; }
-          echo "Прежняя версия — $SHA"
-          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+        run: echo "sha=a521aec5c332b9c400f9c23c913384287e0f3769" >> "$GITHUB_OUTPUT"
 
       - name: Код прежней версии
         uses: actions/checkout@v7
