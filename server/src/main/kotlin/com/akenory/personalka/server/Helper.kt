@@ -15,7 +15,9 @@ import com.akenory.personalka.data.sync.SyncTransport
 import com.akenory.personalka.domain.ClubTime
 import com.akenory.personalka.domain.account.AccountRules
 import com.akenory.personalka.domain.account.Feature
+import com.akenory.personalka.domain.money.SalarySetupRules
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -43,6 +45,9 @@ import java.util.concurrent.ConcurrentHashMap
 /** Команда не выполнена, и ничего не записано: [message] помощник пересказывает тренеру или исправляет запрос. */
 class HelperRefusal(override val message: String) : Exception(message)
 
+/** Команда показала, что изменится, и сама себя отменила: в [answer] — «было → станет», на сервер не ушло ничего. */
+class HelperPreview(val answer: JsonObject) : Exception("Предпросмотр")
+
 /** Подключение, от имени которого пришла команда: тренер и название программы — «ChatGPT», «Claude». */
 data class HelperCaller(val coach: Coach, val name: String)
 
@@ -52,7 +57,9 @@ class HelperAccess(private val accounts: Accounts, private val now: () -> Long) 
     /** Почта подтверждена, копия на сервере открыта, доступ не приостановлен и администратор подключение не закрыл. */
     fun allowed(c: Connection, coach: Coach): Boolean =
         coach.confirmed && !coach.suspended && !closed(c, coach) &&
-            Feature.SERVER_COPY in AccountRules.open(accounts.grants(c, coach), ClubTime.today(now()))
+            Feature.SERVER_COPY in open(c, coach)
+
+    fun open(c: Connection, coach: Coach): Set<Feature> = AccountRules.open(accounts.grants(c, coach), ClubTime.today(now()))
 
     fun status(c: Connection, coach: Coach): HelperStatus = HelperStatus(
         !closed(c, coach),
@@ -134,9 +141,13 @@ class Helper(
                 val device = slot.device ?: HelperDevice(caller.coach.id, sync).also { fresh ->
                     slot.device = fresh
                     // Первая загрузка всей базы — до общей блокировки обмена, чтобы телефоны не ждали.
-                    database.tx { c -> fresh.exchange(c, caller.coach) }
+                    database.tx { c -> fresh.exchange(c, caller.coach, access.open(c, caller.coach)) }
                 }
                 database.tx { c -> perform(c, caller, device, write, call, block) }
+            } catch (e: HelperPreview) {
+                // Правки остались только в базе в памяти — она больше не копия сервера.
+                slot.drop()
+                e.answer
             } catch (e: HelperRefusal) {
                 // Отказ до записи: база в памяти та же, что на сервере.
                 if (slot.device?.clean() != true) slot.drop()
@@ -174,7 +185,7 @@ class Helper(
     ): JsonObject {
         if (write) c.queryOne("SELECT pg_advisory_xact_lock(hashtext('sync'))") { }
         val coach = accounts.byId(c, caller.coach.id)?.takeIf { access.allowed(c, it) } ?: throw HelperRefusal("Доступ помощника к «Персоналке» закрыт")
-        device.exchange(c, coach)
+        device.exchange(c, coach, access.open(c, coach))
         val hash = call?.let { digest(it.first + "|" + it.second) }
         if (hash != null) repeated(c, coach.id, hash)?.let { return it }
         device.journal.clear()
@@ -183,7 +194,7 @@ class Helper(
             check(device.clean()) { "Команда чтения изменила данные" }
             return answer
         }
-        device.exchange(c, coach)
+        device.exchange(c, coach, access.open(c, coach))
         if (device.journal.isEmpty()) return answer
         val id = remember(c, coach.id, caller.name, call!!.first, answer.text("result"), hash!!, answer, device.journal.values)
         return JsonObject(answer + ("action_id" to JsonPrimitive(id)))
@@ -343,7 +354,10 @@ class HelperDevice(coachId: String, private val sync: Sync) : SyncTransport, Aut
     val clients = ClientRepository(db, now)
     val groups = GroupRepository(db, now)
     val competitions = CompetitionRepository(db, now)
-    val settings = SettingsRepository(db, clock = now)
+
+    /** Открыты ли аккаунту виды оплаты: закрыты — схем, налога и аванса нет и в ответах, как в приложении. */
+    private val payTypes = MutableStateFlow(true)
+    val settings = SettingsRepository(db, payTypes, now)
 
     /** Изменённое текущей командой: по строке — вид до первой записи и номер после последней. */
     val journal = LinkedHashMap<Pair<String, String>, HelperChange>()
@@ -361,10 +375,11 @@ class HelperDevice(coachId: String, private val sync: Sync) : SyncTransport, Aut
     private var connection: Connection? = null
     private var coach: Coach? = null
 
-    /** Отправить изменённое и получить новое — внутри транзакции [c]. */
-    fun exchange(c: Connection, coach: Coach) {
+    /** Отправить изменённое и получить новое — внутри транзакции [c]; [open] — открытые аккаунту возможности. */
+    fun exchange(c: Connection, coach: Coach, open: Set<Feature>) {
         connection = c
         this.coach = coach
+        payTypes.value = SalarySetupRules.payTypes(open)
         try {
             runBlocking {
                 if (!repository.sync()) error("Обмен помощника: ${repository.state.value.problem} ${repository.state.value.error.orEmpty()}")

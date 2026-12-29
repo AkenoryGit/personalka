@@ -16,6 +16,9 @@ import com.akenory.personalka.data.training.SaveResult
 import com.akenory.personalka.domain.client.ClientDraft
 import com.akenory.personalka.domain.group.GroupDraft
 import com.akenory.personalka.domain.model.TrainingKind
+import com.akenory.personalka.domain.money.RateAmounts
+import com.akenory.personalka.domain.money.RateRules
+import com.akenory.personalka.domain.money.TierDraft
 import com.akenory.personalka.domain.reference.CoachName
 import com.akenory.personalka.domain.reference.PlaceDraft
 import com.akenory.personalka.domain.reference.TypePresets
@@ -42,6 +45,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.YearMonth
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -490,6 +494,204 @@ class HelperTest {
         db.tx { c -> access.open(c, coach, false) }
         assertEquals(HttpStatusCode.Unauthorized, rpc(key, "ping").status)
         assertContains(approve(register().obj().text("client_id"), other).bodyAsText(), "подключение закрыто")
+    }
+
+    // --- Зарплата и ставки (шаг 5.61) ---
+
+    private val today = LocalDate(2026, 10, 24)
+    private val feb = LocalDate(2027, 2, 1)
+    private fun rub(r: Long) = r * 100
+
+    /** ПТ 1000 (ББ) и 900 (ДБ), группа 300 за человека; ступень со 101-й +50 — с сентября. */
+    private suspend fun Phone.pay() {
+        val types = settings.types.first().associate { it.shortName to it.id }
+        val places = settings.places.first().associate { it.shortName to it.id }
+        val from = LocalDate(2026, 9, 1)
+        settings.rates.saveRates(types.getValue("ПТ"), from, mapOf(places["ББ"] to RateAmounts(rub(1000), null), places["ДБ"] to RateAmounts(rub(900), null)))
+        settings.rates.saveRates(types.getValue("ГР"), from, mapOf(places["ББ"] to RateAmounts(rub(300))))
+        settings.rates.saveTiers(YearMonth(2026, 9), TierDraft(true, listOf(101), setOf(types.getValue("ПТ")), listOf(rub(50))))
+    }
+
+    private suspend fun Phone.active(type: String, place: String, date: LocalDate): RateAmounts? {
+        val t = settings.types.first().single { it.shortName == type }.id
+        val p = settings.places.first().single { it.shortName == place }.id
+        return RateRules.activeAt(settings.rates.rates.first().filter { it.rate.typeId == t }, p, date)?.amounts
+    }
+
+    private fun JsonObjectBuilder.newTerms() {
+        put("from", "2027-02-01")
+        putJsonArray("rates") {
+            addJsonObject { put("type", "ПТ"); put("place", "Большой бассейн"); put("amount", 1080) }
+            addJsonObject { put("type", "Персональная"); put("place", "ДБ"); put("amount", 970) }
+        }
+        putJsonArray("tiers") { listOf(101 to 40, 141 to 70, 176 to 90, 201 to 110).forEach { (n, b) -> addJsonObject { put("from_pt", n); put("bonus", b) } } }
+    }
+
+    @Test
+    fun salaryIsTheSameAsOnThePhone() = withServer {
+        val phone = phone()
+        phone.pay()
+        val done = phone.add(phone.orlov, LocalDateTime(2026, 10, 20, 17, 0))
+        phone.add(phone.orlova, LocalDateTime(2026, 10, 21, 17, 0))
+        phone.add(phone.orlov, LocalDateTime(2026, 10, 27, 17, 0))
+        phone.exchange()
+        val key = link().second
+        ok(key, "mark_training") { put("training_id", done); put("done", true) }
+        clock += 60_000
+        phone.exchange()
+        val mine = phone.settings.months.month(YearMonth(2026, 10), today).first().view
+        assertTrue(mine.pay.earned > 0)
+        val month = ok(key, "get_salary")
+        assertEquals(mine.pay.earned, month["earned"]!!.jsonPrimitive.long * 100, month.toString())
+        assertEquals(mine.shown.forecast, (month["forecast"]!!.jsonPrimitive.content.toBigDecimal() * 100.toBigDecimal()).toLong())
+        val own = ok(key, "get_salary") { put("client", "Орлов Артём"); put("month", "2026-10"); put("details", true) }
+        assertEquals(listOf(1000L, 1000L, 2L), listOf("earned", "expected", "trainings").map { own[it]!!.jsonPrimitive.long }, own.toString())
+        assertEquals(2, own["list"]!!.jsonArray.size)
+        val days = ok(key, "get_salary") { put("from", "2026-10-26"); put("to", "2026-11-01") }
+        assertEquals(listOf(0L, 1000L), listOf("earned", "expected").map { days[it]!!.jsonPrimitive.long }, days.toString())
+        assertEquals(month["earned"], ok(key, "get_salary") { put("year", 2026) }["earned"])
+        assertContains(refused(key, "get_salary") { put("year", 2026); put("month", "2026-10") }, "одно")
+        assertContains(refused(key, "get_salary") { put("from", "2026-01-01"); put("to", "2027-06-01") }, "12 месяцев")
+        assertEquals(0, ok(key, "list_actions")["actions"]!!.jsonArray.count { it.jsonObject.text("tool") == "get_salary" })
+    }
+
+    @Test
+    fun newRatesAndTiersFromDate() = withServer {
+        val phone = phone()
+        phone.pay()
+        phone.add(phone.orlov, LocalDateTime(2026, 10, 20, 17, 0), Repeat(setOf(DayOfWeek.TUESDAY)))
+        phone.exchange()
+        val key = link().second
+        val october = ok(key, "get_salary")
+
+        val preview = ok(key, "save_rates") { newTerms() }
+        assertFalse(preview["saved"]!!.jsonPrimitive.boolean)
+        val pt = preview["rates"]!!.jsonArray.map { it.jsonObject }.first { it.text("what") == "Персональная · ББ" }
+        assertEquals("1 000 / 1 050 ₽ за тренировку, общая прибавка по ступеням", pt.text("was"))
+        assertEquals("1 080 / 1 120 / 1 150 / 1 170 / 1 190 ₽ за тренировку, общая прибавка по ступеням", pt.text("now"))
+        assertEquals(2, preview["rates"]!!.jsonArray.size, preview.toString())
+        assertContains(preview["tiers"]!!.jsonObject.text("now"), "с 201-й ПТ +110 ₽")
+        val code = preview.text("confirm_code")
+
+        // Без кода, с чужим кодом и с кодом от другого запроса не пишется ничего.
+        assertFalse(ok(key, "save_rates") { newTerms(); put("confirm_code", "00000000") }["saved"]!!.jsonPrimitive.boolean)
+        assertFalse(ok(key, "save_rates") { newTerms(); put("tiers_off", false); put("confirm_code", code) }["saved"]!!.jsonPrimitive.boolean)
+        clock += 60_000
+        phone.exchange()
+        assertEquals(rub(1000), phone.active("ПТ", "ББ", feb)!!.t1)
+        assertEquals(1, phone.settings.rates.tiers.first().size)
+        assertEquals(0, ok(key, "list_actions")["actions"]!!.jsonArray.size)
+        assertEquals(1, ok(key, "get_rates")["changes"]!!.jsonArray.size)
+
+        val saved = ok(key, "save_rates") { newTerms(); put("confirm_code", code) }
+        assertTrue(saved["saved"]!!.jsonPrimitive.boolean, saved.toString())
+        clock += 60_000
+        phone.exchange()
+        assertEquals(listOf(rub(1080), rub(970)), listOf("ББ", "ДБ").map { phone.active("ПТ", it, feb)!!.t1 })
+        assertEquals(rub(1000), phone.active("ПТ", "ББ", LocalDate(2027, 1, 31))!!.t1)
+        assertEquals(rub(300), phone.active("ГР", "ББ", feb)!!.t1)
+        val scheme = phone.settings.rates.tiers.first().single { it.validFrom == feb }
+        assertEquals(listOf(101, 141, 176, 201), scheme.thresholds)
+        assertEquals(listOf(40, 70, 90, 110).map { rub(it.toLong()) }, scheme.bonuses)
+        assertEquals(october, ok(key, "get_salary"), "прошлые и текущий месяцы не меняются")
+        val then = ok(key, "get_rates") { put("date", "2027-02-01") }["rates"]!!.jsonArray.map { it.jsonObject }.first { it.text("short") == "ПТ" }
+        assertEquals(listOf(1080L, 1120, 1150, 1170, 1190), then["by_tier"]!!.jsonArray.map { it.jsonPrimitive.long })
+
+        ok(key, "undo")
+        clock += 60_000
+        phone.exchange()
+        assertEquals(rub(1000), phone.active("ПТ", "ББ", feb)!!.t1)
+        assertEquals(1, phone.settings.rates.tiers.first().size)
+    }
+
+    private suspend fun ApplicationTestBuilder.confirmed(key: String, tool: String, args: JsonObjectBuilder.() -> Unit): JsonObject {
+        val preview = ok(key, tool, args)
+        val saved = ok(key, tool) { args(); put("confirm_code", preview.text("confirm_code")) }
+        assertTrue(saved["saved"]!!.jsonPrimitive.boolean, saved.toString())
+        clock += 60_000
+        return preview
+    }
+
+    @Test
+    fun ratesAreAskedAboutInsteadOfGuessed() = withServer {
+        val phone = phone()
+        phone.pay()
+        val own = phone.add(phone.orlov, LocalDateTime(2026, 10, 20, 17, 0))
+        phone.exchange()
+        val key = link().second
+        ok(key, "mark_training") { put("training_id", own); put("done", true) }
+        assertContains(refused(key, "save_rates") { put("from", "2027-02-10"); putJsonArray("tiers") { addJsonObject { put("from_pt", 90); put("bonus", 60) } } }, "1-го числа")
+        assertContains(refused(key, "save_rates") { put("from", "2027-02-01") }, "Нужны rates")
+        assertContains(refused(key, "save_rates") { put("from", "2027-02-01"); putJsonArray("rates") { addJsonObject { put("type", "Сплит"); put("amount", 1) } } }, "Сплит")
+        assertContains(refused(key, "save_rates") { put("from", "2027-02-01"); putJsonArray("rates") { addJsonObject { put("type", "ПТ"); put("percent", 40) } } }, "«percent»")
+        assertContains(refused(key, "save_rates") { put("from", "2027-02-01"); putJsonArray("rates") { addJsonObject { put("type", "ПТ"); put("amount", -5) } } }, "amount")
+        assertContains(refused(key, "save_rates") { put("from", "2027-02-01"); putJsonArray("rates") { addJsonObject { put("type", "ПТ"); put("place", "Море"); put("amount", 5) } } }, "Море")
+
+        // Задним числом — можно, но с предупреждением и суммами до и после.
+        val past = confirmed(key, "save_rates") { put("from", "2026-10-01"); putJsonArray("rates") { addJsonObject { put("type", "ПТ"); put("amount", 1200) } } }
+        assertContains(past["warnings"].toString(), "уже наступила")
+        val money = past["money"]!!.jsonArray.single().jsonObject
+        assertEquals(listOf(1000L, 1200L), listOf("earned_was", "earned_now").map { money[it]!!.jsonPrimitive.long })
+        assertEquals("Менять нечего", ok(key, "save_rates") { put("from", "2026-10-01"); putJsonArray("rates") { addJsonObject { put("type", "ПТ"); put("amount", 1200) } } }.text("result").take(13))
+
+        // Своя прибавка: о ней переспросит, если меняется общая.
+        confirmed(key, "save_rates") { put("from", "2026-11-01"); putJsonArray("rates") { addJsonObject { put("type", "ПТ"); put("bonus", "own"); putJsonArray("own_bonuses") { add(30) } } } }
+        phone.exchange()
+        assertEquals(listOf(rub(30)), phone.active("ПТ", "ББ", feb)!!.bonuses)
+        assertContains(refused(key, "save_rates") { newTerms() }, "свою прибавку")
+        assertContains(ok(key, "save_rates") { put("from", "2027-02-01"); putJsonArray("tiers") { addJsonObject { put("from_pt", 90); put("bonus", 60) } } }["warnings"].toString(), "Своя прибавка")
+
+        // Прибавка виду без неё — только названному месту; условия с более поздней даты остаются.
+        confirmed(key, "save_rates") { put("from", "2027-03-01"); putJsonArray("rates") { addJsonObject { put("type", "ГР"); put("amount", 330) } } }
+        val group = confirmed(key, "save_rates") { put("from", "2027-02-01"); putJsonArray("rates") { addJsonObject { put("type", "ГР"); put("place", "ДБ"); put("amount", 310); put("bonus", "tiers") } } }
+        assertEquals(listOf("Группа · ДБ"), group["rates"]!!.jsonArray.map { it.jsonObject.text("what") }, group.toString())
+        assertContains(group["warnings"].toString(), "Дальше уже внесены")
+        phone.exchange()
+        assertEquals(RateAmounts(rub(310), null), phone.active("ГР", "ДБ", feb))
+        assertEquals(RateAmounts(rub(300)), phone.active("ГР", "ББ", feb))
+        assertEquals(listOf(RateAmounts(rub(330)), RateAmounts(rub(330))), listOf("ББ", "ДБ").map { phone.active("ГР", it, LocalDate(2027, 3, 1)) })
+    }
+
+    @Test
+    fun changeOfRatesMovesAndDisappears() = withServer {
+        val phone = phone()
+        phone.pay()
+        phone.exchange()
+        val key = link().second
+        confirmed(key, "save_rates") { newTerms() }
+        assertContains(refused(key, "change_rates_date") { put("date", "2027-02-02"); put("action", "delete") }, "2027-02-01")
+        refused(key, "change_rates_date") { put("date", "2027-02-01"); put("action", "move"); put("to", "2027-02-15") }
+        val moved = confirmed(key, "change_rates_date") { put("date", "2027-02-01"); put("action", "move"); put("to", "2027-03-01") }
+        assertEquals(2, moved["rates"]!!.jsonArray.size, moved.toString())
+        phone.exchange()
+        assertEquals(listOf(rub(1000), rub(1080)), listOf(feb, LocalDate(2027, 3, 1)).map { phone.active("ПТ", "ББ", it)!!.t1 })
+        confirmed(key, "change_rates_date") { put("date", "2027-03-01"); put("action", "delete") }
+        phone.exchange()
+        assertEquals(rub(1000), phone.active("ПТ", "ББ", LocalDate(2027, 3, 1))!!.t1)
+        ok(key, "undo")
+        clock += 60_000
+        phone.exchange()
+        assertEquals(rub(1080), phone.active("ПТ", "ББ", LocalDate(2027, 3, 1))!!.t1)
+
+        // Другой тренер видит только своё: ставок у него нет.
+        phone(other)
+        val stranger = link(other).second
+        assertFalse("1080" in ok(stranger, "get_rates") { put("date", "2027-03-01") }.toString())
+        assertContains(ok(stranger, "get_salary").toString(), "ещё не внесены")
+    }
+
+    /** Новый тренер: ставок и ступеней ещё не было, всё — из файла. */
+    @Test
+    fun firstRatesFromFile() = withServer {
+        val phone = phone()
+        phone.exchange()
+        val key = link().second
+        assertContains(refused(key, "save_rates") { put("from", "2026-10-01"); putJsonArray("rates") { addJsonObject { put("type", "ПТ"); put("bonus", "tiers") } } }, "нужна amount")
+        val preview = confirmed(key, "save_rates") { newTerms() }
+        assertContains(preview["warnings"].toString(), "Группа")
+        phone.exchange()
+        assertEquals(RateAmounts(rub(1080), null), phone.active("ПТ", "ББ", feb))
+        assertEquals(1, phone.settings.rates.tiers.first().single { it.validFrom == feb }.ptTypeIds.size)
     }
 
     /** V33 на базе, где прежний защищённый режим был включён: его отметки уходят, данные тренера — нет. */
