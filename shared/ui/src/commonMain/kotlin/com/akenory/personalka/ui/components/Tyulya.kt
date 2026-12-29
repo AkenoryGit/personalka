@@ -21,8 +21,8 @@ import androidx.compose.ui.graphics.vector.PathParser
 import com.akenory.personalka.ui.theme.Motion
 import kotlinx.coroutines.delay
 
-// Талисман «Тюля» в приложении (шаг 5.55): те же контуры, что у картинок виджетов в `androidApp/src/main/res/drawable/`
-// (`tyulya_wave.xml`, `tyulya_swim.xml`), — нарисованы здесь, чтобы были и на iPhone и чтобы ласта могла помахать.
+// Талисман «Тюля» в приложении (шаг 5.55): нарисован кодом, чтобы был и на iPhone и чтобы ласта могла помахать. Плывущий — те же
+// контуры, что `androidApp/src/main/res/drawable/tyulya_swim.xml` в уведомлении об идущей тренировке.
 
 /** Часть рисунка: контур с заливкой, обводкой или с тем и другим. */
 private class Piece(data: String, val fill: Color? = null, val line: Color? = null, val width: Float = 0f) {

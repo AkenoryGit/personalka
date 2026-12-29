@@ -11,27 +11,18 @@
     <string name="widget_small_now_description">Сколько осталось до конца тренировки и кто следующий</string>
     <string name="widget_small_month_label">Месяц</string>
     <string name="widget_small_month_description">Сумма месяца и календарь: заметнее день — больше заработано</string>
-    <string name="widget_today">Сегодня</string>
-    <string name="widget_month">За месяц</string>
-    <string name="widget_todo">Нужно сделать</string>
 
     <!-- Яркие виджеты (шаги 5.9б и 5.58) -->
     <string name="bright_pool_label">Бассейн плана</string>
     <string name="bright_pool_description">Вода поднимается к плану вместе с заработком месяца</string>
-    <string name="bright_pool_image">Бассейн, заполненный по плану месяца</string>
     <string name="bright_lane_label">Дорожка</string>
     <string name="bright_lane_description">Тюля плывёт вместе с идущей тренировкой</string>
-    <string name="bright_lane_image">Дорожка бассейна, сколько тренировки прошло</string>
     <string name="bright_tyulya_label">Тюля</string>
     <string name="bright_tyulya_description">Настроение дня: плывём, скоро, окно, отдыхаем</string>
-    <string name="bright_tyulya_image">Тюлень Тюля</string>
     <string name="bright_bonus_label">Бонус</string>
     <string name="bright_bonus_description">Сколько ПТ до следующей ступени</string>
-    <string name="bright_bonus_image">Кольцо до следующей ступени</string>
     <string name="bright_day_label">День</string>
     <string name="bright_day_description">Заработок за сегодня, тренировки — точки на пути солнца</string>
-    <string name="bright_day_image">Проведённые тренировки дня</string>
     <string name="bright_payday_label">До получки</string>
     <string name="bright_payday_description">Сколько дней до выплаты и сколько придёт</string>
-    <string name="bright_payday_image">Дни от прошлой выплаты до следующей</string>
 </resources>
