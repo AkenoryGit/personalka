@@ -71,6 +71,9 @@ enum Host {
         var shots: [(String, Shot?)] = states.sorted { $0.lastPathComponent < $1.lastPathComponent }.map { file in
             (file.deletingPathExtension().lastPathComponent, (try? String(contentsOf: file, encoding: .utf8)).flatMap(Frames.read)?.shots(from: now) { _, _ in false }.first)
         }
+        // Даже пустой день даёт кадр. Иначе все картинки могут оказаться заглушками и пройти проверку.
+        let unreadable = shots.filter { $0.1 == nil }.map { $0.0 }
+        write(unreadable.joined(separator: "\n"), "unreadable.txt")
         shots.append(("nodata", nil))
         shots.append(("sample", Sample.shot(now)))
         for (state, shot) in shots {

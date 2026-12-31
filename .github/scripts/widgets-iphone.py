@@ -274,6 +274,8 @@ class Check:
 
     def pictures(self) -> None:
         said = self.put("day", pictures=True)
+        unreadable = (self.documents / "unreadable.txt").read_text("utf-8").splitlines()
+        self.r.check("Все записи приложения дают кадр виджета", not unreadable, ", ".join(unreadable))
         shutil.copytree(self.documents / "pictures", self.out / "pictures", dirs_exist_ok=True)
         count = len(list((self.out / "pictures").glob("*.png")))
         self.r.check("Все состояния нарисованы", count > 300, f"картинок {count}; {said.replace(chr(10), '; ')}")

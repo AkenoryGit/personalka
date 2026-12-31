@@ -26,7 +26,8 @@ struct Money: Decodable, Equatable {
 
     let name: String
     let month: String
-    let monthEnd: String
+    // WidgetFrames пропускает прогноз, если всё уже начислено или скрытые суммы нечем заменить.
+    let monthEnd: String?
     var gain: String?
     var done: Int?
     var plan: String?

@@ -141,6 +141,9 @@ class WidgetFramesTest {
             "day" to (day to at(11, 24)), "morning" to (day to at(6, 20)), "soon" to (day to at(11, 50)), "break" to (day to at(14, 10)),
             "evening" to (day to at(21, 5)), "last" to (day to at(20, 24)),
             "hidden" to (day.copy(money = hidden) to at(11, 24)),
+            // Нет строки «к концу». На iPhone расписание и процент плана всё равно должны читаться.
+            "noForecast" to (day.copy(money = money.copy(monthEnd = null)) to at(11, 24)),
+            "hiddenNoPlan" to (day.copy(money = hidden.copy(monthEnd = null, done = null, planPercent = null, planLevel = null)) to at(11, 24)),
             "nosalary" to (day.copy(money = null) to at(11, 24)),
             "noplan" to (day.copy(money = money.copy(done = null, planPercent = null, planLevel = null, hasTiers = false)) to at(11, 24)),
             "off" to (day.copy(slots = slots.filter { it.slot.start.date != today }) to at(11, 24)),
